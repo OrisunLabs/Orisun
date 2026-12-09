@@ -2,31 +2,169 @@
 
 ## Unreleased
 
-### Changed
-
-- Server builds, container images and CI use Go 1.27.4. Source builds require
-  Go 1.27.4 or newer.
-- SQLite stores the event envelope in typed columns and keeps only application
-  fields in `data`, clustering the log by `global_id`. Criteria, index
-  definitions, and live filters on reserved `__*` fields are unchanged. Startup
-  upgrades event versions 6, 7, and 8 to version 9 by rewriting every event; see
-  the storage upgrade policy for disk and rollback requirements. The upgrade
-  sorts index rebuilds on disk, overriding `temp_store` while it runs, so its
-  memory use does not grow with boundary size.
-- SQLite now rejects direct prepared saves whose data sets reserved root fields,
-  matching API ingress. They were previously overwritten silently.
-
-### Added
-
-- Added `SaveEventsV2`, which atomically validates multiple query-level
-  consistency observations before appending. Each observation binds one
-  complete OR query to its latest matching position.
+## 0.15.0 - 2026-12-09
 
 ### Breaking Changes
 
-- `SaveEventsV2` is the sole server write RPC. Updated Go, Node, and Java
-  clients retain their single-query `SaveEvents` methods and translate them
-  to the canonical RPC.
+- SQLite event storage upgrades automatically from event versions 6, 7, and 8
+  to version 9 at startup by rewriting every event and rebuilding every index.
+  Plan for upgrade time proportional to boundary size and free disk space of
+  about 2.5 times the event database. Earlier binaries reject version 9, so
+  rollback requires restoring the pre-upgrade backup. See the storage upgrade
+  policy for the full procedure.
+
+### Changed
+
+- SQLite stores the event envelope in typed columns and keeps only application
+  fields in `data`, clustering the log by `global_id` and dropping the separate
+  position counter table. Criteria, CCC checks, index definitions, and live
+  filters on reserved `__*` fields select the same events. The upgrade sorts
+  index rebuilds on disk, overriding `temp_store` while it runs, so its memory
+  use does not grow with boundary size.
+- SQLite now rejects direct prepared saves whose data sets reserved root fields,
+  matching API ingress. They were previously overwritten silently.
+- Server builds, container images, and CI use Go 1.27.4. Source builds require
+  Go 1.27.4 or newer.
+- Updated dependencies, including `nats.go` 1.56.0, OpenTelemetry 1.48.0,
+  `golang.org/x/crypto` 0.60.0, and `modernc.org/sqlite` 1.64.0.
+
+## 0.14.3 - 2026-11-07
+
+### Changed
+
+- PostgreSQL and SQLite group commit share one coordinator for bounded
+  admission, batching, cancellation, flush timeouts, completion, and shutdown.
+  Caller cancellation cannot control a shared transaction, and results reach
+  callers only after commit.
+- Requests are prepared before writer ownership: PostgreSQL before taking the
+  advisory lock, SQLite before the writer transaction. CCC semantics are
+  unchanged.
+- Updated dependencies, including `nats.go` 1.55.0, `golang.org/x/crypto`
+  0.58.0, `golang.org/x/net` 0.61.0, and `modernc.org/sqlite` 1.61.0.
+
+## 0.14.2 - 2026-10-21
+
+### Changed
+
+- Server builds, release binaries, Docker images, and CI use Go 1.27.3. Source
+  builds require Go 1.27.3 or newer.
+
+## 0.14.1 - 2026-10-13
+
+### Fixed
+
+- SQLite's built-in event-type index uses the same scalar JSON expression as
+  content-query reads and CCC checks, so event-type lookups use the index
+  instead of sorting through a temporary B-tree. SQLite event versions 6 and 7
+  upgrade to version 8 at startup by rebuilding only that index.
+
+## 0.14.0 - 2026-10-10
+
+### Breaking Changes
+
+- Removed the FoundationDB backend, including its configuration, binary,
+  embedding package, Docker flavor, and build scripts. Existing FoundationDB
+  deployments must migrate to PostgreSQL or SQLite; there is no cross-backend
+  conversion.
+- `SaveEventsV2` is the sole server write RPC. Applications calling the legacy
+  `SaveEvents` RPC must upgrade to an updated client or call `SaveEventsV2`.
+  Updated Go, Node, and Java clients retain their single-query `SaveEvents`
+  methods and translate them to the canonical RPC.
+- Embedded Go appends carry `Consistency` observations, each pairing a
+  complete content query with its observed position. The `ExpectedPosition` and
+  `Subset` append fields and the legacy full-event publisher APIs are removed.
+  Custom lock providers implement the explicit `AcquireLock` lease lifecycle.
+- Removed `ORISUN_POLLING_PUBLISHER_BATCH_SIZE`,
+  `ORISUN_NATS_EVENT_STREAM_MAX_BYTES`, `ORISUN_NATS_EVENT_STREAM_MAX_MSGS`, and
+  `ORISUN_NATS_EVENT_STREAM_MAX_AGE`.
+- Startup upgrades only the v0.13.0 storage formats (PostgreSQL schema version
+  4, SQLite event version 6 and metadata version 1). Older or unversioned stores
+  require export and import into a fresh store.
+
+### Added
+
+- Content-query tags support `eq`, `ne`, `gt`, `gte`, `lt`, and `lte`. Ordered
+  comparisons use the stored JSON type: numbers compare exactly and strings in
+  UTF-8 byte order. Missing and null fields never match.
+
+### Changed
+
+- Subscriptions read every delivered event from the durable backend. Core NATS
+  carries empty boundary wake-up hints; JetStream continues to serve leases and
+  admin messaging. Subscription cursors advance only after successful handler
+  delivery, and a subscription without `after_position` delivers the latest
+  matching event, then continues forward.
+- An idle watchdog publishes a boundary hint after
+  `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` of silence (default `10s`).
+- PostgreSQL upgrades to schema version 5 and SQLite to event version 7 and
+  metadata version 2, removing obsolete publisher checkpoint tables.
+- Go builds use Go 1.27.2.
+
+## 0.13.0 - 2026-09-27
+
+### Changed
+
+- PostgreSQL and SQLite each use one group-commit save path with optimized CCC
+  checks. PostgreSQL groups criteria by shape, and managed indexes include
+  descending position columns so latest-context lookups filter and order
+  through one index.
+- SQLite content-query equality no longer depends on an index's declared value
+  type. Managed index definitions are checked against their physical
+  definitions on both backends, and reusing an index name with a different
+  definition returns `ALREADY_EXISTS`.
+- PostgreSQL schema version 4 rebuilds older API-managed indexes at boundary
+  initialization under an exclusive table lock. SQLite rebuilds older managed
+  index definitions at startup. Rollback requires restoring the pre-upgrade
+  backup.
+
+## 0.12.0 - 2026-09-23
+
+### Breaking Changes
+
+- Event-type criteria, subscription filters, and index declarations use
+  `__eventType` instead of `eventType`. The API `event_type` field and SDK
+  `eventType` property are unchanged.
+- Top-level `__*` application-data fields are reserved. New writes reject them,
+  and retrieval removes them from returned application data.
+- Storage migrates at startup to a backend-owned event envelope. Stop every
+  process, back up the deployment, and start one upgraded process with traffic
+  paused. Rollback requires restoring the pre-upgrade backup. Deployments older
+  than 0.8.0 must first perform the documented bridge upgrade.
+
+### Added
+
+- Accepted writes persist their consistency context atomically with their
+  events. Events and write results expose a write ID, and `GetWriteContext`
+  retrieves the retained context.
+- Go, Node.js, and Java clients support `GetWriteContext`. Node.js positions
+  accept `number | string` for exact 64-bit values.
+
+### Changed
+
+- Go builds use Go 1.27.1. gRPC is pinned to a revision containing the fix for
+  GO-2026-6443.
+
+## 0.11.1 - 2026-09-16
+
+### Added
+
+- Opt-in in-memory SQLite storage with `ORISUN_SQLITE_IN_MEMORY=true`, or
+  `cfg.Sqlite.InMemory = true` when embedding. State lasts for the store's
+  lifetime, and each embedded store has isolated databases. File-backed SQLite
+  remains the default.
+
+## 0.11.0 - 2026-09-05
+
+### Added
+
+- Added `SaveEventsV2`, which atomically validates multiple query-level CCC
+  observations before appending. Each observation binds one complete OR query
+  to its latest matching position.
+
+### Deprecated
+
+- The single-query `SaveEvents` shape. Existing clients remain wire-compatible
+  through the server's translation to `SaveEventsV2`.
 
 ## 0.10.0 - 2026-07-30
 
