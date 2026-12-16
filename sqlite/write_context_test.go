@@ -9,7 +9,6 @@ import (
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/orisun/grpcapi"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"zombiezen.com/go/sqlite"
@@ -45,7 +44,7 @@ func TestWriteContextRPCAndRestart(t *testing.T) {
 		Query:    &grpcapi.Query{Criteria: []*grpcapi.Criterion{{Tags: []*grpcapi.Tag{{Key: "key", Value: "value"}}}}},
 		Position: &grpcapi.Position{CommitPosition: -1, PreparePosition: -1},
 	}
-	saved, err := api.SaveEventsV2(t.Context(), &grpcapi.SaveEventsV2Request{Boundary: "test", Consistency: []*grpcapi.ConsistencyObservation{observation}, Events: []*grpcapi.EventToSave{{EventId: uuid.NewString(), EventType: "Created", Data: `{"key":"value"}`}}})
+	saved, err := api.SaveEventsV2(t.Context(), &grpcapi.SaveEventsV2Request{Boundary: "test", Consistency: []*grpcapi.ConsistencyObservation{observation}, Events: []*grpcapi.EventToSave{{EventType: "Created", Data: `{"key":"value"}`}}})
 	require.NoError(t, err)
 	require.NotEmpty(t, saved.WriteId)
 	recorded, err := api.GetWriteContext(t.Context(), &grpcapi.GetWriteContextRequest{Boundary: "test", WriteId: saved.WriteId})
@@ -74,8 +73,8 @@ func TestWriteContextGroupCommit(t *testing.T) {
 			for i := range requests {
 				value := fmt.Sprint(i)
 				events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{
-					{EventId: uuid.NewString(), EventType: "Created", Data: map[string]any{"context": value}},
-					{EventId: uuid.NewString(), EventType: "Created", Data: map[string]any{"context": value}},
+					{EventType: "Created", Data: map[string]any{"context": value}},
+					{EventType: "Created", Data: map[string]any{"context": value}},
 				})
 				require.NoError(t, err)
 				req := &sqliteTestRequest{ctx: t.Context(), inserts: events, result: make(chan sqliteSaveResult, 1)}
@@ -138,8 +137,8 @@ func TestWriteContextRollsBackOnEventInsertFailure(t *testing.T) {
 	saver, pool, cleanup := newGCTestSaver(t)
 	defer cleanup()
 	requests := []*sqliteTestRequest{
-		{ctx: t.Context(), consistencyJSON: "[]", inserts: orisun.PreparedEventBatch{{EventId: "bad", EventType: "Bad", DataJSON: "invalid json", MetadataJSON: "{}"}}, result: make(chan sqliteSaveResult, 1)},
-		{ctx: t.Context(), consistencyJSON: "[]", inserts: orisun.PreparedEventBatch{{EventId: "good", EventType: "Good", DataJSON: `{"kind":"Good"}`, MetadataJSON: "{}"}}, result: make(chan sqliteSaveResult, 1)},
+		{ctx: t.Context(), consistencyJSON: "[]", inserts: orisun.PreparedEventBatch{{EventType: "Bad", DataJSON: "invalid json", MetadataJSON: "{}"}}, result: make(chan sqliteSaveResult, 1)},
+		{ctx: t.Context(), consistencyJSON: "[]", inserts: orisun.PreparedEventBatch{{EventType: "Good", DataJSON: `{"kind":"Good"}`, MetadataJSON: "{}"}}, result: make(chan sqliteSaveResult, 1)},
 	}
 	conn, err := pool.Write.Take(t.Context())
 	require.NoError(t, err)
@@ -164,7 +163,7 @@ func TestWriteContextRequestRollbackAcrossEventChunks(t *testing.T) {
 			defer cleanup()
 			events := make(orisun.PreparedEventBatch, 1000)
 			for i := range events {
-				events[i] = orisun.PreparedEvent{EventId: fmt.Sprint(i), EventType: "Created", DataJSON: "{}", MetadataJSON: "{}"}
+				events[i] = orisun.PreparedEvent{EventType: "Created", DataJSON: "{}", MetadataJSON: "{}"}
 			}
 			checks := gcConsistency(orisun.NotExistsPosition(), gcReadCriterion(orisun.ReadTag{Key: "__eventType", Value: "Created"}))
 			encoded, err := orisun.MarshalConsistency(checks)

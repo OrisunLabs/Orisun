@@ -25,18 +25,18 @@ func TagOperatorMatrix(t *testing.T, saver orisun.EventsSaver, reader orisun.Eve
 	fixtures := make([]map[string]any, len(values)+1)
 	events := make([]orisun.EventWithMapTags, len(fixtures))
 	for i := range fixtures {
-		fixtures[i] = map[string]any{"operator_scope": scope}
+		fixtures[i] = map[string]any{"operator_scope": scope, fixtureIDKey: strconv.Itoa(i)}
 		if i < len(values) {
 			fixtures[i]["x"] = values[i]
 			fixtures[i]["y"] = values[len(values)-1-i]
 		}
-		events[i] = orisun.EventWithMapTags{EventId: uuid.NewString(), EventType: "OperatorMatrix", Data: fixtures[i]}
+		events[i] = orisun.EventWithMapTags{EventType: "OperatorMatrix", Data: fixtures[i]}
 	}
 	prepared, err := orisun.PrepareEventsForSave(events)
 	require.NoError(t, err)
 	_, _, err = saver.SavePrepared(t.Context(), prepared, boundary, nil)
 	require.NoError(t, err)
-	decision, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventId: uuid.NewString(), EventType: "MatrixDecision", Data: map[string]any{}}})
+	decision, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventType: "MatrixDecision", Data: map[string]any{}}})
 	require.NoError(t, err)
 
 	run := func(t *testing.T, alternatives [][]orisun.ReadTag) {
@@ -57,18 +57,18 @@ func TagOperatorMatrix(t *testing.T, saver orisun.EventsSaver, reader orisun.Eve
 			for j, criterion := range criteria {
 				if matrixCriterionMatches(fixture, criterion.Tags) {
 					matches = true
-					lastByCriterion[j] = events[i].EventId
+					lastByCriterion[j] = strconv.Itoa(i)
 				}
 			}
 			if matches {
-				want = append(want, events[i].EventId)
+				want = append(want, strconv.Itoa(i))
 			}
 		}
 		rows, err := reader.GetBatch(t.Context(), &orisun.GetEventsRequest{Boundary: boundary, Query: query, Count: 100, Direction: orisun.Direction_ASC})
 		require.NoError(t, err)
 		ids := make([]string, len(rows))
 		for i, row := range rows {
-			ids[i] = row.EventId
+			ids[i] = fixtureID(t, row.Data)
 		}
 		require.Equal(t, want, ids)
 		for _, direction := range []orisun.Direction{orisun.Direction_ASC, orisun.Direction_DESC} {
@@ -80,7 +80,7 @@ func TagOperatorMatrix(t *testing.T, saver orisun.EventsSaver, reader orisun.Eve
 				if direction == orisun.Direction_DESC {
 					index = len(want) - 1 - i
 				}
-				require.Equal(t, want[index], row.EventId)
+				require.Equal(t, want[index], fixtureID(t, row.Data))
 			}
 		}
 		if len(rows) > 0 {
@@ -99,7 +99,7 @@ func TagOperatorMatrix(t *testing.T, saver orisun.EventsSaver, reader orisun.Eve
 					if direction == orisun.Direction_DESC {
 						index = middle - i
 					}
-					require.Equal(t, want[index], row.EventId, "cursor reads are inclusive in both directions")
+					require.Equal(t, want[index], fixtureID(t, row.Data), "cursor reads are inclusive in both directions")
 				}
 			}
 		}
@@ -109,7 +109,7 @@ func TagOperatorMatrix(t *testing.T, saver orisun.EventsSaver, reader orisun.Eve
 		for i, id := range lastByCriterion {
 			require.Equal(t, id != "", latest.Matches[i].Found)
 			if id != "" {
-				require.Equal(t, id, latest.Matches[i].Event.EventId)
+				require.Equal(t, id, fixtureID(t, latest.Matches[i].Event.Data))
 			}
 		}
 		checks := []orisun.ConsistencyCheck{{Criteria: criteria, Position: orisun.NotExistsPosition()}}
@@ -161,14 +161,13 @@ func TagOperatorMatrix(t *testing.T, saver orisun.EventsSaver, reader orisun.Eve
 	// Equality retains each backend's existing scalar text representation.
 	edgeValues := []any{json.Number("9007199254740993"), json.Number("0.10000000000000000001"), json.Number("-0.10000000000000000001"), json.Number("1e30"), 0, []any{2}, map[string]any{"n": 2}}
 	for _, value := range edgeValues {
-		fixture := map[string]any{"operator_scope": scope, "x": value}
-		event := orisun.EventWithMapTags{EventId: uuid.NewString(), EventType: "OperatorMatrixEdge", Data: fixture}
+		fixture := map[string]any{"operator_scope": scope, fixtureIDKey: strconv.Itoa(len(fixtures)), "x": value}
+		event := orisun.EventWithMapTags{EventType: "OperatorMatrixEdge", Data: fixture}
 		batch, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{event})
 		require.NoError(t, err)
 		_, _, err = saver.SavePrepared(t.Context(), batch, boundary, nil)
 		require.NoError(t, err)
 		fixtures = append(fixtures, fixture)
-		events = append(events, event)
 	}
 	for _, op := range []string{"gt", "gte", "lt", "lte"} {
 		for i, target := range []string{"9007199254740992", "9007199254740993", "0.1", "-0.1", "1e30", "-0", "1e-30", "01", "+1", "NaN"} {
@@ -191,7 +190,7 @@ func TagOperatorMatrix(t *testing.T, saver orisun.EventsSaver, reader orisun.Eve
 			localScope := uuid.NewString()
 			criteria := []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: "operator_scope", Value: localScope}, {Key: "x", Value: "10", Operator: op}}}}
 			appendValue := func(value int) {
-				batch, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventId: uuid.NewString(), EventType: "StaleMatrix", Data: map[string]any{"operator_scope": localScope, "x": value}}})
+				batch, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventType: "StaleMatrix", Data: map[string]any{"operator_scope": localScope, "x": value}}})
 				require.NoError(t, err)
 				_, _, err = saver.SavePrepared(t.Context(), batch, boundary, nil)
 				require.NoError(t, err)

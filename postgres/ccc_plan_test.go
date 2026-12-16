@@ -49,7 +49,7 @@ func TestCriterionSQLMatchesDatabaseRenderer(t *testing.T) {
 	}
 }
 
-var envelopeTestKeys = []string{"__eventId", "__eventType", "__dateCreated", "__writeId", "__commitPosition", "__preparePosition", "__metadata"}
+var envelopeTestKeys = []string{"__eventType", "__dateCreated", "__writeId", "__commitPosition", "__preparePosition", "__metadata"}
 
 // Stored rows resolve envelope keys to typed columns; in-batch candidates and
 // earlier releases evaluate the same keys inside one JSON document. Every
@@ -63,15 +63,15 @@ func TestEnvelopeColumnsMatchDocumentSemantics(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	_, err = db.Exec(`CREATE TEMP TABLE envelope_rows AS
-SELECT row.*, public.orisun_event_document(row.data || jsonb_build_object('__eventId', row.event_id, '__eventType', row.event_type),
+SELECT row.*, public.orisun_event_document(row.data || jsonb_build_object('__eventType', row.event_type),
        row.metadata, row.transaction_id, row.global_id, row.write_id, row.date_created) AS document
 FROM (VALUES
- (3::BIGINT, 5::BIGINT, 4::BIGINT, '00000000-0000-0000-0000-00000000000a'::UUID, '2026-10-09T00:00:00Z', 'A', '{}'::JSONB, '{"n":10,"s":"x","b":true,"z":null}'::JSONB),
- (11, 12, NULL, '00000000-0000-0000-0000-00000000000b', '2026-10-09T00:00:00.5Z', 'B', '{"trace":"x"}', '{"n":2.5,"s":"10"}'),
- (12, 12, 11, 'ffffffff-0000-0000-0000-00000000000c', '2026-10-10T01:02:03.123456Z', 'Z', NULL, '{}'),
- (40, 41, 40, '10000000-0000-0000-0000-00000000000d', '2025-01-01T00:00:00Z', 'b', '"m"', '{"n":-1}'),
- (100, 101, 100, '20000000-0000-0000-0000-00000000000e', '2027-01-01T00:00:00Z', 'Ä', '7', '{"s":"Ä"}')
-) AS row(global_id, transaction_id, write_id, event_id, date_created, event_type, metadata, data)`)
+ (3::BIGINT, 5::BIGINT, 4::BIGINT, '2026-10-09T00:00:00Z', 'A', '{}'::JSONB, '{"n":10,"s":"x","b":true,"z":null}'::JSONB),
+ (11, 12, NULL, '2026-10-09T00:00:00.5Z', 'B', '{"trace":"x"}', '{"n":2.5,"s":"10"}'),
+ (12, 12, 11, '2026-10-10T01:02:03.123456Z', 'Z', NULL, '{}'),
+ (40, 41, 40, '2025-01-01T00:00:00Z', 'b', '"m"', '{"n":-1}'),
+ (100, 101, 100, '2027-01-01T00:00:00Z', 'Ä', '7', '{"s":"Ä"}')
+) AS row(global_id, transaction_id, write_id, date_created, event_type, metadata, data)`)
 	require.NoError(t, err)
 
 	values := []string{"", "0", "5", "05", "12", "11", "41", "1e1", "-3", "2.5", "abc", "A", "B", "b", "Z", "Ä",

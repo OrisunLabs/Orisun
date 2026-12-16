@@ -27,7 +27,7 @@ func TestGroupCommitReadsStateAfterAcquiringBoundaryLock(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			payload := func(checks []orisun.ConsistencyCheck) []any {
-				events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventId: uuid.NewString(), EventType: "LockGuard", Data: map[string]any{"scope": t.Name(), "amount": 15}}})
+				events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventType: "LockGuard", Data: map[string]any{"scope": t.Name(), "amount": 15}}})
 				require.NoError(t, err)
 				eventJSON, err := json.Marshal(events)
 				require.NoError(t, err)
@@ -113,7 +113,7 @@ func TestTagOperatorMultiEventBatchMatchesSequential(t *testing.T) {
 	request := func(values []int, checks ...orisun.ConsistencyCheck) *postgresTestRequest {
 		events := make([]orisun.EventWithMapTags, len(values))
 		for i, value := range values {
-			events[i] = orisun.EventWithMapTags{EventId: uuid.NewString(), EventType: "Amount", Data: map[string]any{"amount": value}}
+			events[i] = orisun.EventWithMapTags{EventType: "Amount", Data: map[string]any{"amount": value}}
 		}
 		prepared, err := orisun.PrepareEventsForSave(events)
 		require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestTagOperatorsWithinGroupCommit(t *testing.T) {
 	}
 	payloads := make([]postgresBatchPayload, len(cases))
 	for i, tc := range cases {
-		events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventId: uuid.NewString(), EventType: "Amount", Data: map[string]any{"amount": tc.value}}})
+		events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventType: "Amount", Data: map[string]any{"amount": tc.value}}})
 		require.NoError(t, err)
 		payloads[i].Events, err = json.Marshal(events)
 		require.NoError(t, err)
@@ -221,7 +221,7 @@ func TestTagOperatorGroupCommitMatrix(t *testing.T) {
 				if checked {
 					eventData = map[string]any{}
 				}
-				events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventId: uuid.NewString(), EventType: "BatchMatrix", Data: eventData}})
+				events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventType: "BatchMatrix", Data: eventData}})
 				require.NoError(t, err)
 				var checks []orisun.ConsistencyCheck
 				if checked {

@@ -12,7 +12,6 @@ import (
 	"github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,7 +33,7 @@ func BenchmarkPostgres_GroupCommitContendedPreparation(b *testing.B) {
 			for writer := range batches {
 				for i := range batchSize {
 					scope := fmt.Sprintf("%d:%d", writer, i)
-					events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventId: uuid.NewString(), EventType: "ContentionBench", Data: map[string]any{"scope": scope, "amount": 15}}})
+					events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventType: "ContentionBench", Data: map[string]any{"scope": scope, "amount": 15}}})
 					require.NoError(b, err)
 					batches[writer] = append(batches[writer], &postgresTestRequest{ctx: context.Background(), events: events, consistency: []orisun.ConsistencyCheck{{Criteria: []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: "scope", Value: scope}, {Key: "amount", Operator: "gt", Value: "10"}}}}, Position: orisun.NotExistsPosition()}}})
 				}
@@ -103,7 +102,7 @@ func BenchmarkPostgres_GroupCommitOperators(b *testing.B) {
 								}
 								input := make([]orisun.EventWithMapTags, events)
 								for j := range input {
-									input[j] = orisun.EventWithMapTags{EventId: uuid.NewString(), EventType: "OperatorBench", Data: map[string]any{"scope": scope, "amount": value, "payload": strings.Repeat("x", bytes)}}
+									input[j] = orisun.EventWithMapTags{EventType: "OperatorBench", Data: map[string]any{"scope": scope, "amount": value, "payload": strings.Repeat("x", bytes)}}
 								}
 								prepared, err := orisun.PrepareEventsForSave(input)
 								require.NoError(b, err)

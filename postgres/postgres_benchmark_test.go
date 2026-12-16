@@ -151,8 +151,6 @@ func prepopulateStreams(
 		pos := orisun.NotExistsPosition()
 
 		for eventIdx := 0; eventIdx < eventsPerStream; eventIdx++ {
-			eventId, err := uuid.NewV7()
-			require.NoError(b, err)
 
 			eventData := fmt.Sprintf(
 				`{"stream_id": "%s", "sequence": %d}`,
@@ -164,7 +162,6 @@ func prepopulateStreams(
 
 			events := []orisun.EventWithMapTags{
 				{
-					EventId:   eventId.String(),
 					EventType: "OrderPlaced",
 					Data:      eventData,
 					Metadata:  metadata,
@@ -228,9 +225,6 @@ func BenchmarkConsistencyCheck_NoIndex(b *testing.B) {
 		streamIdx := i % benchNumStreams
 		streamId := streamIds[streamIdx]
 
-		eventId, err := uuid.NewV7()
-		require.NoError(b, err)
-
 		eventData := fmt.Sprintf(
 			`{"stream_id": "%s", "sequence": %d}`,
 			streamId,
@@ -241,7 +235,6 @@ func BenchmarkConsistencyCheck_NoIndex(b *testing.B) {
 
 		events := []orisun.EventWithMapTags{
 			{
-				EventId:   eventId.String(),
 				EventType: "OrderPlaced",
 				Data:      eventData,
 				Metadata:  metadata,
@@ -314,9 +307,6 @@ func BenchmarkConsistencyCheck_WithIndex(b *testing.B) {
 		streamIdx := i % benchNumStreams
 		streamId := streamIds[streamIdx]
 
-		eventId, err := uuid.NewV7()
-		require.NoError(b, err)
-
 		eventData := fmt.Sprintf(
 			`{"stream_id": "%s", "sequence": %d}`,
 			streamId,
@@ -327,7 +317,6 @@ func BenchmarkConsistencyCheck_WithIndex(b *testing.B) {
 
 		events := []orisun.EventWithMapTags{
 			{
-				EventId:   eventId.String(),
 				EventType: "OrderPlaced",
 				Data:      eventData,
 				Metadata:  metadata,
@@ -389,10 +378,7 @@ func BenchmarkPostgres_Burst10000(b *testing.B) {
 
 				events := make([]orisun.EventWithMapTags, burst)
 				for j := 0; j < burst; j++ {
-					id, err := uuid.NewV7()
-					require.NoError(b, err)
 					events[j] = orisun.EventWithMapTags{
-						EventId:   id.String(),
 						EventType: "BurstEvent",
 						Data:      `{"k":"v"}`,
 						Metadata:  `{}`,
@@ -468,10 +454,7 @@ func BenchmarkPostgres_GroupCommitBatchSize(b *testing.B) {
 
 				events := make([]orisun.EventWithMapTags, burst)
 				for i := range events {
-					eventID, err := uuid.NewV7()
-					require.NoError(b, err)
 					events[i] = orisun.EventWithMapTags{
-						EventId:   eventID.String(),
 						EventType: "BurstEvent",
 						Data:      `{"k":"v"}`,
 						Metadata:  `{}`,
@@ -725,10 +708,7 @@ func benchmarkPostgresGroupCommitCCC10000(
 			}
 			events[i] = make([]orisun.EventWithMapTags, eventsPerSave)
 			for eventIndex := range eventsPerSave {
-				eventID, err := uuid.NewV7()
-				require.NoError(b, err)
 				events[i][eventIndex] = orisun.EventWithMapTags{
-					EventId:   eventID.String(),
 					EventType: fmt.Sprintf("BurstCCCEvent%d", eventIndex),
 					Data:      eventData,
 					Metadata:  `{}`,
@@ -798,7 +778,7 @@ func BenchmarkPostgres_GroupCommitIndexedHistory(b *testing.B) {
 	request := func(i, count int) *postgresTestRequest {
 		events := make([]orisun.EventWithMapTags, count)
 		for j := range events {
-			events[j] = orisun.EventWithMapTags{EventId: uuid.NewString(), EventType: "HistoryGuard", Data: map[string]any{"context": fmt.Sprint(i)}}
+			events[j] = orisun.EventWithMapTags{EventType: "HistoryGuard", Data: map[string]any{"context": fmt.Sprint(i)}}
 		}
 		prepared, err := orisun.PrepareEventsForSave(events)
 		require.NoError(b, err)

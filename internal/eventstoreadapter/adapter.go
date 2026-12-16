@@ -35,7 +35,6 @@ func (a *Adapter) Append(ctx context.Context, request coreeventstore.AppendReque
 	input := make([]orisun.EventWithMapTags, len(request.Events))
 	for index, event := range request.Events {
 		input[index] = orisun.EventWithMapTags{
-			EventId:   event.EventID,
 			EventType: event.EventType,
 			Data:      event.Data,
 			Metadata:  event.Metadata,
@@ -176,7 +175,6 @@ func storageDirection(direction coreeventstore.Direction) orisun.Direction {
 
 func neutralReadEvent(event orisun.ReadEvent) coreeventstore.ReadEvent {
 	return coreeventstore.ReadEvent{
-		EventID:   event.EventId,
 		WriteID:   event.WriteId,
 		EventType: event.EventType,
 		Data:      event.Data,

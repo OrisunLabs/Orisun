@@ -2,12 +2,10 @@ package postgres
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/OrisunLabs/Orisun/internal/eventdata"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
-	"github.com/google/uuid"
 )
 
 // preparedPostgresSave owns its serialized input and compiled CCC checks. No
@@ -48,9 +46,6 @@ func validatePostgresSaveInput(events eventstore.PreparedEventBatch, consistency
 	for _, event := range events {
 		if event.EventType == "" {
 			return errors.New("event_type cannot be empty")
-		}
-		if _, err := uuid.Parse(event.EventId); err != nil {
-			return fmt.Errorf("invalid event_id: %w", err)
 		}
 		// Storage owns top-level __* keys; data persists application fields only.
 		if err := eventdata.ValidateObject(event.DataJSON); err != nil {

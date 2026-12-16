@@ -13,7 +13,7 @@ func TestPostgresPreparedSaveOwnsInput(t *testing.T) {
 	logger, err := logging.ZapLogger("error")
 	require.NoError(t, err)
 	saver := &PostgresSaveEvents{logger: logger}
-	events := orisun.PreparedEventBatch{{EventId: "11111111-1111-4111-8111-111111111111", EventType: "Original", DataJSON: `{"amount":9007199254740993}`, MetadataJSON: `{"source":"original"}`}}
+	events := orisun.PreparedEventBatch{{EventType: "Original", DataJSON: `{"amount":9007199254740993}`, MetadataJSON: `{"source":"original"}`}}
 	checks := []orisun.ConsistencyCheck{{Position: orisun.NotExistsPosition(), Criteria: []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: "amount", Operator: "gte", Value: "9007199254740993"}}}}}}
 	prepared, err := saver.prepareSave(events, checks)
 	require.NoError(t, err)
@@ -39,8 +39,9 @@ func TestPostgresPreparationFailureDoesNotStartWorker(t *testing.T) {
 	defer saver.close()
 	for _, events := range []orisun.PreparedEventBatch{
 		nil,
-		{{EventId: "invalid", EventType: "Fact", DataJSON: `{}`, MetadataJSON: `{}`}},
-		{{EventId: "11111111-1111-4111-8111-111111111111", EventType: "Fact", DataJSON: `{}`, MetadataJSON: `{`}},
+		{{EventType: "", DataJSON: `{}`, MetadataJSON: `{}`}},
+		{{EventType: "Fact", DataJSON: `[]`, MetadataJSON: `{}`}},
+		{{EventType: "Fact", DataJSON: `{}`, MetadataJSON: `{`}},
 	} {
 		_, _, err := saver.enqueue(t.Context(), "unused", events, nil)
 		require.Error(t, err)

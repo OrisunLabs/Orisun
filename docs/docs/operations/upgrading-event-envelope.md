@@ -5,17 +5,17 @@ description: Upgrade seamlessly from the immediately preceding storage version.
 
 ## Supported upgrade
 
-Startup upgrades storage from the `0.13.0` and `0.14.0` releases automatically.
+Startup upgrades storage from the `0.13.0`, `0.14.x`, `0.15.0`, and `0.16.0` releases automatically.
 Stop all old server nodes first, retain a backup, then start one upgraded node and
 wait for every catalogued boundary to initialize before starting the remaining nodes.
-The upgrade preserves event documents, IDs, positions, write contexts, index definitions,
+The upgrade preserves event documents, positions, write contexts, index definitions,
 sequence values, and projector checkpoints. No export/import or cursor reset is
 needed for this upgrade.
 
 | Backend | Previous release | Current storage marker |
 | --- | --- | --- |
-| PostgreSQL | v0.13.0: per-boundary schema version `4`; v0.14.0 to v0.14.3: version `5`. | Schema version `6`; moves envelope fields into typed columns and removes the obsolete publisher checkpoint table when upgrading from version `4`. |
-| SQLite | v0.13.0: event version `6`, metadata version `1`; v0.14.0: event version `7`, metadata version `2`; v0.14.1 to v0.14.3: event version `8`. | Event version `9`, metadata version `2`; moves envelope fields into typed columns and removes the obsolete publisher checkpoint table when upgrading metadata version `1`. |
+| PostgreSQL | v0.13.0: per-boundary schema version `4`; v0.14.0 to v0.16.0: version `5`. | Schema version `6`; moves envelope fields into typed columns, discards the legacy `__eventId` key, and removes the obsolete publisher checkpoint table when upgrading from version `4`. |
+| SQLite | v0.13.0: event version `6`, metadata version `1`; v0.14.0: event version `7`, metadata version `2`; v0.14.1 to v0.14.3: event version `8`; v0.15.0: event version `9`; v0.16.0: event version `10`. | Event version `10`, metadata version `2`; moves envelope fields into typed columns, drops the `event_id` column, and removes the obsolete publisher checkpoint table when upgrading metadata version `1`. |
 
 PostgreSQL upgrades commit with boundary initialization. SQLite upgrades commit
 inside a savepoint.
@@ -23,10 +23,11 @@ Interrupted transactions leave the previous markers intact, so startup can retry
 PostgreSQL schema versions `4` and `5` upgrade atomically to `6`; SQLite event
 versions `6`, `7`, and `8` upgrade atomically to `9`. Both upgrades rewrite every
 event: envelope fields move to typed columns, and `data` keeps only application
-fields. Event IDs, positions, write contexts, application values, and metadata
-are preserved, and criteria on reserved fields select the same events. All
-indexes are rebuilt, with managed indexes regenerated from their stored
-definitions.
+fields. Positions, write contexts, application values, and metadata are
+preserved, and criteria on reserved fields select the same events. All indexes
+are rebuilt, with managed indexes regenerated from their stored definitions.
+SQLite event version `9` then upgrades to `10` as described in
+[Event ID removal](#event-id-removal).
 
 PostgreSQL copies each boundary's event table in position order inside that
 boundary's initialization transaction, holding an exclusive lock on the table,
@@ -67,12 +68,13 @@ Disk and memory during the SQLite upgrade:
   previous size; run `VACUUM` offline to reclaim the space.
 
 The upgrade refuses to run, changing nothing, if an event holds an unknown
-top-level `__*` field or a write ID that disagrees with its position. PostgreSQL
-also refuses an event ID that is not a canonical lowercase UUID, and an index not
-managed by Orisun whose definition references reserved `__*` fields; drop such an
-index first and recreate it on the envelope columns afterwards. Earlier binaries
-reject PostgreSQL schema version `6` and SQLite event version `9`, so rollback
-requires restoring the pre-upgrade backup.
+top-level `__*` field or a write ID that disagrees with its position. Both
+backends refuse a managed index that reads `__eventId`, and PostgreSQL also
+refuses an index not managed by Orisun whose definition references reserved
+`__*` fields; drop such an index first and recreate it on the envelope columns
+afterwards. Earlier binaries reject PostgreSQL schema version `6` and SQLite
+event versions `9` and `10`, so rollback requires restoring the pre-upgrade
+backup.
 
 The runtime uses only the current format; it does not resume unfinished old
 conversion jobs or serve multiple event formats.
@@ -81,18 +83,52 @@ Events saved before write-context recording retain their missing evidence: their
 `write_id` is empty, and no consistency observations are fabricated. New writes
 always persist their actual context.
 
+## Event ID removal
+
+Events no longer carry an `event_id`. This is a breaking API contract change:
+`EventToSave` and `Event` reserve protobuf field `1` and the name `event_id`.
+Clients send `event_type`, `data`, and `metadata`; reads return `event_type`,
+`data`, `metadata`, `position`, `date_created`, and `write_id`.
+
+- An event's identity within its boundary is its position
+  (`commit_position`, `prepare_position`); `write_id` identifies the atomic save.
+  Projectors deduplicate at-least-once delivery by position or by a domain ID
+  carried in event data.
+- Move domain identifiers your application relied on into event `data`, for
+  example `moneyDebitedId`, where criteria and indexes can address them. For
+  retry safety, carry a command-stable ID in the data and in the command's
+  context query; see [Idempotency & Retry](../patterns/idempotency-and-retry).
+- Older clients that still send field `1` have it ignored by the server. Update
+  clients so application code stops relying on the field.
+- `__eventId` is no longer an envelope field and is not a supported criteria or
+  index key. Remove it from queries, subscription filters, and index definitions.
+
+SQLite boundary files upgrade automatically from event version `9` to `10`,
+dropping the `event_id` column. A managed index built on `__eventId` must be
+dropped with `DropIndex` before upgrading; otherwise the upgrade refuses to
+start and changes nothing.
+
+In v0.16.0, PostgreSQL events written before that release keep a legacy
+`__eventId` key inside stored `data`; reads strip it with the other top-level
+`__*` fields, and new writes no longer store it. The schema version `6` upgrade
+discards the key when it moves the envelope into typed columns. v0.16.0 replaces the read
+functions `get_matching_events_v4` and `get_latest_by_criteria_v2` with
+`get_matching_events_v5` and `get_latest_by_criteria_v3`, so older nodes cannot
+read once any upgraded node starts. Stop every node, then start the upgraded
+binary on all of them.
+
+## Older stores
+
 Older versions and unversioned PostgreSQL/SQLite stores are rejected without rewriting their events. For these stores,
 use the export/import procedure below.
 
 Do not change version markers to bypass validation. The marker certifies the
 physical schema and document format; changing it does not convert the data.
 
-## Older stores
-
 For an older deployment, retain its backup and use its matching binary to export
 application events. Initialize a fresh store with this release, create boundaries
 and indexes through the current APIs, then import those application events using
-supported client write methods. Include event IDs, types, application data, and
+supported client write methods. Include event types, application data, and
 metadata; do not submit storage-owned top-level `__*` fields as application data.
 
 An API import assigns new positions and write IDs. Rebuild projections and their
@@ -110,8 +146,8 @@ writes. The old server write RPC and deprecated annotations are removed.
 
 ## Rollout and verification
 
-1. Record every catalogued boundary, its placement, counts, representative event
-   IDs and positions, managed indexes, and application/projector checkpoints.
+1. Record every catalogued boundary, its placement, counts, representative events
+   and positions, managed indexes, and application/projector checkpoints.
 2. Stop all servers and embedded stores sharing the databases. Take a restorable
    backup of the admin catalog and every application boundary. For SQLite, back
    up both the event file and metadata file consistently; do not copy a live WAL

@@ -104,7 +104,6 @@ func TestNeutralRequestAndResultShapes(t *testing.T) {
 
 	created := time.Date(2026, time.July, 23, 10, 30, 0, 0, time.UTC)
 	event := ReadEvent{
-		EventID:     "event-1",
 		EventType:   "OrderPlaced",
 		Data:        `{"__eventType":"OrderPlaced","orderId":"o-1"}`,
 		Metadata:    `{}`,

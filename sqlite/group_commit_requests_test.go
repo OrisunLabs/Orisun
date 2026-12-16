@@ -73,7 +73,7 @@ func TestGroupCommitRejectsInvalidPreparedData(t *testing.T) {
 		{
 			ctx: context.Background(),
 			inserts: eventstore.PreparedEventBatch{{
-				EventId: "invalid", DataJSON: `{"broken":`, MetadataJSON: `{}`,
+				DataJSON: `{"broken":`, MetadataJSON: `{}`,
 			}},
 			result: make(chan sqliteSaveResult, 1),
 		},
@@ -171,7 +171,7 @@ func TestPreparedDocumentErrorPreservesCCCPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invalid := eventstore.PreparedEventBatch{{EventId: "invalid", DataJSON: `{"broken":`, MetadataJSON: `{}`}}
+	invalid := eventstore.PreparedEventBatch{{DataJSON: `{"broken":`, MetadataJSON: `{}`}}
 	criterion := gcReadCriterion(eventstore.ReadTag{Key: "account", Value: "a"})
 	_, _, err = saver.SavePrepared(t.Context(), invalid, gcBoundary, gcConsistency(eventstore.NotExistsPosition(), criterion))
 	if statuscode.CodeOf(err) != statuscode.AlreadyExists {

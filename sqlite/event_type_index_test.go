@@ -25,7 +25,7 @@ func TestBuiltInEventTypeIndexForFreshAndUpgradedStorage(t *testing.T) {
 			if err := applyMigrations(conn); err != nil {
 				t.Fatal(err)
 			}
-			if err := sqlitex.ExecuteScript(conn, `INSERT INTO orisun_es_write VALUES(1, '[]'); INSERT INTO orisun_es_event(global_id,transaction_id,write_id,event_id,event_type,date_created,metadata,data) VALUES(1,1,1,'id','Posted','2026-10-12T00:00:00Z','{}','{"accountBalances.account-a.accountCreatedId":"account-a"}');`, nil); err != nil {
+			if err := sqlitex.ExecuteScript(conn, `INSERT INTO orisun_es_write VALUES(1, '[]'); INSERT INTO orisun_es_event(global_id,transaction_id,write_id,event_type,date_created,metadata,data) VALUES(1,1,1,'Posted','2026-10-12T00:00:00Z','{}','{"accountBalances.account-a.accountCreatedId":"account-a"}');`, nil); err != nil {
 				t.Fatal(err)
 			}
 			for _, kind := range []string{"Posted", "Absent"} {

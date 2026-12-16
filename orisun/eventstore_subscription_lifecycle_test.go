@@ -126,7 +126,6 @@ func TestSubscribeToAllEventsCancelsLockContextOnEarlyError(t *testing.T) {
 func TestSubscribeToAllEventsDeliversNeutralEventAndPropagatesHandlerError(t *testing.T) {
 	retriever := &fakeRetriever{}
 	retriever.add(ReadEvent{
-		EventId:         "event-1",
 		EventType:       "OrderPlaced",
 		Data:            `{"orderId":"o-1"}`,
 		Metadata:        `{}`,
@@ -158,8 +157,7 @@ func TestSubscribeToAllEventsDeliversNeutralEventAndPropagatesHandlerError(t *te
 	if err == nil || !strings.Contains(err.Error(), wantErr.Error()) {
 		t.Fatalf("SubscribeToAllEvents() error = %v, want handler error", err)
 	}
-	if received.EventID != "event-1" ||
-		received.Position != (coreeventstore.Position{CommitPosition: 1, PreparePosition: 1}) {
+	if received.Position != (coreeventstore.Position{CommitPosition: 1, PreparePosition: 1}) {
 		t.Fatalf("received event = %#v", received)
 	}
 	if received.EventType != "OrderPlaced" || received.Data != `{"orderId":"o-1"}` {

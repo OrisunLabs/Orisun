@@ -62,7 +62,9 @@ func requireBoundaryStorage(ctx context.Context, tx *sql.Tx, schema, boundary st
 	return err
 }
 
-// Envelope keys held in version 4 and 5 documents.
+// Envelope keys held in version 4 and 5 documents. Events written before
+// v0.16.0 also carry __eventId; the split discards it because events are
+// identified by position and application identifiers live in data.
 var legacyEnvelopeKeys = []string{"__eventId", "__eventType", "__commitPosition", "__preparePosition", "__writeId", "__dateCreated", "__metadata"}
 
 // splitEventEnvelope rewrites version 4/5 documents into envelope columns plus
@@ -113,8 +115,8 @@ func splitEventEnvelope(ctx context.Context, tx *sql.Tx, schema, boundary string
 	}
 	envelopeKeys := "ARRAY['" + strings.Join(legacyEnvelopeKeys, "','") + "']"
 	if _, err := tx.ExecContext(ctx, `INSERT INTO `+event+`
- (global_id, transaction_id, write_id, pg_xact_id, event_id, date_created, event_type, metadata, data)
-SELECT global_id, transaction_id, write_id, pg_xact_id, (data->>'__eventId')::UUID, date_created,
+ (global_id, transaction_id, write_id, pg_xact_id, date_created, event_type, metadata, data)
+SELECT global_id, transaction_id, write_id, pg_xact_id, date_created,
        data->>'__eventType', metadata, data - `+envelopeKeys+`
 FROM `+previous+` ORDER BY global_id`); err != nil {
 		return err
@@ -161,11 +163,9 @@ WHERE left(key, 2) = '__' AND key <> ALL($1::TEXT[]) LIMIT 1`, pq.Array(legacyEn
 	}
 	err = tx.QueryRowContext(ctx, `SELECT global_id FROM `+event+`
 WHERE jsonb_typeof(data->'__eventType') IS DISTINCT FROM 'string'
-   OR jsonb_typeof(data->'__eventId') IS DISTINCT FROM 'string'
-   OR data->>'__eventId' !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 LIMIT 1`).Scan(&globalID)
 	if err == nil {
-		return fmt.Errorf("event %d lacks a canonical event ID or type; refusing to convert events", globalID)
+		return fmt.Errorf("event %d lacks a canonical event type; refusing to convert events", globalID)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -245,6 +245,10 @@ ORDER BY c.relname`, event)
 		if err := json.Unmarshal(conditions, &index.conditions); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("index %q conditions: %w", index.name, err)
+		}
+		if (eventstore.BoundaryIndex{Fields: index.fields, Conditions: index.conditions}).ReadsRemovedEventID() {
+			rows.Close()
+			return nil, nil, fmt.Errorf("index %q reads __eventId, which is no longer stored; drop it before upgrading", index.name)
 		}
 		managed = append(managed, index)
 	}

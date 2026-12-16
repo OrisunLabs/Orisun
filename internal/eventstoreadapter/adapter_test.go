@@ -17,7 +17,6 @@ func TestAdapterConvertsNeutralAppend(t *testing.T) {
 	result, err := adapter.Append(t.Context(), coreeventstore.AppendRequest{
 		Boundary: "admin",
 		Events: []coreeventstore.EventToAppend{{
-			EventID:   "event-1",
 			EventType: "$BoundaryCreated",
 			Data:      `{"boundary":"orders"}`,
 			Metadata:  `{"source":"test"}`,
@@ -50,13 +49,13 @@ func TestAdapterConvertsNeutralReads(t *testing.T) {
 	created := time.Date(2026, time.July, 23, 10, 0, 0, 0, time.UTC)
 	storage := &captureStorageStore{
 		readBatch: orisun.ReadEventBatch{{
-			EventId: "event-1", EventType: "$BoundaryCreated", Data: `{"boundary":"orders"}`,
+			EventType: "$BoundaryCreated", Data: `{"boundary":"orders"}`,
 			CommitPosition: 5, PreparePosition: 6, DateCreated: created,
 		}},
 		latestBatch: orisun.LatestByCriteriaBatch{
 			Matches: []orisun.LatestCriterionMatch{{
 				Found: true,
-				Event: orisun.ReadEvent{EventId: "event-2", EventType: "$BoundaryActivated", Data: `{"boundary":"orders"}`, CommitPosition: 7, PreparePosition: 8},
+				Event: orisun.ReadEvent{EventType: "$BoundaryActivated", Data: `{"boundary":"orders"}`, CommitPosition: 7, PreparePosition: 8},
 			}},
 			ContextCommitPosition:  7,
 			ContextPreparePosition: 8,
@@ -75,7 +74,7 @@ func TestAdapterConvertsNeutralReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read() error = %v", err)
 	}
-	if len(read) != 1 || read[0].EventID != "event-1" || read[0].Position.CommitPosition != 5 || !read[0].DateCreated.Equal(created) {
+	if len(read) != 1 || read[0].EventType != "$BoundaryCreated" || read[0].Position != (coreeventstore.Position{CommitPosition: 5, PreparePosition: 6}) || !read[0].DateCreated.Equal(created) {
 		t.Fatalf("Read() = %#v", read)
 	}
 	if read[0].Data != `{"boundary":"orders"}` {
@@ -92,7 +91,8 @@ func TestAdapterConvertsNeutralReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LatestByCriteria() error = %v", err)
 	}
-	if !latest.Matches[0].Found || latest.Matches[0].Event.EventID != "event-2" ||
+	if !latest.Matches[0].Found || latest.Matches[0].Event.EventType != "$BoundaryActivated" ||
+		latest.Matches[0].Event.Position != (coreeventstore.Position{CommitPosition: 7, PreparePosition: 8}) ||
 		latest.ContextPosition != (coreeventstore.Position{CommitPosition: 7, PreparePosition: 8}) {
 		t.Fatalf("LatestByCriteria() = %#v", latest)
 	}
@@ -113,7 +113,7 @@ func TestAdapterForwardsNeutralSubscriptionEvents(t *testing.T) {
 			t.Fatalf("Subscribe() request = %#v", request)
 		}
 		if err := handle(ctx, coreeventstore.ReadEvent{
-			EventID: "event-1",
+			EventType: "$BoundaryCreated",
 			Position: coreeventstore.Position{
 				CommitPosition:  4,
 				PreparePosition: 2,
@@ -133,7 +133,7 @@ func TestAdapterForwardsNeutralSubscriptionEvents(t *testing.T) {
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("Subscribe() error = %v, want %v", err, wantErr)
 	}
-	if received.EventID != "event-1" ||
+	if received.EventType != "$BoundaryCreated" ||
 		received.Position != (coreeventstore.Position{CommitPosition: 4, PreparePosition: 2}) {
 		t.Fatalf("subscription event = %#v", received)
 	}

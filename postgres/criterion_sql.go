@@ -40,8 +40,6 @@ func (s criterionSource) field(key string) (scalar string, kind fieldKind, value
 	}
 	p := s.prefix
 	switch key {
-	case "__eventId":
-		return "(" + p + "event_id::TEXT)", stringColumn, ""
 	case "__eventType":
 		return "(" + p + "event_type)", stringColumn, ""
 	case "__dateCreated":

@@ -42,7 +42,7 @@ func TestOrisunServerSaveEventsV2PassesEveryQueryObservation(t *testing.T) {
 	server := &OrisunServer{eventStore: &EventStore{}, saveEvents: saver}
 	position := &Position{CommitPosition: 8, PreparePosition: 7}
 	_, err := server.SaveEventsV2(t.Context(), []EventWithMapTags{{
-		EventId: "event-1", EventType: "OrderAccepted", Data: map[string]any{},
+		EventType: "OrderAccepted", Data: map[string]any{},
 	}}, "orders", []*ConsistencyObservation{
 		{Query: &Query{Criteria: []*Criterion{{Tags: []*Tag{{Key: "order_id", Value: "o-1"}}}}}, Position: position},
 		{Query: &Query{Criteria: []*Criterion{{Tags: []*Tag{{Key: "customer_id", Value: "c-1"}}}}}, Position: &Position{CommitPosition: -1, PreparePosition: -1}},
@@ -62,7 +62,6 @@ func TestOrisunServerSaveEventsKeepsEnvelopeSeparate(t *testing.T) {
 
 	pos, err := server.SaveEventsV2(context.Background(), []EventWithMapTags{
 		{
-			EventId:   "event-1",
 			EventType: "OrderPlaced",
 			Data: map[string]any{
 				"order_id":  "order-1",
@@ -101,7 +100,6 @@ func TestOrisunServerSaveEventsUsesPreparedBatch(t *testing.T) {
 	server := &OrisunServer{eventStore: &EventStore{}, saveEvents: saver}
 
 	_, err := server.SaveEventsV2(context.Background(), []EventWithMapTags{{
-		EventId:   "event-1",
 		EventType: "OrderPlaced",
 		Data:      `{"order_id":"order-1","eventType":"stale"}`,
 		Metadata:  `{"trace_id":"trace-1"}`,
@@ -128,7 +126,7 @@ func TestPrepareEventsForSaveOwnsByteInput(t *testing.T) {
 	data := []byte(`{"value":1}`)
 	metadata := []byte(`{"source":"test"}`)
 	prepared, err := PrepareEventsForSave([]EventWithMapTags{{
-		EventId: "event-1", EventType: "Created", Data: data, Metadata: metadata,
+		EventType: "Created", Data: data, Metadata: metadata,
 	}})
 	if err != nil {
 		t.Fatalf("PrepareEventsForSave returned error: %v", err)
@@ -150,7 +148,6 @@ func TestPrepareEventsForSaveOwnsByteInput(t *testing.T) {
 func TestOrisunServerGetEventsReturnsPackedBatch(t *testing.T) {
 	created := time.Unix(1_700_000_000, 123).UTC()
 	retriever := &captureEventsRetriever{batch: ReadEventBatch{{
-		EventId:         "event-1",
 		EventType:       "OrderPlaced",
 		Data:            `{"orderId":"order-1"}`,
 		Metadata:        `{}`,
@@ -205,7 +202,7 @@ func TestOrisunServerGetLatestByCriteriaUsesPackedTypes(t *testing.T) {
 	retriever := &captureEventsRetriever{latestBatch: LatestByCriteriaBatch{
 		Matches: []LatestCriterionMatch{{
 			Found: true,
-			Event: ReadEvent{EventId: "event-1", EventType: "OrderPlaced", Data: `{"orderId":"order-1"}`, CommitPosition: 7, PreparePosition: 8},
+			Event: ReadEvent{EventType: "OrderPlaced", Data: `{"orderId":"order-1"}`, CommitPosition: 7, PreparePosition: 8},
 		}},
 		ContextCommitPosition:  7,
 		ContextPreparePosition: 8,
@@ -220,7 +217,8 @@ func TestOrisunServerGetLatestByCriteriaUsesPackedTypes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetLatestByCriteria returned error: %v", err)
 	}
-	if len(batch.Matches) != 1 || !batch.Matches[0].Found || batch.Matches[0].Event.EventId != "event-1" {
+	if len(batch.Matches) != 1 || !batch.Matches[0].Found || batch.Matches[0].Event.EventType != "OrderPlaced" ||
+		batch.Matches[0].Event.CommitPosition != 7 || batch.Matches[0].Event.PreparePosition != 8 {
 		t.Fatalf("unexpected packed latest result: %+v", batch)
 	}
 	var publicData map[string]any

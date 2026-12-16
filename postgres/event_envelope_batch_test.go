@@ -8,7 +8,6 @@ import (
 
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,7 +22,7 @@ func TestCanonicalBatchMatchesCompleteEnvelope(t *testing.T) {
 		t.Run(tag.Key, func(t *testing.T) {
 			boundary := fmt.Sprintf("envelope_batch_%d", i)
 			require.NoError(t, RunDbScripts(db, boundary, "public", false, t.Context()))
-			events, err := json.Marshal(orisun.PreparedEventBatch{{EventId: uuid.NewString(), EventType: "Created", DataJSON: `{}`, MetadataJSON: `{}`}})
+			events, err := json.Marshal(orisun.PreparedEventBatch{{EventType: "Created", DataJSON: `{}`, MetadataJSON: `{}`}})
 			require.NoError(t, err)
 			checks, err := orisun.MarshalConsistency([]orisun.ConsistencyCheck{{Criteria: []orisun.ReadCriterion{{Tags: []orisun.ReadTag{tag}}}, Position: orisun.NotExistsPosition()}})
 			require.NoError(t, err)
@@ -63,7 +62,7 @@ func TestEnvelopeWritesResolveTheirOwnSchema(t *testing.T) {
 	for i := range 2 {
 		boundary := fmt.Sprintf("scoped_%d", i)
 		require.NoError(t, RunDbScripts(db, boundary, "envelope_tenant", false, t.Context()))
-		events, err := json.Marshal(orisun.PreparedEventBatch{{EventId: uuid.NewString(), EventType: "Created", DataJSON: `{"context":"one"}`, MetadataJSON: `{}`}})
+		events, err := json.Marshal(orisun.PreparedEventBatch{{EventType: "Created", DataJSON: `{"context":"one"}`, MetadataJSON: `{}`}})
 		require.NoError(t, err)
 		consistency := json.RawMessage(`[]`)
 		if i != 1 {

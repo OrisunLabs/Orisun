@@ -28,8 +28,8 @@ func WriteContext(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 	}
 	prepare := func(kind string) orisun.PreparedEventBatch {
 		events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{
-			{EventId: uuid.NewString(), EventType: "ContextRecorded", Data: map[string]any{"context_test": key, "kind": kind}},
-			{EventId: uuid.NewString(), EventType: "ContextRecorded", Data: map[string]any{"context_test": key, "kind": kind}},
+			{EventType: "ContextRecorded", Data: map[string]any{"context_test": key, "kind": kind}},
+			{EventType: "ContextRecorded", Data: map[string]any{"context_test": key, "kind": kind}},
 		})
 		require.NoError(t, err)
 		return events

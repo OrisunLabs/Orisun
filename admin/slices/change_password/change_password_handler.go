@@ -10,7 +10,6 @@ import (
 	"github.com/OrisunLabs/Orisun/orisun"
 
 	"github.com/goccy/go-json"
-	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -165,7 +164,6 @@ func ChangePassword(
 	}
 	_, err = saveEvents(ctx, &orisun.SaveEventsV2Request{
 		Boundary: boundary, Consistency: []*orisun.ConsistencyObservation{{Position: expectedPosition, Query: &orisun.Query{Criteria: []*orisun.Criterion{{Tags: tags}}}}}, Events: []*orisun.EventToSave{{
-			EventId:   uuid.NewString(),
 			EventType: admin_events.EventTypeUserPasswordChanged,
 			Data:      string(payload),
 			Metadata:  "",

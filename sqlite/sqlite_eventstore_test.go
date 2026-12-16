@@ -75,7 +75,6 @@ func tableExists(conn *sqlite.Conn, tableName string) (bool, error) {
 func mustEvent(t *testing.T, eventType string, data, meta map[string]any) eventstore.EventWithMapTags {
 	t.Helper()
 	return eventstore.EventWithMapTags{
-		EventId:   uuid.NewString(),
 		EventType: eventType,
 		Data:      data,
 		Metadata:  meta,
@@ -211,7 +210,7 @@ func TestSave_AddsEventTypeToData(t *testing.T) {
 	if err := json.Unmarshal([]byte(resp[0].Data), &data); err != nil {
 		t.Fatalf("unmarshal data: %v", err)
 	}
-	if data["__eventType"] != nil || data["__eventId"] != nil {
+	if data["__eventType"] != nil {
 		t.Fatalf("expected canonical eventType in data, got %v", data["__eventType"])
 	}
 	if data["eventType"] != "stale" {
@@ -262,7 +261,6 @@ func TestSave_RejectsInvalidJSONStrings(t *testing.T) {
 
 	_, _, err := saver.Save(context.Background(),
 		[]eventstore.EventWithMapTags{{
-			EventId:   uuid.NewString(),
 			EventType: "BadData",
 			Data:      `{"broken":`,
 			Metadata:  map[string]any{},
@@ -274,7 +272,6 @@ func TestSave_RejectsInvalidJSONStrings(t *testing.T) {
 
 	_, _, err = saver.Save(context.Background(),
 		[]eventstore.EventWithMapTags{{
-			EventId:   uuid.NewString(),
 			EventType: "BadMetadata",
 			Data:      map[string]any{},
 			Metadata:  []byte(`{"broken":`),
@@ -432,8 +429,8 @@ func TestSavePrepared_ValidatesEveryQueryObservation(t *testing.T) {
 		return &grpcapi.SaveEventsV2Request{
 			Boundary: "test", Consistency: rpcConsistency,
 			Events: []*grpcapi.EventToSave{{
-				EventId: uuid.NewString(), EventType: "RPCWinner",
-				Data: `{"rpc_context":"shared"}`, Metadata: `{}`,
+				EventType: "RPCWinner",
+				Data:      `{"rpc_context":"shared"}`, Metadata: `{}`,
 			}},
 		}
 	}
@@ -618,8 +615,11 @@ func TestGet_OrderAndFromPosition(t *testing.T) {
 	if len(respAsc) != 5 || len(respDesc) != 5 {
 		t.Fatalf("expected 5 asc and desc events, got %d and %d", len(respAsc), len(respDesc))
 	}
+	sameEvent := func(a, b eventstore.ReadEvent) bool {
+		return a.CommitPosition == b.CommitPosition && a.PreparePosition == b.PreparePosition && a.Data == b.Data
+	}
 	for i := range respAsc {
-		if respAsc[i].EventId != respDesc[4-i].EventId {
+		if !sameEvent(respAsc[i], respDesc[4-i]) {
 			t.Fatalf("desc order mismatch at %d", i)
 		}
 	}
@@ -637,7 +637,7 @@ func TestGet_OrderAndFromPosition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get from asc: %v", err)
 	}
-	if len(respFromAsc) != 3 || respFromAsc[0].EventId != respAsc[2].EventId {
+	if len(respFromAsc) != 3 || !sameEvent(respFromAsc[0], respAsc[2]) {
 		t.Fatalf("expected inclusive ASC page from third event, got %d events", len(respFromAsc))
 	}
 
@@ -650,7 +650,7 @@ func TestGet_OrderAndFromPosition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get from desc: %v", err)
 	}
-	if len(respFromDesc) != 3 || respFromDesc[0].EventId != respAsc[2].EventId {
+	if len(respFromDesc) != 3 || !sameEvent(respFromDesc[0], respAsc[2]) {
 		t.Fatalf("expected inclusive DESC page from third event, got %d events", len(respFromDesc))
 	}
 }

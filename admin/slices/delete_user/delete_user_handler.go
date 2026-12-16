@@ -118,7 +118,6 @@ func DeleteUser(
 					},
 				},
 			}}}, Events: []*eventstore.EventToSave{{
-				EventId:   id.String(),
 				EventType: events.EventTypeUserDeleted,
 				Data:      string(eventData),
 				Metadata:  "{\"schema\":\"" + boundary + "\",\"createdBy\":\"" + id.String() + "\"}",

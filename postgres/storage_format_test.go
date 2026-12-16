@@ -79,8 +79,10 @@ func legacyBoundaryFixture(t *testing.T, db *sql.DB, boundary string, version in
 	require.NoError(t, err)
 }
 
+// The first event was written by v0.16.0, which stopped storing __eventId; the
+// second predates it. The upgrade accepts both and keeps neither ID.
 const legacyEvents = `
- ('{"__eventId":"00000000-0000-0000-0000-000000000001","__eventType":"Created","__commitPosition":11,"__preparePosition":10,"__writeId":"11:10","__dateCreated":"2026-10-09T00:00:00.25Z","__metadata":{"trace":"t"},"account":"a","n":7}', 5),
+ ('{"__eventType":"Created","__commitPosition":11,"__preparePosition":10,"__writeId":"11:10","__dateCreated":"2026-10-09T00:00:00.25Z","__metadata":{"trace":"t"},"account":"a","n":7}', 5),
  ('{"__eventId":"00000000-0000-0000-0000-000000000002","__eventType":"Historical","__commitPosition":1,"__preparePosition":0,"__writeId":null,"__dateCreated":"2026-10-08T00:00:00Z","__metadata":{},"account":"b"}', NULL)`
 
 func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
@@ -126,10 +128,10 @@ func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
 
 			// Envelope fields moved to columns; data keeps application fields.
 			var rows string
-			require.NoError(t, db.QueryRow(`SELECT jsonb_agg(jsonb_build_array(global_id, transaction_id, write_id, pg_xact_id, event_id, date_created, event_type, metadata, data) ORDER BY global_id)::TEXT FROM `+table("_orisun_es_event")).Scan(&rows))
+			require.NoError(t, db.QueryRow(`SELECT jsonb_agg(jsonb_build_array(global_id, transaction_id, write_id, pg_xact_id, date_created, event_type, metadata, data) ORDER BY global_id)::TEXT FROM `+table("_orisun_es_event")).Scan(&rows))
 			require.JSONEq(t, `[
- [0, 1, null, null, "00000000-0000-0000-0000-000000000002", "2026-10-08T00:00:00Z", "Historical", {}, {"account":"b"}],
- [10, 11, 10, 5, "00000000-0000-0000-0000-000000000001", "2026-10-09T00:00:00.25Z", "Created", {"trace":"t"}, {"account":"a","n":7}]]`, rows)
+ [0, 1, null, null, "2026-10-08T00:00:00Z", "Historical", {}, {"account":"b"}],
+ [10, 11, 10, 5, "2026-10-09T00:00:00.25Z", "Created", {"trace":"t"}, {"account":"a","n":7}]]`, rows)
 			var contextAfter string
 			require.NoError(t, db.QueryRow("SELECT consistency::TEXT FROM "+table("_orisun_es_write")+" WHERE write_id=10").Scan(&contextAfter))
 			require.JSONEq(t, `[{"query":{"criteria":[{"tags":[{"key":"account","value":"a"}]}]},"position":{"commit_position":-1,"prepare_position":-1}}]`, contextAfter)
@@ -180,11 +182,11 @@ func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
 				latest, err := getter.GetLatestByCriteria(t.Context(), orisun.LatestByCriteriaQuery{Boundary: boundary, Criteria: []orisun.ReadCriterion{{Tags: tags}}})
 				require.NoError(t, err)
 				require.True(t, latest.Matches[0].Found, "%v", tags)
-				require.Equal(t, "00000000-0000-0000-0000-000000000001", latest.Matches[0].Event.EventId)
+				require.Equal(t, int64(10), latest.Matches[0].Event.PreparePosition)
 			}
 			saver := NewPostgresSaveEvents(t.Context(), db, logger, mapping)
 			defer saver.close()
-			_, lastID, err := saver.Save(t.Context(), []orisun.EventWithMapTags{{EventId: "00000000-0000-0000-0000-000000000003", EventType: "AfterUpgrade", Data: map[string]any{"account": "a"}}}, boundary, nil)
+			_, lastID, err := saver.Save(t.Context(), []orisun.EventWithMapTags{{EventType: "AfterUpgrade", Data: map[string]any{"account": "a"}}}, boundary, nil)
 			require.NoError(t, err)
 			require.Equal(t, int64(101), lastID) // 100 was drawn above
 		})
@@ -217,9 +219,15 @@ func TestBoundaryStorageUpgradeRefusesUnrepresentableDocuments(t *testing.T) {
 			events:  `('{"__eventId":"00000000-0000-0000-0000-000000000001","__eventType":"A","__commitPosition":1,"__preparePosition":0,"__writeId":"2:0","__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}', NULL)`,
 			message: "write ID or position",
 		},
-		"noncanonical event id": {
-			events:  `('{"__eventId":"00000000-0000-0000-0000-00000000000A","__eventType":"A","__commitPosition":1,"__preparePosition":0,"__writeId":"1:0","__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}', NULL)`,
-			message: "canonical event ID",
+		"missing event type": {
+			events:  `('{"__commitPosition":1,"__preparePosition":0,"__writeId":"1:0","__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}', NULL)`,
+			message: "canonical event type",
+		},
+		"managed index on removed event id": {
+			events: `('{"__eventId":"00000000-0000-0000-0000-000000000001","__eventType":"A","__commitPosition":1,"__preparePosition":0,"__writeId":"1:0","__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}', NULL)`,
+			setup: `INSERT INTO public.B_orisun_boundary_index_metadata (name, fields, conditions) VALUES ('by_event_id', '[{"JsonKey":"__eventId","ValueType":"text"}]', '[]');
+ CREATE INDEX B_by_event_id_idx ON public.B_orisun_es_event ((data->>'__eventId'), transaction_id DESC, global_id DESC)`,
+			message: "reads __eventId",
 		},
 		"unmanaged reserved index": {
 			events:  `('{"__eventId":"00000000-0000-0000-0000-000000000001","__eventType":"A","__commitPosition":1,"__preparePosition":0,"__writeId":"1:0","__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}', NULL)`,

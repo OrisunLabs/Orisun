@@ -471,7 +471,6 @@ func (s *BenchmarkSetup) authContext() context.Context {
 func generateRandomEvent(eventType string) *grpcapi.EventToSave {
 	timestamp := time.Now().Format(time.RFC3339)
 	return &grpcapi.EventToSave{
-		EventId:   uuid.New().String(),
 		EventType: eventType,
 		Data: fmt.Sprintf(`{
 			"timestamp": "%s",
@@ -510,7 +509,6 @@ func generateEvents(count int, streamId string) []*grpcapi.EventToSave {
 	events := make([]*grpcapi.EventToSave, count)
 	for i := range count {
 		events[i] = &grpcapi.EventToSave{
-			EventId:   uuid.New().String(),
 			EventType: "TestEvent",
 			Data: fmt.Sprintf(`{
 				"timestamp": "%s",
@@ -775,7 +773,6 @@ func BenchmarkMemoryUsage(b *testing.B) {
 		rand.Read(largeData)
 
 		events[i] = &grpcapi.EventToSave{
-			EventId:   uuid.New().String(),
 			EventType: "LargeEvent",
 			Data:      fmt.Sprintf(`{"large_field": "%s", "size": %d, "iteration": %d}`, base64.StdEncoding.EncodeToString(largeData), len(largeData), i),
 			Metadata:  `{"source": "benchmark", "test": "memory"}`,
@@ -864,7 +861,6 @@ func BenchmarkSaveEvents_DirectDatabase10K(b *testing.B) {
 
 			// Create a single event with different criteria for each goroutine
 			event := orisun.EventWithMapTags{
-				EventId:   uuid.New().String(),
 				EventType: "ConcurrentBenchmarkEvent",
 				Data:      fmt.Sprintf(`{"event_id": %d, "criteria": "type_%d", "timestamp": "%s"}`, eventIndex, eventIndex%100, time.Now().Format(time.RFC3339)),
 				Metadata:  fmt.Sprintf(`{"benchmark": "concurrent_same_stream", "event_index": %d}`, eventIndex),
@@ -1060,7 +1056,6 @@ func BenchmarkSaveEvents_DirectDatabase10KBatch(b *testing.B) {
 
 	for i := range totalEvents {
 		events[i] = orisun.EventWithMapTags{
-			EventId:   uuid.New().String(),
 			EventType: "BatchTestEvent",
 			Data:      fmt.Sprintf(`{"message": "Batch event %d", "timestamp": "%s"}`, i, time.Now().Format(time.RFC3339)),
 			Metadata:  fmt.Sprintf(`{"event_index": %d, "batch_test": true}`, i),

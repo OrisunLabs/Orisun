@@ -19,10 +19,10 @@ func TagOperators(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 	scope := uuid.NewString()
 	values := []any{10, 2, 20, "10", "2", "z", true, nil, json.Number("9007199254740993"), json.Number("0.10000000000000000001"), -2}
 	events := make([]orisun.EventWithMapTags, 0, len(values)+1)
-	for _, value := range values {
-		events = append(events, orisun.EventWithMapTags{EventId: uuid.NewString(), EventType: "OperatorFixture", Data: map[string]any{"operator_scope": scope, "value": value}})
+	for i, value := range values {
+		events = append(events, orisun.EventWithMapTags{EventType: "OperatorFixture", Data: map[string]any{"operator_scope": scope, fixtureIDKey: strconv.Itoa(i), "value": value}})
 	}
-	events = append(events, orisun.EventWithMapTags{EventId: uuid.NewString(), EventType: "OperatorFixture", Data: map[string]any{"operator_scope": scope}})
+	events = append(events, orisun.EventWithMapTags{EventType: "OperatorFixture", Data: map[string]any{"operator_scope": scope, fixtureIDKey: strconv.Itoa(len(values))}})
 	prepared, err := orisun.PrepareEventsForSave(events)
 	require.NoError(t, err)
 	_, _, err = saver.SavePrepared(t.Context(), prepared, boundary, nil)
@@ -59,14 +59,14 @@ func TagOperators(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 			require.NoError(t, err)
 			require.Len(t, rows, len(tc.want))
 			for i, index := range tc.want {
-				require.Equal(t, events[index].EventId, rows[i].EventId)
+				require.Equal(t, strconv.Itoa(index), fixtureID(t, rows[i].Data))
 			}
 			latest, err := reader.GetLatestByCriteria(t.Context(), orisun.LatestByCriteriaQuery{Boundary: boundary, Criteria: []orisun.ReadCriterion{{Tags: tags}}})
 			require.NoError(t, err)
 			if len(tc.want) == 0 {
 				require.False(t, latest.Matches[0].Found)
 				checks := []orisun.ConsistencyCheck{{Criteria: []orisun.ReadCriterion{{Tags: tags}}, Position: orisun.NotExistsPosition()}}
-				unrelated, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventId: uuid.NewString(), EventType: "EmptyRangeDecision", Data: map[string]any{}}})
+				unrelated, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventType: "EmptyRangeDecision", Data: map[string]any{}}})
 				require.NoError(t, err)
 				_, _, err = saver.SavePrepared(t.Context(), unrelated, boundary, checks)
 				require.NoError(t, err)
@@ -74,14 +74,14 @@ func TagOperators(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 			}
 			require.True(t, latest.Matches[0].Found)
 			last := rows[len(rows)-1]
-			require.Equal(t, last.EventId, latest.Matches[0].Event.EventId)
+			requireSamePosition(t, last, latest.Matches[0].Event)
 			// DESC + LIMIT must choose by position after filtering, not field value.
 			descending, err := reader.GetBatch(t.Context(), &orisun.GetEventsRequest{Boundary: boundary, Query: query, Count: 1, Direction: orisun.Direction_DESC})
 			require.NoError(t, err)
 			require.Len(t, descending, 1)
-			require.Equal(t, last.EventId, descending[0].EventId)
+			requireSamePosition(t, last, descending[0])
 			checks := []orisun.ConsistencyCheck{{Criteria: []orisun.ReadCriterion{{Tags: tags}}, Position: orisun.NotExistsPosition()}}
-			unrelated, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventId: uuid.NewString(), EventType: "Decision", Data: map[string]any{}}})
+			unrelated, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventType: "Decision", Data: map[string]any{}}})
 			require.NoError(t, err)
 			_, _, err = saver.SavePrepared(t.Context(), unrelated, boundary, checks)
 			require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(err))
@@ -109,7 +109,7 @@ func TagOperators(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 		want := []int{0, 2, 3, 5, 8}
 		require.Len(t, rows, len(want))
 		for i, index := range want {
-			require.Equal(t, events[index].EventId, rows[i].EventId)
+			require.Equal(t, strconv.Itoa(index), fixtureID(t, rows[i].Data))
 		}
 	})
 	// Invalid operators must fail before a read or consistency write can ignore them.
@@ -124,4 +124,26 @@ func TagOperators(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 			require.Equal(t, statuscode.InvalidArgument, statuscode.CodeOf(err))
 		})
 	}
+}
+
+// fixtureIDKey names the application data field contract fixtures use to
+// identify which saved fixture a read returned.
+const fixtureIDKey = "fixture_id"
+
+func fixtureID(t *testing.T, data string) string {
+	t.Helper()
+	var decoded struct {
+		FixtureID string `json:"fixture_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(data), &decoded))
+	require.NotEmpty(t, decoded.FixtureID, "fixture data must carry %s", fixtureIDKey)
+	return decoded.FixtureID
+}
+
+func requireSamePosition(t *testing.T, want, got orisun.ReadEvent) {
+	t.Helper()
+	require.Equal(t,
+		orisun.Position{CommitPosition: want.CommitPosition, PreparePosition: want.PreparePosition},
+		orisun.Position{CommitPosition: got.CommitPosition, PreparePosition: got.PreparePosition},
+	)
 }

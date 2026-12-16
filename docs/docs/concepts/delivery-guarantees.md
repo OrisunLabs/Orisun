@@ -48,8 +48,9 @@ an application's transaction or side effects.
 
 Consumers must persist their own checkpoint after durable side effects and
 resume with that position after reconnecting. A crash between delivery and that
-checkpoint can replay events. Deduplicate by `event_id` or use idempotent
-projector writes; notification message IDs are not event identities.
+checkpoint can replay events. Deduplicate by event position, which identifies an
+event within its boundary, or by a domain ID carried in event data. Idempotent
+projector writes also work. Notification message IDs are not event identities.
 
 ## Ordering Scope
 

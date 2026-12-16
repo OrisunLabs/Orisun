@@ -27,7 +27,7 @@ A rebuild is a catch-up subscription that starts from the beginning position and
 1. **Stop or divert** the live projector so it is not writing while you rebuild.
 2. **Reset the target** by truncating or dropping the read model so re-applied events rebuild cleanly.
 3. **Subscribe from the start** with `after_position` `{0, 0}`. This is the beginning cursor for reads and subscriptions; see [Positions](../concepts/positions#empty-and-beginning-positions).
-4. **Apply idempotently** because delivery is at least once, and a rebuild may revisit events. Deduplicate by `event_id`.
+4. **Apply idempotently** because delivery is at least once, and a rebuild may revisit events. Deduplicate by the event's `position`, which is its identity within the boundary, or by a domain ID the event carries in its data.
 5. **Checkpoint after each side effect is durable**, then transition to live delivery. The subscription continues reading the backend as new events arrive, triggered by boundary hints and subscription-owned idle watchdog hints.
 
 ## Example
@@ -48,9 +48,9 @@ defer cancel()
 handler := orisun.NewSimpleEventHandler().
 	WithOnEvent(func(event *eventstore.Event) error {
 		if err := subCtx.Err(); err != nil { return err }
-		// Apply idempotently: upsert keyed by event.eventId, or check a
+		// Apply idempotently: upsert keyed by event.Position, or check a
 		// processed-events table. Redelivery must not double-apply.
-		if alreadyProcessed(event.EventId) {
+		if alreadyProcessed(event.Position) {
 			return nil
 		}
 		if err := applyToReadModel(event); err != nil {
@@ -95,8 +95,8 @@ const subscription = client.subscribeToEvents(
     afterPosition: { commitPosition: 0, preparePosition: 0 },
   },
   async (event) => {
-    if (failed || alreadyProcessed(event.eventId)) return;
-    await applyToReadModel(event); // upsert keyed by event.eventId
+    if (failed || alreadyProcessed(event.position)) return;
+    await applyToReadModel(event); // upsert keyed by event.position
     await saveCheckpoint(event.position); // AFTER the side effect is durable
   },
   (error) => {
@@ -125,8 +125,8 @@ EventSubscription sub = client.subscribeToEvents(
         .build(),
     new EventSubscription.EventHandler() {
         public void onEvent(Eventstore.Event event) {
-            if (alreadyProcessed(event.getEventId())) return;
-            applyToReadModel(event); // upsert keyed by event id
+            if (alreadyProcessed(event.getPosition())) return;
+            applyToReadModel(event); // upsert keyed by event position
             saveCheckpoint(event.getPosition()); // AFTER the side effect is durable
         }
         public void onError(Throwable error) { error.printStackTrace(); }

@@ -79,7 +79,7 @@ func TestGroupCommitInterleavingsMatchSerialReads(t *testing.T) {
 								criteria = append(criteria, catalog[2], catalog[0])
 							}
 							if n%11 == 0 && n > 0 {
-								criteria = append(criteria, criterion(tag("__eventId", fmt.Sprintf("r%d-e0", n-1))))
+								criteria = append(criteria, criterion(tag("eventRef", fmt.Sprintf("r%d-e0", n-1))))
 							}
 							query := &orisun.Query{}
 							for _, c := range criteria {
@@ -107,7 +107,7 @@ func TestGroupCommitInterleavingsMatchSerialReads(t *testing.T) {
 						}
 						count := 1 + rng.Intn(3)
 						for e := 0; e < count; e++ {
-							data := map[string]any{"tenant": []string{"a", "b", "c"}[rng.Intn(3)], "region": []string{"east", "west"}[rng.Intn(2)], "reference": []string{"a", "b", "c"}[rng.Intn(3)], "flag": rng.Intn(2) == 0, "value": []any{42, "42", "042"}[rng.Intn(3)], "nullable": nil, "nested": map[string]any{"a": 1}, "quoted'key": "it's"}
+							data := map[string]any{"eventRef": fmt.Sprintf("r%d-e%d", n, e), "tenant": []string{"a", "b", "c"}[rng.Intn(3)], "region": []string{"east", "west"}[rng.Intn(2)], "reference": []string{"a", "b", "c"}[rng.Intn(3)], "flag": rng.Intn(2) == 0, "value": []any{42, "42", "042"}[rng.Intn(3)], "nullable": nil, "nested": map[string]any{"a": 1}, "quoted'key": "it's"}
 							encoded, err := json.Marshal(data)
 							require.NoError(t, err)
 							kind := "Fact"
@@ -120,7 +120,7 @@ func TestGroupCommitInterleavingsMatchSerialReads(t *testing.T) {
 									want.code = statuscode.Internal
 								}
 							}
-							req.inserts = append(req.inserts, orisun.PreparedEvent{EventId: fmt.Sprintf("r%d-e%d", n, e), EventType: kind, DataJSON: string(encoded), MetadataJSON: "{}"})
+							req.inserts = append(req.inserts, orisun.PreparedEvent{EventType: kind, DataJSON: string(encoded), MetadataJSON: "{}"})
 						}
 						if n%17 == 6 {
 							ctx, cancel := context.WithCancel(t.Context())
@@ -164,7 +164,7 @@ func TestGroupCommitInterleavingsMatchSerialReads(t *testing.T) {
 						require.NoError(t, err)
 						defer p.Read.Put(conn)
 						var rows []string
-						require.NoError(t, sqlitex.Execute(conn, `SELECT json_array(transaction_id,global_id,write_id,event_id,event_type,metadata,data) FROM orisun_es_event ORDER BY transaction_id,global_id`, &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error { rows = append(rows, stmt.ColumnText(0)); return nil }}))
+						require.NoError(t, sqlitex.Execute(conn, `SELECT json_array(transaction_id,global_id,write_id,event_type,metadata,data) FROM orisun_es_event ORDER BY transaction_id,global_id`, &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error { rows = append(rows, stmt.ColumnText(0)); return nil }}))
 						require.NoError(t, sqlitex.Execute(conn, `SELECT consistency FROM orisun_es_write ORDER BY write_id`, &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error { rows = append(rows, stmt.ColumnText(0)); return nil }}))
 						return rows
 					}

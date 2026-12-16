@@ -74,9 +74,8 @@ func BenchmarkSqlite_RealisticSave(b *testing.B) {
 							return
 						}
 						eventType, data, metadata := realisticEvent(customer, int(i))
-						id, _ := uuid.NewV7()
 						if _, _, err := saver.Save(ctx, []orisun.EventWithMapTags{{
-							EventId: id.String(), EventType: eventType, Data: data, Metadata: metadata,
+							EventType: eventType, Data: data, Metadata: metadata,
 						}}, benchBoundary, nil); err != nil {
 							b.Errorf("save failed: %v", err)
 							return
@@ -101,8 +100,7 @@ func BenchmarkSqlite_RealisticBatchSave(b *testing.B) {
 		events := make([]orisun.EventWithMapTags, batchSize)
 		for j := range events {
 			eventType, data, metadata := realisticEvent("cust-batch", i*batchSize+j)
-			id, _ := uuid.NewV7()
-			events[j] = orisun.EventWithMapTags{EventId: id.String(), EventType: eventType, Data: data, Metadata: metadata}
+			events[j] = orisun.EventWithMapTags{EventType: eventType, Data: data, Metadata: metadata}
 		}
 		_, _, err := saver.Save(ctx, events, benchBoundary, nil)
 		require.NoError(b, err)
@@ -126,8 +124,7 @@ func BenchmarkSqlite_RealisticCCCSave(b *testing.B) {
 				events := make([]orisun.EventWithMapTags, history)
 				for j := range events {
 					eventType, data, metadata := realisticEvent(customers[w], j)
-					id, _ := uuid.NewV7()
-					events[j] = orisun.EventWithMapTags{EventId: id.String(), EventType: eventType, Data: data, Metadata: metadata}
+					events[j] = orisun.EventWithMapTags{EventType: eventType, Data: data, Metadata: metadata}
 				}
 				tx, gid, err := saver.Save(ctx, events, benchBoundary, nil)
 				require.NoError(b, err)
@@ -149,9 +146,8 @@ func BenchmarkSqlite_RealisticCCCSave(b *testing.B) {
 					<-startCh
 					for i := range perWorker {
 						eventType, data, metadata := realisticEvent(customers[w], history+i)
-						id, _ := uuid.NewV7()
 						tx, gid, err := saver.Save(ctx, []orisun.EventWithMapTags{{
-							EventId: id.String(), EventType: eventType, Data: data, Metadata: metadata,
+							EventType: eventType, Data: data, Metadata: metadata,
 						}}, benchBoundary, []*orisun.ConsistencyObservation{{Query: query, Position: pos}})
 						if err != nil {
 							b.Errorf("save failed: %v", err)

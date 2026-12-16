@@ -88,8 +88,6 @@ BEGIN
         field_kind := 'json';
         value_expression := NULL;
         CASE field_key
-            WHEN '__eventId' THEN
-                scalar_expression := format('(%sevent_id::TEXT)', row_prefix); field_kind := 'string';
             WHEN '__eventType' THEN
                 scalar_expression := format('(%sevent_type)', row_prefix); field_kind := 'string';
             WHEN '__dateCreated' THEN
@@ -203,7 +201,6 @@ BEGIN
         transaction_id BIGINT NOT NULL,
         write_id       BIGINT,
         pg_xact_id     BIGINT,
-        event_id       UUID NOT NULL,
         date_created   TEXT NOT NULL,
         event_type     TEXT NOT NULL,
         metadata       JSONB,
@@ -467,7 +464,6 @@ BEGIN
                 SELECT request_global_ids[event_ordinality] AS global_id,
                        orisun_event_document(
                            (event_item -> 'data') || jsonb_build_object(
-                               '__eventId', (event_item ->> 'event_id')::UUID,
                                '__eventType', event_item ->> 'event_type'
                            ),
                            COALESCE(event_item -> 'metadata', '{}'::JSONB),
@@ -515,7 +511,7 @@ BEGIN
                 WHERE write_id IS NOT NULL
                 RETURNING write_id
             )
-            INSERT INTO {{event_table}} (global_id, transaction_id, write_id, pg_xact_id, event_id, date_created, event_type, metadata, data)
+            INSERT INTO {{event_table}} (global_id, transaction_id, write_id, pg_xact_id, date_created, event_type, metadata, data)
             WITH accepted_events AS (
                 SELECT accepted.request_index,
                        accepted.event_index,
@@ -528,7 +524,6 @@ BEGIN
                    accepted.transaction_id,
                    inserted_writes.write_id,
                    current_pg_xact_id,
-                   (event_item ->> 'event_id')::UUID,
                    created,
                    event_item ->> 'event_type',
                    COALESCE(event_item -> 'metadata', '{}'::JSONB),
@@ -593,7 +588,10 @@ $install$;
 -- pg_xact_id. Rows with NULL pg_xact_id were restored into this cluster and are treated
 -- as visible.
 
-CREATE OR REPLACE FUNCTION get_matching_events_v4(
+-- v5 drops event_id from the result row; v4 is superseded.
+DROP FUNCTION IF EXISTS get_matching_events_v4(TEXT, TEXT, JSONB, JSONB, TEXT, INT);
+
+CREATE OR REPLACE FUNCTION get_matching_events_v5(
     boundary_name TEXT,
     schema TEXT,
     criteria JSONB DEFAULT NULL,
@@ -605,7 +603,6 @@ CREATE OR REPLACE FUNCTION get_matching_events_v4(
             (
                 transaction_id BIGINT,
                 global_id      BIGINT,
-                event_id       UUID,
                 event_type     TEXT,
                 data           JSONB,
                 metadata       JSONB,
@@ -659,7 +656,7 @@ BEGIN
     -- Use dynamic SQL because the boundary table name and criteria predicate are dynamic.
     RETURN QUERY EXECUTE format(
             $q$
-        SELECT transaction_id, global_id, event_id, event_type, data, metadata, date_created::timestamptz, COALESCE(transaction_id::TEXT || ':' || write_id::TEXT, '')
+        SELECT transaction_id, global_id, event_type, data, metadata, date_created::timestamptz, COALESCE(transaction_id::TEXT || ':' || write_id::TEXT, '')
         FROM %s
         WHERE
             %2$s AND
@@ -687,7 +684,7 @@ BEGIN
 END;
 $$;
 
--- get_latest_by_criteria_v2 returns the newest event matching each requested
+-- get_latest_by_criteria_v3 returns the newest event matching each requested
 -- criterion, all from ONE statement and therefore one PostgreSQL snapshot. The
 -- Go caller computes the complete OR query's position as the maximum returned
 -- event position and returns that query-level observation to the caller.
@@ -695,7 +692,10 @@ $$;
 -- This function returns one row per matching criterion only. Criteria with no
 -- matching event are omitted; the Go caller maps missing indexes back to empty
 -- LatestCriterionResult entries.
-CREATE OR REPLACE FUNCTION get_latest_by_criteria_v2(
+-- v3 drops event_id from the result row; v2 is superseded.
+DROP FUNCTION IF EXISTS get_latest_by_criteria_v2(TEXT, TEXT, JSONB);
+
+CREATE OR REPLACE FUNCTION get_latest_by_criteria_v3(
     boundary_name TEXT,
     schema TEXT,
     criteria JSONB
@@ -705,7 +705,6 @@ CREATE OR REPLACE FUNCTION get_latest_by_criteria_v2(
                 criterion_idx  INT,
                 transaction_id BIGINT,
                 global_id      BIGINT,
-                event_id       UUID,
                 event_type     TEXT,
                 data           JSONB,
                 metadata       JSONB,
@@ -739,7 +738,7 @@ BEGIN
                 RAISE EXCEPTION 'criterion % has no tags', idx;
             END IF;
             selects := selects || format(
-                    '(SELECT %s AS criterion_idx, e.transaction_id, e.global_id, e.event_id, e.event_type, e.data, e.metadata, e.date_created::timestamptz, COALESCE(e.transaction_id::TEXT || '':'' || e.write_id::TEXT, '''') FROM %s e WHERE %s ORDER BY e.transaction_id DESC, e.global_id DESC LIMIT 1)',
+                    '(SELECT %s AS criterion_idx, e.transaction_id, e.global_id, e.event_type, e.data, e.metadata, e.date_created::timestamptz, COALESCE(e.transaction_id::TEXT || '':'' || e.write_id::TEXT, '''') FROM %s e WHERE %s ORDER BY e.transaction_id DESC, e.global_id DESC LIMIT 1)',
                     idx, qualified_table_name, orisun_stored_criterion_sql(crit, 'e.'));
             idx := idx + 1;
         END LOOP;
