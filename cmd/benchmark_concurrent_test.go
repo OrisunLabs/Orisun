@@ -348,7 +348,6 @@ func (cb *ConcurrentBenchmark) setupClient(b *testing.B) {
 func (cb *ConcurrentBenchmark) createTestEvent(workerID, eventID int) *grpcapi.EventToSave {
 	eventUUID, _ := uuid.NewV7()
 	return &grpcapi.EventToSave{
-		EventId:   eventUUID.String(),
 		EventType: "ConcurrentTestEvent",
 		Data:      fmt.Sprintf(`{"worker_id":%d,"event_id":%d,"timestamp":%d}`, workerID, eventID, time.Now().Unix()),
 		Metadata:  fmt.Sprintf(`{"source":"worker_%d","test":"concurrent"}`, workerID),

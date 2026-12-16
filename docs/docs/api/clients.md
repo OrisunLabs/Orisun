@@ -208,7 +208,7 @@ func main() {
 			Position: &eventstore.Position{CommitPosition: -1, PreparePosition: -1},
 		}},
 		Events: []*eventstore.EventToSave{{
-			EventId: accountOpenedID, EventType: "AccountOpened",
+			EventType: "AccountOpened",
 			Data: `{"accountOpenedId":"018f2d5e-0001-7000-8000-000000000001","balance":0}`,
 		}},
 	})
@@ -238,7 +238,6 @@ func main() {
 		Boundary:    "accounts",
 		Consistency: []*eventstore.ConsistencyObservation{observed},
 		Events: []*eventstore.EventToSave{{
-			EventId:   "018f2d5e-0002-7000-8000-000000000002",
 			EventType: "AccountReviewed",
 			Data:      `{"scopes.accountOpenedId":"018f2d5e-0001-7000-8000-000000000001"}`,
 		}},
@@ -307,7 +306,6 @@ try {
     }],
     events: [
       {
-        eventId: accountOpenedId,
         eventType: 'AccountOpened',
         data: { accountOpenedId, balance: 0 },
       },
@@ -337,7 +335,6 @@ const write = await client.saveEventsV2({
   boundary: 'accounts',
   consistency: [observation],
   events: [{
-    eventId: '018f2d5e-0002-7000-8000-000000000002',
     eventType: 'AccountReviewed',
     data: { 'scopes.accountOpenedId': accountOpenedId, balanceObserved: balance },
   }],
@@ -393,7 +390,6 @@ try (OrisunClient client = OrisunClient.newBuilder()
               .setPosition(Eventstore.Position.newBuilder()
                   .setCommitPosition(-1).setPreparePosition(-1)))
           .addEvents(Eventstore.EventToSave.newBuilder()
-              .setEventId(accountOpenedId)
               .setEventType("AccountOpened")
               .setData("{\"accountOpenedId\":\"018f2d5e-0001-7000-8000-000000000001\",\"balance\":0}")
               .build())
@@ -419,7 +415,6 @@ try (OrisunClient client = OrisunClient.newBuilder()
           .setBoundary("accounts")
           .addConsistency(observation)
           .addEvents(Eventstore.EventToSave.newBuilder()
-              .setEventId("018f2d5e-0002-7000-8000-000000000002")
               .setEventType("AccountReviewed")
               .setData("{\"scopes.accountOpenedId\":\"018f2d5e-0001-7000-8000-000000000001\"}")
               .build())

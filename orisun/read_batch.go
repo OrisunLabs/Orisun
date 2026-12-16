@@ -19,7 +19,6 @@ const (
 // fields before returning this representation; Data contains application data.
 type ReadEvent struct {
 	WriteId         string
-	EventId         string
 	EventType       string
 	Data            string
 	Metadata        string
@@ -46,7 +45,6 @@ func fillEvent(event *Event, read *ReadEvent) {
 		return
 	}
 	event.WriteId = read.WriteId
-	event.EventId = read.EventId
 	event.EventType = read.EventType
 	event.Data = read.Data
 	event.Metadata = read.Metadata

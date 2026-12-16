@@ -91,7 +91,6 @@ Some commands use different read shapes. A dispatch might use `GetLatestByCriter
   "boundary": "shipping",
   "events": [
     {
-      "event_id": "018f2d5e-3001-7000-8000-000000000001",
       "event_type": "ShipmentDispatched",
       "data": "{\"shipmentId\":\"shipment-9\",\"warehouseId\":\"warehouse-1\",\"carrierId\":\"carrier-2\"}",
       "metadata": "{}"

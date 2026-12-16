@@ -87,7 +87,6 @@ type ReadRequest struct {
 // ReadEvent is one committed event in a boundary.
 type ReadEvent struct {
 	WriteID     string    `json:"write_id,omitempty"`
-	EventID     string    `json:"event_id"`
 	EventType   string    `json:"event_type"`
 	Data        string    `json:"data"`
 	Metadata    string    `json:"metadata"`
@@ -122,7 +121,6 @@ type LatestByCriteriaResult struct {
 // EventToAppend is one canonical event ready to append. Data and Metadata are
 // JSON values encoded as strings.
 type EventToAppend struct {
-	EventID   string `json:"event_id"`
 	EventType string `json:"event_type"`
 	Data      string `json:"data"`
 	Metadata  string `json:"metadata"`

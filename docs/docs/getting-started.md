@@ -310,7 +310,6 @@ grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2
   "boundary": "orders",
   "events": [
     {
-      "event_id": "018f2d5e-0001-7000-8000-000000000001",
       "event_type": "OrderPlaced",
       "data": "{\"customer_id\":\"c-1\",\"amount\":45}",
       "metadata": "{\"source\":\"checkout\"}"

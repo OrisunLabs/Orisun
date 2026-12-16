@@ -102,8 +102,8 @@ never metric attributes.
 
 The commit, event, and payload counters advance only after durable storage
 accepts the batch. Payload size is the byte length of the normalized event
-data and metadata JSON; it excludes transport framing, event IDs, and event
-type fields outside the data document.
+data and metadata JSON; it excludes transport framing and event type fields
+outside the data document.
 
 Orisun intentionally does not expose a Prometheus `/metrics` endpoint. Use the
 collector's Prometheus exporter or remote-write exporter when Prometheus is the

@@ -49,7 +49,6 @@ func FirstPosition() Position {
 
 // EventWithMapTags is the flexible input representation used by embedding APIs.
 type EventWithMapTags struct {
-	EventId   string `json:"event_id"`
 	EventType string `json:"event_type"`
 	Data      any    `json:"data"`
 	Metadata  any    `json:"metadata"`
@@ -57,14 +56,12 @@ type EventWithMapTags struct {
 
 // PreparedEvent is the validated backend-facing event envelope; DataJSON contains only application data.
 type PreparedEvent struct {
-	EventId      string
 	EventType    string
 	DataJSON     string
 	MetadataJSON string
 }
 
 type preparedWireEvent struct {
-	EventId   string          `json:"event_id"`
 	EventType string          `json:"event_type"`
 	Data      json.RawMessage `json:"data"`
 	Metadata  json.RawMessage `json:"metadata"`
@@ -72,8 +69,8 @@ type preparedWireEvent struct {
 
 func (e PreparedEvent) wireEvent() preparedWireEvent {
 	return preparedWireEvent{
-		EventId: e.EventId, EventType: e.EventType,
-		Data: json.RawMessage(e.DataJSON), Metadata: json.RawMessage(e.MetadataJSON),
+		EventType: e.EventType,
+		Data:      json.RawMessage(e.DataJSON), Metadata: json.RawMessage(e.MetadataJSON),
 	}
 }
 
@@ -111,7 +108,6 @@ func PrepareEventsForSave(events []EventWithMapTags) (PreparedEventBatch, error)
 			return nil, fmt.Errorf("event %d metadata: %w", i, err)
 		}
 		prepared[i] = PreparedEvent{
-			EventId:      event.EventId,
 			EventType:    event.EventType,
 			DataJSON:     dataJSON,
 			MetadataJSON: metadataJSON,

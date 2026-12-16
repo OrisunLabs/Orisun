@@ -52,7 +52,7 @@ func TestPostgresGroupCommit_Unconditional(t *testing.T) {
 	defer saver.close()
 
 	type saveResult struct {
-		eventID       string
+		eventType     string
 		transactionID int64
 		globalID      int64
 		err           error
@@ -80,7 +80,7 @@ func TestPostgresGroupCommit_Unconditional(t *testing.T) {
 				saveErr = parseErr
 			}
 			results <- saveResult{
-				eventID:       event.EventId,
+				eventType:     event.EventType,
 				transactionID: parsedTransactionID,
 				globalID:      globalID,
 				err:           saveErr,
@@ -95,13 +95,13 @@ func TestPostgresGroupCommit_Unconditional(t *testing.T) {
 	for result := range results {
 		require.NoError(t, result.err)
 		require.Equal(t, result.globalID+1, result.transactionID)
-		returned[result.eventID] = result
+		returned[result.eventType] = result
 	}
 	require.Len(t, returned, requestCount)
 
 	rows, err := db.QueryContext(
 		t.Context(),
-		`SELECT data->>'__eventId', transaction_id, global_id, pg_xact_id
+		`SELECT data->>'__eventType', transaction_id, global_id, pg_xact_id
 		 FROM public.test_boundary_orisun_es_event
 		 WHERE data->>'aggregate' = 'unconditional-context'
 		 ORDER BY global_id`,
@@ -115,11 +115,11 @@ func TestPostgresGroupCommit_Unconditional(t *testing.T) {
 		lastGlobalID  int64 = -1
 	)
 	for rows.Next() {
-		var eventID string
+		var eventType string
 		var transactionID, globalID, pgXactID int64
-		require.NoError(t, rows.Scan(&eventID, &transactionID, &globalID, &pgXactID))
-		result, ok := returned[eventID]
-		require.True(t, ok, "unexpected persisted event %s", eventID)
+		require.NoError(t, rows.Scan(&eventType, &transactionID, &globalID, &pgXactID))
+		result, ok := returned[eventType]
+		require.True(t, ok, "unexpected persisted event %s", eventType)
 		require.Equal(t, result.transactionID, transactionID)
 		require.Equal(t, result.globalID, globalID)
 		require.Greater(t, globalID, lastGlobalID)
@@ -152,25 +152,27 @@ func TestPostgresGroupCommit_Unconditional(t *testing.T) {
 	require.NoError(t, err)
 	defer validationSaver.close()
 
-	invalid := postgresGroupCommitEvent(t, "InvalidUUID", "validation-context")
-	invalid.EventId = "not-a-uuid"
-	valid := postgresGroupCommitEvent(t, "ValidUUID", "validation-context")
+	// The malformed request bypasses client-side preparation so only the
+	// backend's per-request validation can reject it.
+	invalid := orisun.PreparedEventBatch{{EventType: "InvalidData", DataJSON: `["validation-context"]`, MetadataJSON: `{}`}}
+	valid, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{postgresGroupCommitEvent(t, "ValidData", "validation-context")})
+	require.NoError(t, err)
 	validationStart := make(chan struct{})
 	validationResults := make(chan saveResult, 2)
-	for _, event := range []orisun.EventWithMapTags{invalid, valid} {
-		event := event
+	for _, batch := range []orisun.PreparedEventBatch{invalid, valid} {
+		batch := batch
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-validationStart
-			transactionID, globalID, saveErr := validationSaver.Save(
+			transactionID, globalID, saveErr := validationSaver.SavePrepared(
 				context.Background(),
-				[]orisun.EventWithMapTags{event},
+				batch,
 				"test_boundary", nil,
 			)
 			parsedTransactionID, _ := strconv.ParseInt(transactionID, 10, 64)
 			validationResults <- saveResult{
-				eventID:       event.EventId,
+				eventType:     batch[0].EventType,
 				transactionID: parsedTransactionID,
 				globalID:      globalID,
 				err:           saveErr,
@@ -182,7 +184,7 @@ func TestPostgresGroupCommit_Unconditional(t *testing.T) {
 	close(validationResults)
 
 	for result := range validationResults {
-		if result.eventID == invalid.EventId {
+		if result.eventType == invalid[0].EventType {
 			require.Equal(t, statuscode.Internal, statuscode.CodeOf(result.err))
 			continue
 		}
@@ -560,8 +562,8 @@ func TestPostgresSavePreparedValidatesEveryQueryObservation(t *testing.T) {
 		return &grpcapi.SaveEventsV2Request{
 			Boundary: "test_boundary", Consistency: rpcConsistency,
 			Events: []*grpcapi.EventToSave{{
-				EventId: uuid.NewString(), EventType: "RPCWinner",
-				Data: `{"aggregate":"rpc-context"}`, Metadata: `{}`,
+				EventType: "RPCWinner",
+				Data:      `{"aggregate":"rpc-context"}`, Metadata: `{}`,
 			}},
 		}
 	}
@@ -1043,10 +1045,7 @@ func TestPostgresGroupCommit_IndependentCCC(t *testing.T) {
 
 func postgresGroupCommitEvent(t *testing.T, eventType, aggregate string) orisun.EventWithMapTags {
 	t.Helper()
-	eventID, err := uuid.NewV7()
-	require.NoError(t, err)
 	return orisun.EventWithMapTags{
-		EventId:   eventID.String(),
 		EventType: eventType,
 		Data:      `{"aggregate":"` + aggregate + `"}`,
 		Metadata:  `{}`,
@@ -1055,10 +1054,7 @@ func postgresGroupCommitEvent(t *testing.T, eventType, aggregate string) orisun.
 
 func postgresIndependentCCCEvent(t *testing.T, eventType, contextValue string) orisun.EventWithMapTags {
 	t.Helper()
-	eventID, err := uuid.NewV7()
-	require.NoError(t, err)
 	return orisun.EventWithMapTags{
-		EventId:   eventID.String(),
 		EventType: eventType,
 		Data:      `{"stream_id":"` + contextValue + `"}`,
 		Metadata:  `{}`,
@@ -1151,7 +1147,6 @@ func TestPostgresGroupCommit_InvalidRequestsDoNotAffectNeighbors(t *testing.T) {
 		invalidate func(*postgresTestRequest)
 	}{
 		{"empty_events", func(r *postgresTestRequest) { r.events = nil }},
-		{"invalid_uuid", func(r *postgresTestRequest) { r.events[1].EventId = "invalid" }},
 		{"empty_type", func(r *postgresTestRequest) { r.events[1].EventType = "" }},
 		{"invalid_data", func(r *postgresTestRequest) { r.events[1].DataJSON = `[]` }},
 		{"invalid_metadata", func(r *postgresTestRequest) { r.events[1].MetadataJSON = `{` }},
@@ -1230,11 +1225,11 @@ func TestPostgresGroupCommit_CriterionProjectionMatchesPersistedReads(t *testing
 	}
 	firstID := uuid.NewString()
 	requests := []*postgresTestRequest{{ctx: t.Context(), events: prepare(
-		orisun.EventWithMapTags{EventId: firstID, EventType: "Fact", Data: map[string]any{
-			"number": 42, "boolean": true, "null": nil, "empty": "", "object": map[string]any{"x": 1},
+		orisun.EventWithMapTags{EventType: "Fact", Data: map[string]any{
+			"fact_ref": firstID, "number": 42, "boolean": true, "null": nil, "empty": "", "object": map[string]any{"x": 1},
 			"array": []any{1, true}, "quoted'key": "customer's context",
 		}},
-		orisun.EventWithMapTags{EventId: uuid.NewString(), EventType: "Other", Data: map[string]any{"number": 0}},
+		orisun.EventWithMapTags{EventType: "Other", Data: map[string]any{"number": 0}},
 	)}}
 	for _, tc := range []struct {
 		tags     []orisun.ReadTag
@@ -1247,12 +1242,12 @@ func TestPostgresGroupCommit_CriterionProjectionMatchesPersistedReads(t *testing
 		{[]orisun.ReadTag{{Key: "quoted'key", Value: "customer's context"}, {Key: "empty", Value: ""}}, orisun.Position{CommitPosition: 2, PreparePosition: 0}},
 		{[]orisun.ReadTag{{Key: "null", Value: "null"}}, orisun.NotExistsPosition()},
 		{[]orisun.ReadTag{{Key: "missing", Value: ""}}, orisun.NotExistsPosition()},
-		{[]orisun.ReadTag{{Key: "__eventId", Value: firstID}, {Key: "__writeId", Value: "2:1"}}, orisun.Position{CommitPosition: 2, PreparePosition: 0}},
+		{[]orisun.ReadTag{{Key: "fact_ref", Value: firstID}, {Key: "__writeId", Value: "2:1"}}, orisun.Position{CommitPosition: 2, PreparePosition: 0}},
 		{[]orisun.ReadTag{{Key: "number", Value: "42"}}, orisun.NotExistsPosition()},
 	} {
 		requests = append(requests, &postgresTestRequest{
 			ctx:         t.Context(),
-			events:      prepare(orisun.EventWithMapTags{EventId: uuid.NewString(), EventType: "Decision", Data: map[string]any{}}),
+			events:      prepare(orisun.EventWithMapTags{EventType: "Decision", Data: map[string]any{}}),
 			consistency: []orisun.ConsistencyCheck{{Criteria: []orisun.ReadCriterion{{Tags: tc.tags}}, Position: tc.position}},
 		})
 	}

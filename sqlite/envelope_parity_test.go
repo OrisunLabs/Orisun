@@ -42,7 +42,8 @@ func TestEnvelopeCriteriaMatchLegacyDocuments(t *testing.T) {
 	legacy, upgraded := open("legacy.db"), open("upgraded.db")
 	require.NoError(t, applyMigrations(upgraded))
 
-	keys := []string{"__eventId", "__eventType", "__commitPosition", "__preparePosition", "__writeId", "__dateCreated", "__metadata", "k", "__absent"}
+	// Legacy documents still carry __eventId; it is no longer an envelope key.
+	keys := []string{"__eventType", "__commitPosition", "__preparePosition", "__writeId", "__dateCreated", "__metadata", "k", "__absent"}
 	operators := []string{"eq", "ne", "gt", "gte", "lt", "lte"}
 	values := []string{"", "a", "c", "Beta", "10", "2", "2.0", "2.5", "5", "1e1", "2:2", "5:5", "plain", "true", "null", "v",
 		`{"tier":"gold","n":1}`, "2026-10-09T00:00:01Z", "2026-10-10", "-1", "9007199254740993", "it's"}
@@ -56,8 +57,8 @@ func TestEnvelopeCriteriaMatchLegacyDocuments(t *testing.T) {
 				require.NoError(t, err)
 				current, err := renderCriterionPredicate(key, []orisun.TagPredicate{{Operator: operator, Value: value}})
 				require.NoError(t, err)
-				want := queryStrings(t, legacy, "SELECT json_extract(data, '$.__eventId') FROM orisun_es_event WHERE "+legacyPredicate(key, sqlOperator, literal)+" ORDER BY transaction_id, global_id")
-				got := queryStrings(t, upgraded, "SELECT event_id FROM orisun_es_event WHERE "+current+" ORDER BY transaction_id, global_id")
+				want := queryStrings(t, legacy, "SELECT global_id FROM orisun_es_event WHERE "+legacyPredicate(key, sqlOperator, literal)+" ORDER BY transaction_id, global_id")
+				got := queryStrings(t, upgraded, "SELECT global_id FROM orisun_es_event WHERE "+current+" ORDER BY transaction_id, global_id")
 				require.Equal(t, strings.Join(want, ","), strings.Join(got, ","), "%s %s %q", key, operator, value)
 				checked++
 			}

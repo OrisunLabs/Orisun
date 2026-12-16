@@ -10,6 +10,7 @@ import (
 	c "github.com/OrisunLabs/Orisun/config"
 	coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
 	"github.com/OrisunLabs/Orisun/orisun"
+	"github.com/goccy/go-json"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,17 +57,21 @@ func TestEmbeddedSQLiteSubscriptionWatchdogUsesBackendOperatorsWithoutRelay(t *t
 	store.notifications.Stop()
 	large := strings.Repeat("x", 2*1024*1024)
 	_, err = store.SaveEventsV2(ctx, []orisun.EventWithMapTags{
-		{EventId: "match-10", EventType: "SaleAdded", Data: map[string]any{"amount": 10, "payload": large}},
-		{EventId: "not-matching", EventType: "SaleAdded", Data: map[string]any{"amount": 25}},
-		{EventId: "match-19", EventType: "SaleAdded", Data: map[string]any{"amount": 19}},
-		{EventId: "override", EventType: "Other", Data: map[string]any{"override": true}},
+		{EventType: "SaleAdded", Data: map[string]any{"probeId": "match-10", "amount": 10, "payload": large}},
+		{EventType: "SaleAdded", Data: map[string]any{"probeId": "not-matching", "amount": 25}},
+		{EventType: "SaleAdded", Data: map[string]any{"probeId": "match-19", "amount": 19}},
+		{EventType: "Other", Data: map[string]any{"probeId": "override", "override": true}},
 	}, "sales", nil)
 	require.NoError(t, err)
 	var previous coreeventstore.Position
 	for _, id := range []string{"match-10", "match-19", "override"} {
 		select {
 		case event := <-received:
-			require.Equal(t, id, event.EventID)
+			var probe struct {
+				ProbeID string `json:"probeId"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(event.Data), &probe))
+			require.Equal(t, id, probe.ProbeID)
 			require.True(t, event.Position.After(previous))
 			previous = event.Position
 			if id == "match-10" {

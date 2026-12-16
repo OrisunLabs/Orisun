@@ -11,7 +11,6 @@ import (
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,8 +58,8 @@ func TestWriteContextSQLGroupCommit(t *testing.T) {
 					}
 				}
 				events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{
-					{EventId: uuid.NewString(), EventType: "Created", Data: map[string]any{"context": value}},
-					{EventId: uuid.NewString(), EventType: "Created", Data: map[string]any{"context": value}},
+					{EventType: "Created", Data: map[string]any{"context": value}},
+					{EventType: "Created", Data: map[string]any{"context": value}},
 				})
 				require.NoError(t, err)
 				payloads[i].Consistency, err = orisun.MarshalConsistency(checks[i])
@@ -114,7 +113,8 @@ func TestWriteContextSQLGroupCommit(t *testing.T) {
 			require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM public."+boundary+"_orisun_es_write").Scan(&count))
 			require.Equal(t, want, count)
 			// An insertion failure rolls back the entire flush, including write contexts.
-			broken := []postgresBatchPayload{{Consistency: json.RawMessage(`[]`), Events: json.RawMessage(`[{"event_id":"invalid-uuid","event_type":"Invalid","data":{},"metadata":{}}]`)}}
+			// Scalar data violates the event table's object-document constraint.
+			broken := []postgresBatchPayload{{Consistency: json.RawMessage(`[]`), Events: json.RawMessage(`[{"event_type":"Invalid","data":"not-an-object","metadata":{}}]`)}}
 			encoded, err := json.Marshal(broken)
 			require.NoError(t, err)
 			_, err = db.Exec(fmt.Sprintf(insertEventRequestsWithConsistency, "public"), boundary, "public", encoded)
@@ -141,8 +141,9 @@ func TestBackendOwnsEventEnvelope(t *testing.T) {
 		_, err := db.Exec("UPDATE test_boundary_orisun_es_event SET data = data || $1::jsonb", fields)
 		require.NoError(t, err)
 	})
-	var id, kind string
-	require.NoError(t, db.QueryRow("SELECT data->>'__eventId', data->>'__eventType' FROM test_boundary_orisun_es_event").Scan(&id, &kind))
-	require.NotEmpty(t, id)
+	var hasEventID bool
+	var kind string
+	require.NoError(t, db.QueryRow("SELECT data->'__eventId' IS NOT NULL, data->>'__eventType' FROM test_boundary_orisun_es_event").Scan(&hasEventID, &kind))
+	require.False(t, hasEventID, "event ids are not part of the storage envelope")
 	require.Equal(t, "EnvelopeTest", kind)
 }

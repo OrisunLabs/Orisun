@@ -102,7 +102,7 @@ an event replay:
 2. On the target deployment, call `CreateBoundary` for each new empty physical
    boundary and wait for `ACTIVE`. Use target-backend placement values.
 3. Read source events in ascending position order and replay them with
-   `SaveEventsV2`, preserving event IDs and payloads. Chunk the replay within the
+   `SaveEventsV2`, preserving event types, data, and metadata. Chunk the replay within the
    target backend's transaction limits.
 4. Validate event counts, representative criteria queries, indexes, and
    projectors.

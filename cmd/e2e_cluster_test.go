@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -343,7 +342,6 @@ func testBasicClusterFunctionality(t *testing.T, suite *ClusterTestSuite) {
 	for i, node := range suite.nodes {
 		// Save an event to each node
 		event := &pb.EventToSave{
-			EventId:   uuid.New().String(),
 			EventType: "ClusterTest",
 			Data:      fmt.Sprintf(`{"message": "event from node %d", "nodeId": %d}`, i, i),
 			Metadata:  `{"source": "cluster_test"}`,
@@ -383,13 +381,11 @@ func testEventConsistencyAcrossNodes(t *testing.T, suite *ClusterTestSuite) {
 	// Save events to the first node
 	eventsToSave := []*pb.EventToSave{
 		{
-			EventId:   uuid.New().String(),
 			EventType: "SharedEvent",
 			Data:      `{"message": "shared event 1", "timestamp": "2024-01-01T00:00:00Z"}`,
 			Metadata:  `{"source": "consistency_test"}`,
 		},
 		{
-			EventId:   uuid.New().String(),
 			EventType: "SharedEvent",
 			Data:      `{"message": "shared event 2", "timestamp": "2024-01-01T00:01:00Z"}`,
 			Metadata:  `{"source": "consistency_test"}`,

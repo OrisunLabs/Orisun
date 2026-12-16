@@ -23,7 +23,6 @@ type Query struct {
 }
 
 type EventToSave struct {
-	EventId   string
 	EventType string
 	Data      string
 	Metadata  string
@@ -33,7 +32,6 @@ type EventToSave struct {
 // command handlers. Storage backends use ReadEvent directly.
 type Event struct {
 	WriteId     string    `json:"write_id,omitempty"`
-	EventId     string    `json:"event_id"`
 	EventType   string    `json:"event_type"`
 	Data        string    `json:"data"`
 	Metadata    string    `json:"metadata"`

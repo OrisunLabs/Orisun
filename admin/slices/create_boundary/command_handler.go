@@ -9,7 +9,6 @@ import (
 	coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/goccy/go-json"
-	"github.com/google/uuid"
 )
 
 type CommandMetadata map[string]any
@@ -56,10 +55,6 @@ func CreateBoundaryCommandHandler(
 		return CreateBoundaryResult{}, statuscode.Errorf(statuscode.AlreadyExists, "boundary %q already exists", definition.Name)
 	}
 
-	eventID, err := uuid.NewV7()
-	if err != nil {
-		return CreateBoundaryResult{}, statuscode.Errorf(statuscode.Internal, "create boundary event id: %v", err)
-	}
 	data, err := eventData(boundaryevents.BoundaryCreated{
 		Boundary:    definition.Name,
 		Description: definition.Description,
@@ -75,7 +70,6 @@ func CreateBoundaryCommandHandler(
 	appendResult, err := appender.Append(ctx, coreeventstore.AppendRequest{
 		Boundary: adminBoundary,
 		Events: []coreeventstore.EventToAppend{{
-			EventID:   eventID.String(),
 			EventType: boundaryevents.EventTypeBoundaryCreated,
 			Data:      data,
 			Metadata:  string(metadata),

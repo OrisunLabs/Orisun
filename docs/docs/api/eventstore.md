@@ -107,16 +107,19 @@ grpcurl -plaintext -H "$AUTH" localhost:5005 orisun.EventStore/Ping
 
 ## Data model
 
-Events have four caller-supplied fields:
+Events have three caller-supplied fields:
 
 | Field | Description |
 | --- | --- |
-| `event_id` | Stable event identifier. Use UUIDs for portability; the docs use UUIDv7 examples. PostgreSQL requires UUID format, while SQLite accepts any string. Orisun does not deduplicate writes by `event_id`; use it for application-level retry recognition and consumer deduplication. |
 | `event_type` | Event type name, for example `OrderPlaced`. |
 | `data` | JSON object encoded as a string. Criteria queries match this JSON object. |
 | `metadata` | JSON object encoded as a string for tracing or non-domain metadata. Omission or JSON null becomes `{}`; arrays and scalars are rejected over gRPC. |
 
-Orisun also stores a durable `position`, `date_created`, and `write_id` on committed events. Empty or JSON-null `data` is normalized to `{}`; arrays and scalar data are rejected. SDK validators can impose stricter caller-side requirements.
+Orisun also stores a durable `position`, `date_created`, and `write_id` on committed events.
+An event's identity within its boundary is its `position` (`commit_position`,
+`prepare_position`); `write_id` identifies the atomic save that recorded it.
+Events carry no separate event ID: put domain identifiers such as `orderId` or
+`moneyDebitedId` in `data`, where criteria and indexes can address them. Empty or JSON-null `data` is normalized to `{}`; arrays and scalar data are rejected. SDK validators can impose stricter caller-side requirements.
 
 :::note
 Storage backends expose the event envelope through reserved fields that criteria,
@@ -124,7 +127,6 @@ index definitions, and live filters address like any other field:
 
 | Document field | Envelope value |
 | --- | --- |
-| `__eventId` | Event ID |
 | `__eventType` | Event type |
 | `__commitPosition` | Commit position, as an integer |
 | `__preparePosition` | Prepare position, as an integer |
@@ -138,11 +140,16 @@ and it retains `pg_xact_id` as internal visibility bookkeeping. SQLite stores th
 in typed columns and keeps only application data in `data`. Reserved field names
 behave the same on both.
 
+`__eventId` is not an envelope field and is not a supported criteria or index
+key. PostgreSQL events written before event IDs were removed keep a legacy
+`__eventId` key inside stored `data`; retrieval strips it like every other
+top-level `__*` field, and new writes do not store it.
+
 On retrieval, returned application `data` never contains top-level `__*` fields.
 Nested fields and
 metadata values remain untouched. API and SDK event shapes stay unchanged.
 Content criteria and live subscription filters use reserved names, for example
-`{"key":"__eventId","value":"your-event-id"}`. Metadata is a JSON value under
+`{"key":"__writeId","value":"your-write-id"}`. Metadata is a JSON value under
 `__metadata`; this does not introduce dotted-path querying into nested objects.
 
 Top-level keys in application event `data` beginning with `__` are reserved for
@@ -228,7 +235,6 @@ if err != nil {
 _, err = client.SaveEventsV2(ctx, &eventstore.SaveEventsV2Request{
 	Boundary: "orders",
 	Events: []*eventstore.EventToSave{{
-		EventId:   "018f2d5e-0002-7000-8000-000000000002",
 		EventType: "OrderConfirmed",
 		Data:      `{"orderId":"order-17","customerId":"customer-4","scopes.orderId":"order-17"}`,
 		Metadata:  `{}`,
@@ -251,7 +257,6 @@ grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2
 {
   "boundary": "orders",
   "events": [{
-    "event_id": "018f2d5e-0002-7000-8000-000000000002",
     "event_type": "OrderConfirmed",
     "data": "{\"orderId\":\"order-17\",\"customerId\":\"customer-4\",\"scopes.orderId\":\"order-17\"}",
     "metadata": "{}"
@@ -390,7 +395,6 @@ result, err := client.SaveEventsV2(ctx, &eventstore.SaveEventsV2Request{
 	Boundary: "orders",
 	Events: []*eventstore.EventToSave{
 		{
-			EventId:   "018f2d5e-0001-7000-8000-000000000001",
 			EventType: "OrderPlaced",
 			Data:      `{"customer_id":"c-1","amount":45}`,
 			Metadata:  `{"source":"checkout"}`,
@@ -409,7 +413,6 @@ const result = await client.saveEventsV2({
   boundary: 'orders',
   events: [
     {
-      eventId: '018f2d5e-0001-7000-8000-000000000001',
       eventType: 'OrderPlaced',
       data: { customer_id: 'c-1', amount: 45 },
       metadata: { source: 'checkout' },
@@ -428,7 +431,6 @@ Eventstore.WriteResult result = client.saveEventsV2(
     Eventstore.SaveEventsV2Request.newBuilder()
         .setBoundary("orders")
         .addEvents(Eventstore.EventToSave.newBuilder()
-            .setEventId("018f2d5e-0001-7000-8000-000000000001")
             .setEventType("OrderPlaced")
             .setData("{\"customer_id\":\"c-1\",\"amount\":45}")
             .setMetadata("{\"source\":\"checkout\"}")
@@ -447,7 +449,6 @@ grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2
   "boundary": "orders",
   "events": [
     {
-      "event_id": "018f2d5e-0001-7000-8000-000000000001",
       "event_type": "OrderPlaced",
       "data": "{\"customer_id\":\"c-1\",\"amount\":45}",
       "metadata": "{\"source\":\"checkout\"}"
@@ -502,7 +503,6 @@ _, err := client.SaveEventsV2(ctx, &eventstore.SaveEventsV2Request{
 		},
 	}},
 	Events: []*eventstore.EventToSave{{
-		EventId:   "018f2d5e-0002-7000-8000-000000000002",
 		EventType: "OrderConfirmed",
 		Data:      `{"customer_id":"c-1","amount":45}`,
 		Metadata:  `{}`,
@@ -526,7 +526,6 @@ await client.saveEventsV2({
   }],
   events: [
     {
-      eventId: '018f2d5e-0002-7000-8000-000000000002',
       eventType: 'OrderConfirmed',
       data: { customer_id: 'c-1', amount: 45 },
     },
@@ -550,7 +549,6 @@ client.saveEventsV2(Eventstore.SaveEventsV2Request.newBuilder()
                 .build())
             .build()))
     .addEvents(Eventstore.EventToSave.newBuilder()
-        .setEventId("018f2d5e-0002-7000-8000-000000000002")
         .setEventType("OrderConfirmed")
         .setData("{\"customer_id\":\"c-1\",\"amount\":45}")
         .build())
@@ -581,7 +579,6 @@ grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2
   }],
   "events": [
     {
-      "event_id": "018f2d5e-0002-7000-8000-000000000002",
       "event_type": "OrderConfirmed",
       "data": "{\"customer_id\":\"c-1\",\"amount\":45}",
       "metadata": "{}"
@@ -846,12 +843,12 @@ EOF
 {
   "events": [
     {
-      "event_id": "018f2d5e-0001-7000-8000-000000000001",
       "event_type": "OrderPlaced",
       "data": "{\"customer_id\":\"c-1\",\"amount\":45}",
       "metadata": "{\"source\":\"checkout\"}",
       "position": {"commit_position": 1, "prepare_position": 0},
-      "date_created": "2026-05-30T12:00:00Z"
+      "date_created": "2026-05-30T12:00:00Z",
+      "write_id": "1:0"
     }
   ]
 }

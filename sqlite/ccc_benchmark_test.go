@@ -23,7 +23,7 @@ func BenchmarkSqlite_GroupCommitIndexedHistory(b *testing.B) {
 			for c := range contexts {
 				seed := make(orisun.PreparedEventBatch, history)
 				for i := range seed {
-					seed[i] = orisun.PreparedEvent{EventId: fmt.Sprintf("seed-%d-%d", c, i), EventType: "Fact", DataJSON: fmt.Sprintf(`{"context":"%d"}`, c), MetadataJSON: "{}"}
+					seed[i] = orisun.PreparedEvent{EventType: "Fact", DataJSON: fmt.Sprintf(`{"context":"%d"}`, c), MetadataJSON: "{}"}
 				}
 				tx, gid, err := saver.SavePrepared(ctx, seed, benchBoundary, nil)
 				require.NoError(b, err)
@@ -37,9 +37,9 @@ func BenchmarkSqlite_GroupCommitIndexedHistory(b *testing.B) {
 			for n := 0; n < b.N; n++ {
 				requests := make([]*sqliteTestRequest, contexts)
 				for c := range contexts {
-					events := orisun.PreparedEventBatch{{EventId: fmt.Sprintf("event-%d-%d", n, c), EventType: "Fact", DataJSON: fmt.Sprintf(`{"context":"%d"}`, c), MetadataJSON: "{}"}}
+					events := orisun.PreparedEventBatch{{EventType: "Fact", DataJSON: fmt.Sprintf(`{"context":"%d"}`, c), MetadataJSON: "{}"}}
 					if eventCount == 2 {
-						events = append(events, orisun.PreparedEvent{EventId: fmt.Sprintf("other-%d-%d", n, c), EventType: "Other", DataJSON: "{}", MetadataJSON: "{}"})
+						events = append(events, orisun.PreparedEvent{EventType: "Other", DataJSON: "{}", MetadataJSON: "{}"})
 					}
 					checks := []orisun.ConsistencyCheck{{Position: positions[c], Criteria: []orisun.ReadCriterion{
 						{Tags: []orisun.ReadTag{{Key: "__eventType", Value: "Fact"}, {Key: "context", Value: strconv.Itoa(c)}}},

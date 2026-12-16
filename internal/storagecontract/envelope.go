@@ -17,13 +17,13 @@ import (
 func Envelope(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetriever, indexes orisun.BoundaryIndexManager, boundary string, addStoredFields func(string)) {
 	t.Helper()
 	require.NoError(t, indexes.CreateBoundaryIndex(t.Context(), boundary, "envelope_lookup", []orisun.BoundaryIndexField{
-		{JsonKey: "__eventId", ValueType: "text"}, {JsonKey: "__eventType", ValueType: "text"},
+		{JsonKey: "envelopeId", ValueType: "text"}, {JsonKey: "__eventType", ValueType: "text"},
 	}, nil, "AND"))
 	require.NoError(t, indexes.CreateBoundaryIndex(t.Context(), boundary, "envelope_created", []orisun.BoundaryIndexField{{JsonKey: "__dateCreated", ValueType: "text"}}, nil, "AND"))
 	id := uuid.NewString()
-	const domain = `{"eventId":"application-id","eventType":"application-type","nested":{"__eventId":"nested","items":[{"__future":true}]},"_single":"kept","ordinary__key":"kept","number":9223372036854775807}`
-	input := orisun.PreparedEventBatch{{EventId: id, EventType: "EnvelopeTest", DataJSON: domain, MetadataJSON: `{"__trace":"preserved"}`}}
-	criteria := []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: "__eventId", Value: id}, {Key: "__eventType", Value: "EnvelopeTest"}}}}
+	domain := `{"envelopeId":"` + id + `","eventId":"application-id","eventType":"application-type","nested":{"__eventId":"nested","items":[{"__future":true}]},"_single":"kept","ordinary__key":"kept","number":9223372036854775807}`
+	input := orisun.PreparedEventBatch{{EventType: "EnvelopeTest", DataJSON: domain, MetadataJSON: `{"__trace":"preserved"}`}}
+	criteria := []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: "envelopeId", Value: id}, {Key: "__eventType", Value: "EnvelopeTest"}}}}
 	checks := []orisun.ConsistencyCheck{{Criteria: criteria, Position: orisun.NotExistsPosition()}}
 	savedTx, savedGID, err := saver.SavePrepared(t.Context(), input, boundary, checks)
 	require.NoError(t, err)
@@ -32,7 +32,7 @@ func Envelope(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetrie
 	addStoredFields(`{"__future":null,"__":{"secret":true},"___internal":[1,2]}`)
 	_, _, err = saver.SavePrepared(t.Context(), input, boundary, checks)
 	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(err))
-	read, err := reader.GetBatch(t.Context(), &orisun.GetEventsRequest{Boundary: boundary, Count: 10, Query: &orisun.Query{Criteria: []*orisun.Criterion{{Tags: []*orisun.Tag{{Key: "__eventId", Value: id}, {Key: "__eventType", Value: "EnvelopeTest"}}}}}})
+	read, err := reader.GetBatch(t.Context(), &orisun.GetEventsRequest{Boundary: boundary, Count: 10, Query: &orisun.Query{Criteria: []*orisun.Criterion{{Tags: []*orisun.Tag{{Key: "envelopeId", Value: id}, {Key: "__eventType", Value: "EnvelopeTest"}}}}}})
 	require.NoError(t, err)
 	require.Len(t, read, 1)
 	latest, err := reader.GetLatestByCriteria(t.Context(), orisun.LatestByCriteriaQuery{Boundary: boundary, Criteria: criteria})
@@ -40,7 +40,6 @@ func Envelope(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetrie
 	require.Len(t, latest.Matches, 1)
 	require.True(t, latest.Matches[0].Found)
 	for _, event := range []orisun.ReadEvent{read[0], latest.Matches[0].Event} {
-		require.Equal(t, id, event.EventId)
 		require.Equal(t, "EnvelopeTest", event.EventType)
 		require.Equal(t, savedTx, strconv.FormatInt(event.CommitPosition, 10))
 		require.Equal(t, savedGID, event.PreparePosition)
@@ -55,6 +54,7 @@ func Envelope(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetrie
 		require.NotContains(t, data, "___internal")
 		require.JSONEq(t, domain, event.Data)
 		require.JSONEq(t, `{"__trace":"preserved"}`, event.Metadata)
+		require.Equal(t, `"`+id+`"`, string(data["envelopeId"]))
 		require.Equal(t, `"application-id"`, string(data["eventId"]))
 		require.Equal(t, `"application-type"`, string(data["eventType"]))
 		require.Equal(t, `9223372036854775807`, string(data["number"]))
@@ -71,7 +71,7 @@ func Envelope(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetrie
 		result, err := reader.GetBatch(t.Context(), req)
 		require.NoError(t, err)
 		require.Len(t, result, 1)
-		require.Equal(t, id, result[0].EventId)
+		require.Equal(t, savedGID, result[0].PreparePosition)
 		criterion := orisun.ReadCriterion{}
 		for _, tag := range tags {
 			criterion.Tags = append(criterion.Tags, orisun.ReadTag{Key: tag.Key, Value: tag.Value, Operator: tag.Operator})
@@ -79,7 +79,7 @@ func Envelope(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetrie
 		latest, err := reader.GetLatestByCriteria(t.Context(), orisun.LatestByCriteriaQuery{Boundary: boundary, Criteria: []orisun.ReadCriterion{criterion}})
 		require.NoError(t, err)
 		require.True(t, latest.Matches[0].Found)
-		require.Equal(t, id, latest.Matches[0].Event.EventId)
+		require.Equal(t, savedGID, latest.Matches[0].Event.PreparePosition)
 		_, _, err = saver.SavePrepared(t.Context(), input, boundary, []orisun.ConsistencyCheck{{Criteria: []orisun.ReadCriterion{criterion}, Position: orisun.NotExistsPosition()}})
 		require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(err))
 	}

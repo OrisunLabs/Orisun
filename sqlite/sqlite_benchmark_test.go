@@ -109,9 +109,7 @@ func BenchmarkSqlite_GroupCommitBatchSize(b *testing.B) {
 							if i > int64(b.N) {
 								return
 							}
-							id, _ := uuid.NewV7()
 							_, _, err := save(ctx, []orisun.EventWithMapTags{{
-								EventId:   id.String(),
 								EventType: "Bench",
 								Data:      `{"k":"v"}`,
 								Metadata:  `{}`,
@@ -160,9 +158,7 @@ func BenchmarkSqlite_GroupCommitDelay(b *testing.B) {
 							if i > int64(b.N) {
 								return
 							}
-							id, _ := uuid.NewV7()
 							_, _, err := saver.Save(ctx, []orisun.EventWithMapTags{{
-								EventId:   id.String(),
 								EventType: "Bench",
 								Data:      `{"k":"v"}`,
 								Metadata:  `{}`,
@@ -224,7 +220,6 @@ func benchmarkSqliteGroupCommitCCC(b *testing.B, general bool) {
 						<-startCh
 						pos := positions[w]
 						for i := 0; i < perWorker; i++ {
-							id, _ := uuid.NewV7()
 							data := fmt.Sprintf(`{"stream_id":"%s","sequence":%d}`, streamIds[w], 5+i)
 							query := &orisun.Query{Criteria: []*orisun.Criterion{{
 								Tags: []*orisun.Tag{{Key: "stream_id", Value: streamIds[w]}},
@@ -238,7 +233,6 @@ func benchmarkSqliteGroupCommitCCC(b *testing.B, general bool) {
 								}})
 							}
 							tranID, gid, err := save(ctx, []orisun.EventWithMapTags{{
-								EventId:   id.String(),
 								EventType: "OrderPlaced",
 								Data:      data,
 								Metadata:  `{}`,
@@ -283,9 +277,7 @@ func BenchmarkSqlite_EventStoreBurst10000(b *testing.B) {
 
 		events := make([]*orisun.EventToSave, burst)
 		for j := 0; j < burst; j++ {
-			id, _ := uuid.NewV7()
 			events[j] = &orisun.EventToSave{
-				EventId:   id.String(),
 				EventType: "BurstEvent",
 				Data:      `{"k":"v"}`,
 				Metadata:  `{}`,
@@ -374,9 +366,7 @@ func BenchmarkSqlite_GRPCEventStoreBurst10000(b *testing.B) {
 
 		events := make([]*grpcapi.EventToSave, burst)
 		for j := 0; j < burst; j++ {
-			id, _ := uuid.NewV7()
 			events[j] = &grpcapi.EventToSave{
-				EventId:   id.String(),
 				EventType: "BurstEvent",
 				Data:      `{"k":"v"}`,
 				Metadata:  `{}`,
@@ -580,9 +570,7 @@ func runGRPCSaveBurst10000(b *testing.B, clients []sqliteGRPCBenchClient) {
 
 	events := make([]*grpcapi.EventToSave, burst)
 	for j := range burst {
-		id, _ := uuid.NewV7()
 		events[j] = &grpcapi.EventToSave{
-			EventId:   id.String(),
 			EventType: "BurstEvent",
 			Data:      `{"k":"v"}`,
 			Metadata:  `{}`,
@@ -708,14 +696,11 @@ func prepopulateStreams(
 		pos := orisun.NotExistsPosition()
 
 		for e := 0; e < eventsPerStream; e++ {
-			eventID, err := uuid.NewV7()
-			require.NoError(b, err)
 
 			data := fmt.Sprintf(`{"stream_id":"%s","sequence":%d}`, streamID, e)
 			meta := fmt.Sprintf(`{"timestamp":"%s"}`, time.Now().Format(time.RFC3339))
 
 			tranID, gid, err := saver.Save(ctx, []orisun.EventWithMapTags{{
-				EventId:   eventID.String(),
 				EventType: "OrderPlaced",
 				Data:      data,
 				Metadata:  meta,
@@ -751,9 +736,6 @@ func BenchmarkSqlite_ConsistencyCheck_NoIndex(b *testing.B) {
 		sIdx := i % benchNumStreams
 		streamID := streamIds[sIdx]
 
-		eventID, err := uuid.NewV7()
-		require.NoError(b, err)
-
 		data := fmt.Sprintf(`{"stream_id":"%s","sequence":%d}`, streamID, benchEventsPerStream+i)
 		meta := fmt.Sprintf(`{"timestamp":"%s"}`, time.Now().Format(time.RFC3339))
 
@@ -765,7 +747,6 @@ func BenchmarkSqlite_ConsistencyCheck_NoIndex(b *testing.B) {
 
 		pos := positions[sIdx]
 		tranID, gid, err := saver.Save(ctx, []orisun.EventWithMapTags{{
-			EventId:   eventID.String(),
 			EventType: "OrderPlaced",
 			Data:      data,
 			Metadata:  meta,
@@ -795,9 +776,6 @@ func BenchmarkSqlite_ConsistencyCheck_WithIndex(b *testing.B) {
 		sIdx := i % benchNumStreams
 		streamID := streamIds[sIdx]
 
-		eventID, err := uuid.NewV7()
-		require.NoError(b, err)
-
 		data := fmt.Sprintf(`{"stream_id":"%s","sequence":%d}`, streamID, benchEventsPerStream+i)
 		meta := fmt.Sprintf(`{"timestamp":"%s"}`, time.Now().Format(time.RFC3339))
 
@@ -809,7 +787,6 @@ func BenchmarkSqlite_ConsistencyCheck_WithIndex(b *testing.B) {
 
 		pos := positions[sIdx]
 		tranID, gid, err := saver.Save(ctx, []orisun.EventWithMapTags{{
-			EventId:   eventID.String(),
 			EventType: "OrderPlaced",
 			Data:      data,
 			Metadata:  meta,
@@ -830,9 +807,7 @@ func BenchmarkSqlite_SerialSave_NoCriteria(b *testing.B) {
 	ctx := context.Background()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		eventID, _ := uuid.NewV7()
 		_, _, err := saver.Save(ctx, []orisun.EventWithMapTags{{
-			EventId:   eventID.String(),
 			EventType: "Bench",
 			Data:      `{"k":"v"}`,
 			Metadata:  `{}`,
@@ -854,9 +829,7 @@ func BenchmarkSqlite_BatchSave(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				events := make([]orisun.EventWithMapTags, batchSize)
 				for j := 0; j < batchSize; j++ {
-					id, _ := uuid.NewV7()
 					events[j] = orisun.EventWithMapTags{
-						EventId:   id.String(),
 						EventType: "Bench",
 						Data:      `{"k":"v"}`,
 						Metadata:  `{}`,
@@ -896,9 +869,7 @@ func BenchmarkSqlite_ConcurrentSave(b *testing.B) {
 						if i > int64(b.N) {
 							return
 						}
-						id, _ := uuid.NewV7()
 						_, _, err := saver.Save(ctx, []orisun.EventWithMapTags{{
-							EventId:   id.String(),
 							EventType: "Bench",
 							Data:      `{"k":"v"}`,
 							Metadata:  `{}`,
@@ -942,9 +913,7 @@ func BenchmarkSqlite_Burst10000(b *testing.B) {
 				// Pre-build events so allocation isn't in the hot path.
 				events := make([]orisun.EventWithMapTags, burst)
 				for j := 0; j < burst; j++ {
-					id, _ := uuid.NewV7()
 					events[j] = orisun.EventWithMapTags{
-						EventId:   id.String(),
 						EventType: "BurstEvent",
 						Data:      `{"k":"v"}`,
 						Metadata:  `{}`,

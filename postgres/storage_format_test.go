@@ -110,7 +110,7 @@ func TestBoundaryStorageUpgradesV013(t *testing.T) {
 	require.Empty(t, latest.Matches[0].Event.WriteId)
 	saver := NewPostgresSaveEvents(t.Context(), db, logger, mapping)
 	defer saver.close()
-	_, lastID, err := saver.Save(t.Context(), []orisun.EventWithMapTags{{EventId: "00000000-0000-0000-0000-000000000003", EventType: "AfterUpgrade", Data: map[string]any{"account": "a"}}}, boundary, nil)
+	_, lastID, err := saver.Save(t.Context(), []orisun.EventWithMapTags{{EventType: "AfterUpgrade", Data: map[string]any{"account": "a"}}}, boundary, nil)
 	require.NoError(t, err)
 	require.Greater(t, lastID, int64(100))
 }

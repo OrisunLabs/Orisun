@@ -240,7 +240,6 @@ func (bb *BatchBenchmark) createTestEvents(count int) []orisun.EventWithMapTags 
 	for i := 0; i < count; i++ {
 		eventID, _ := uuid.NewV7()
 		events[i] = orisun.EventWithMapTags{
-			EventId:   eventID.String(),
 			EventType: "TestEvent",
 			Data: map[string]any{
 				"test": "data",

@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"strings"
 
+	eventstore "github.com/OrisunLabs/Orisun/orisun"
+
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
 // Event per-boundary tables: event log, id sequence counter, and index metadata.
-const eventSchemaVersion = 9
+const eventSchemaVersion = 10
 const metadataSchemaVersion = 2
 
 // eventTableDDL keeps the envelope in typed columns and application JSON in
@@ -19,7 +21,6 @@ func eventTableDDL(name string) string {
  global_id INTEGER PRIMARY KEY,
  transaction_id INTEGER NOT NULL,
  write_id INTEGER REFERENCES orisun_es_write(write_id),
- event_id TEXT NOT NULL,
  event_type TEXT NOT NULL,
  date_created TEXT NOT NULL,
  metadata TEXT CHECK (metadata IS NULL OR json_valid(metadata)),
@@ -154,6 +155,12 @@ func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) 
 		}
 		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
 	}
+	if supported == eventSchemaVersion && version == 9 {
+		if err := dropEventIDColumn(conn); err != nil {
+			return fmt.Errorf("upgrade event storage: %w", err)
+		}
+		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
+	}
 	if supported == metadataSchemaVersion && version == 1 {
 		if err := sqlitex.ExecuteTransient(conn, "DROP TABLE IF EXISTS orisun_last_published_event_position", nil); err != nil {
 			return err
@@ -190,11 +197,11 @@ func splitEventEnvelope(conn *sqlite.Conn) error {
 		"SELECT COUNT(*) FROM orisun_es_event WHERE json_extract(data, '$.__writeId') IS NOT (transaction_id || ':' || write_id)"); err != nil {
 		return err
 	}
-	const temporary = "orisun_es_event_v9"
+	const temporary = "orisun_es_event_v10"
 	if err := sqlitex.ExecuteScript(conn, eventTableDDL(temporary)+`
-INSERT INTO `+temporary+` (global_id, transaction_id, write_id, event_id, event_type, date_created, metadata, data)
+INSERT INTO `+temporary+` (global_id, transaction_id, write_id, event_type, date_created, metadata, data)
 SELECT global_id, transaction_id, write_id,
-       json_extract(data, '$.__eventId'), json_extract(data, '$.__eventType'), date_created, metadata,
+       json_extract(data, '$.__eventType'), date_created, metadata,
        json_remove(data, '$.__eventId', '$.__eventType', '$.__commitPosition', '$.__preparePosition', '$.__writeId', '$.__dateCreated', '$.__metadata')
 FROM orisun_es_event ORDER BY global_id;
 `, nil); err != nil {
@@ -208,6 +215,17 @@ FROM orisun_es_event ORDER BY global_id;
 	return sqlitex.ExecuteScript(conn, "DROP TABLE orisun_es_event; DROP TABLE IF EXISTS orisun_es_seq; ALTER TABLE "+temporary+" RENAME TO orisun_es_event;"+eventIndexesDDL+strings.Join(indexes, ";"), nil)
 }
 
+// dropEventIDColumn removes the event_id envelope column: events are
+// identified by position, and application identifiers live in data. SQLite
+// refuses the drop while any index still reads the column, so an index built on
+// __eventId must be dropped before upgrading rather than silently discarded.
+func dropEventIDColumn(conn *sqlite.Conn) error {
+	if err := sqlitex.ExecuteTransient(conn, "ALTER TABLE orisun_es_event DROP COLUMN event_id", nil); err != nil {
+		return fmt.Errorf("drop event_id column (drop any index on __eventId first): %w", err)
+	}
+	return nil
+}
+
 // eventIndexesToRestore rebuilds managed indexes from their definitions, because
 // envelope keys now render differently, and replays any other index verbatim.
 func eventIndexesToRestore(conn *sqlite.Conn) ([]string, error) {
@@ -217,6 +235,9 @@ func eventIndexesToRestore(conn *sqlite.Conn) ([]string, error) {
 		index, err := sqliteBoundaryIndexFromRow(stmt.ColumnText(0), stmt.ColumnText(1), stmt.ColumnText(2), stmt.ColumnText(3))
 		if err != nil {
 			return err
+		}
+		if indexReadsEventID(index.Fields, index.Conditions) {
+			return fmt.Errorf("index %q reads __eventId, which is no longer stored; drop it before upgrading", index.Name)
 		}
 		ddl, _, err := buildSQLiteBoundaryIndexDDL(index.Name, index.Fields, index.Conditions, index.Combinator)
 		if err != nil {
@@ -236,6 +257,20 @@ func eventIndexesToRestore(conn *sqlite.Conn) ([]string, error) {
 		return nil
 	}})
 	return indexes, err
+}
+
+func indexReadsEventID(fields []eventstore.BoundaryIndexField, conditions []eventstore.BoundaryIndexCondition) bool {
+	for _, field := range fields {
+		if field.JsonKey == "__eventId" {
+			return true
+		}
+	}
+	for _, condition := range conditions {
+		if condition.Key == "__eventId" {
+			return true
+		}
+	}
+	return false
 }
 
 func requireNoRows(conn *sqlite.Conn, problem, countQuery string) error {

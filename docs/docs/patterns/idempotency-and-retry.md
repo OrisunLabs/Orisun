@@ -13,8 +13,7 @@ Orisun gives you two distinct idempotency problems to solve, and a mechanism for
 
 ## Write side: CCC can make a retry self-conflicting
 
-Orisun does not provide an event-id uniqueness constraint or an idempotency-key
-table. A CCC observation makes a retry self-conflicting only when the committed
+Orisun does not provide a uniqueness constraint or an idempotency-key table. A CCC observation makes a retry self-conflicting only when the committed
 command advanced at least one of its observed queries:
 
 1. Read the command context (`GetLatestByCriteria` or a complete `GetEvents` query), then retain its exact query and latest matching position as one observation.
@@ -25,31 +24,44 @@ command advanced at least one of its observed queries:
 If none of the written events match any observed query, the observations remain
 current and the same request can commit again. In that shape, CCC still protects
 the business decision against concurrent context changes, but it is not a retry
-deduplicator. Add an explicit command-id criterion to the context or perform an
-application-level idempotency check.
+deduplicator. Add an explicit command-id criterion to the context, as shown below.
 
 So `ALREADY_EXISTS` after a retry means *"something moved this context."* That
 may be the first attempt, or it may be a competing command; always re-read and
 inspect the resulting state before deciding what happened.
 
 :::note
-The store does **not** deduplicate by `event_id`. There is no unique constraint on `event_id` (the primary key is the per-boundary `global_id`). A stable `event_id` is for *detection* and *consumer dedup*. CCC prevents a repeated write only under the matching-query condition described above.
+The store does **not** deduplicate writes. Events have no caller-supplied ID and
+no unique constraint; an event's identity is the position Orisun assigns when it
+commits. CCC prevents a repeated write only under the matching-query condition
+described above, so retry recognition is something your command carries in its
+own event data.
 :::
 
-### Use a command-stable event_id
+### Carry a command-stable ID in event data
 
-Assign the `event_id` when the command is first accepted, then reuse it on every retry of that command. A UUIDv7 works well when it is generated once and carried with the command; what breaks idempotency is generating a fresh value on every attempt. A retried command should carry the same `event_id` as the original so you and your projectors can recognize it.
+Generate an operation ID once, when the command is first accepted, and reuse it
+on every retry of that command. Store it in the event `data` under a domain name,
+such as `moneyDebitedId` for a debit, and add a criterion for it to the command's
+context query. A UUIDv7 works well when it is generated once and carried with the
+command; what breaks idempotency is generating a fresh value on every attempt.
+
+Because the ID is part of the context query, a retried command sees its own
+committed event: an exact retry of the save gets `ALREADY_EXISTS`, and a re-read
+finds the event under the command-ID criterion, so the command can stop instead
+of deciding again. Index the ID field if the boundary is large; see
+[Indexing](../concepts/indexing).
 
 ### Retry loop
 
-On `ALREADY_EXISTS`, re-read the context and re-decide because the invariant may no longer hold. Loop until the save commits or the decision is no longer valid:
+On `ALREADY_EXISTS`, re-read the context. If the command-ID criterion now matches, an earlier attempt committed and the command is done. Otherwise re-decide, because the invariant may no longer hold. Loop until the save commits, the command is found committed, or the decision is no longer valid:
 
 <Tabs groupId="client-lang">
   <TabItem value="go" label="Go" default>
 
 ```go
 // Stable for this command. Do not call uuid.NewString() on each attempt.
-eventID := "018f2d5e-00a1-7000-8000-0000000000a1"
+moneyDebitedID := "018f2d5e-00a1-7000-8000-0000000000a1"
 accountOpenedID := "018f2d5e-2001-7000-8000-000000000001"
 accountCriteria := []*eventstore.Criterion{
 	{Tags: []*eventstore.Tag{
@@ -57,6 +69,11 @@ accountCriteria := []*eventstore.Criterion{
 		{Key: "accountOpenedId", Value: accountOpenedID},
 	}},
 	{Tags: []*eventstore.Tag{{Key: "scopes.accountOpenedId", Value: accountOpenedID}}},
+	// The command's own ID: matches only if an earlier attempt committed.
+	{Tags: []*eventstore.Tag{
+		{Key: "__eventType", Value: "MoneyDebited"},
+		{Key: "moneyDebitedId", Value: moneyDebitedID},
+	}},
 }
 
 for {
@@ -66,6 +83,9 @@ for {
 	})
 	if err != nil {
 		return err
+	}
+	if latest.Results[2].Event != nil {
+		return nil // an earlier attempt committed this debit
 	}
 
 	balance := readBalance(latest) // application reads carried state
@@ -80,9 +100,8 @@ for {
 			Position: latest.ContextPosition,
 		}},
 		Events: []*eventstore.EventToSave{{
-			EventId:   eventID,
 			EventType: "MoneyDebited",
-			Data:      `{"moneyDebitedId":"` + eventID + `","amount":40,"balanceAfter":` + bal(balance-amount) + `,"scopes.accountOpenedId":"` + accountOpenedID + `"}`,
+			Data:      `{"moneyDebitedId":"` + moneyDebitedID + `","amount":40,"balanceAfter":` + bal(balance-amount) + `,"scopes.accountOpenedId":"` + accountOpenedID + `"}`,
 		}},
 	})
 	if err == nil {
@@ -101,7 +120,7 @@ for {
   <TabItem value="node" label="Node.js">
 
 ```typescript
-const eventId = '018f2d5e-00a1-7000-8000-0000000000a1'; // stable per command
+const moneyDebitedId = '018f2d5e-00a1-7000-8000-0000000000a1'; // stable per command
 const accountOpenedId = '018f2d5e-2001-7000-8000-000000000001';
 const accountCriteria = [
   { tags: [
@@ -109,6 +128,11 @@ const accountCriteria = [
     { key: 'accountOpenedId', value: accountOpenedId },
   ] },
   { tags: [{ key: 'scopes.accountOpenedId', value: accountOpenedId }] },
+  // The command's own ID: matches only if an earlier attempt committed.
+  { tags: [
+    { key: '__eventType', value: 'MoneyDebited' },
+    { key: 'moneyDebitedId', value: moneyDebitedId },
+  ] },
 ];
 
 for (;;) {
@@ -116,6 +140,7 @@ for (;;) {
     boundary: 'accounts',
     criteria: accountCriteria,
   });
+  if (latest.results[2].event) return; // an earlier attempt committed this debit
 
   const balance = latest.results[1].event?.data.balanceAfter
     ?? latest.results[0].event?.data.balance
@@ -130,10 +155,9 @@ for (;;) {
         position: latest.contextPosition,
       }],
       events: [{
-        eventId,
         eventType: 'MoneyDebited',
         data: {
-          moneyDebitedId: eventId,
+          moneyDebitedId,
           amount,
           balanceAfter: balance - amount,
           'scopes.accountOpenedId': accountOpenedId,
@@ -152,7 +176,7 @@ for (;;) {
   <TabItem value="java" label="Java">
 
 ```java
-String eventId = "018f2d5e-00a1-7000-8000-0000000000a1"; // stable per command
+String moneyDebitedId = "018f2d5e-00a1-7000-8000-0000000000a1"; // stable per command
 String accountOpenedId = "018f2d5e-2001-7000-8000-000000000001";
 Eventstore.Query accountQuery = Eventstore.Query.newBuilder()
     .addCriteria(Eventstore.Criterion.newBuilder()
@@ -162,6 +186,11 @@ Eventstore.Query accountQuery = Eventstore.Query.newBuilder()
     .addCriteria(Eventstore.Criterion.newBuilder()
         .addTags(Eventstore.Tag.newBuilder().setKey("scopes.accountOpenedId").setValue(accountOpenedId).build())
         .build())
+    // The command's own ID: matches only if an earlier attempt committed.
+    .addCriteria(Eventstore.Criterion.newBuilder()
+        .addTags(Eventstore.Tag.newBuilder().setKey("__eventType").setValue("MoneyDebited").build())
+        .addTags(Eventstore.Tag.newBuilder().setKey("moneyDebitedId").setValue(moneyDebitedId).build())
+        .build())
     .build();
 
 while (true) {
@@ -170,6 +199,7 @@ while (true) {
             .setBoundary("accounts")
             .addAllCriteria(accountQuery.getCriteriaList())
             .build());
+    if (latest.getResults(2).hasEvent()) return; // an earlier attempt committed this debit
 
     long balance = readBalance(latest); // application reads carried state
     if (balance < amount) throw new IllegalStateException("insufficient funds");
@@ -181,9 +211,8 @@ while (true) {
                 .setQuery(accountQuery)
                 .setPosition(latest.getContextPosition()))
             .addEvents(Eventstore.EventToSave.newBuilder()
-                .setEventId(eventId)
                 .setEventType("MoneyDebited")
-                .setData(debitJson(eventId, accountOpenedId, amount, balance - amount))
+                .setData(debitJson(moneyDebitedId, accountOpenedId, amount, balance - amount))
                 .build())
             .build());
         return;
@@ -209,11 +238,14 @@ grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2
         {"key": "__eventType", "value": "AccountOpened"},
         {"key": "accountOpenedId", "value": "018f2d5e-2001-7000-8000-000000000001"}
       ]},
-      {"tags": [{"key": "scopes.accountOpenedId", "value": "018f2d5e-2001-7000-8000-000000000001"}]}
+      {"tags": [{"key": "scopes.accountOpenedId", "value": "018f2d5e-2001-7000-8000-000000000001"}]},
+      {"tags": [
+        {"key": "__eventType", "value": "MoneyDebited"},
+        {"key": "moneyDebitedId", "value": "018f2d5e-00a1-7000-8000-0000000000a1"}
+      ]}
     ]}
   }],
   "events": [{
-    "event_id": "018f2d5e-00a1-7000-8000-0000000000a1",
     "event_type": "MoneyDebited",
     "data": "{\"moneyDebitedId\":\"018f2d5e-00a1-7000-8000-0000000000a1\",\"amount\":40,\"balanceAfter\":60,\"scopes.accountOpenedId\":\"018f2d5e-2001-7000-8000-000000000001\"}"
   }]
@@ -226,14 +258,14 @@ EOF
 
 ### Ambiguous failures: "maybe it committed"
 
-A timeout *after* the server received the save but *before* you got the response is ambiguous because the command may have committed. Treat it like a conflict: re-read the context. If the carried state already reflects your stable command or event id, your first attempt committed; do not apply it again. If it does not, re-run business validation before retrying. A blind retry is safe only when the original write necessarily advanced one of the reused observations.
+A timeout *after* the server received the save but *before* you got the response is ambiguous because the command may have committed. Treat it like a conflict: re-read the context. Because the command-stable ID is in the event data and in the context query, the re-read finds your own committed event if the first attempt succeeded; do not apply it again. If it finds nothing, re-run business validation before retrying. Resending the exact save is also safe: if the first attempt committed, the observation is stale and Orisun returns `ALREADY_EXISTS`. A blind retry is safe only when the original write necessarily advanced one of the reused observations.
 
-## Read side: deduplicate by event_id in the projector
+## Read side: deduplicate in the projector
 
-Because delivery is at least once, a projector must treat `apply(event)` as idempotent. Two common approaches:
+Because delivery is at least once, a projector must treat `apply(event)` as idempotent. An event's identity within its boundary is its `position` (`commit_position`, `prepare_position`), so deduplicate by position, or by a domain ID the event carries in its data (such as `moneyDebitedId`). Two common approaches:
 
-- **Idempotent writes:** make the side effect a keyed upsert keyed by `event_id`, so applying the same event twice converges. Simplest.
-- **Processed-event table:** record each processed `event_id`; skip events already seen. Needed when the side effect is not naturally idempotent (e.g. appending to an external ledger).
+- **Idempotent writes:** make the side effect a keyed upsert keyed by the event's position or domain ID, so applying the same event twice converges. Simplest.
+- **Processed-event table:** record each processed position or domain ID; skip events already seen. Needed when the side effect is not naturally idempotent (e.g. appending to an external ledger). Because delivery within a boundary is ordered by position, a projector can also skip any event at or before the last position it applied.
 
 Persist the projector checkpoint **after** the side effect is durable, so a restart resumes from the last fully-applied event rather than re-emitting it. See [Delivery Guarantees](../concepts/delivery-guarantees).
 
@@ -242,6 +274,6 @@ Persist the projector checkpoint **after** the side effect is durable, so a rest
 | Concern | Mechanism |
 | --- | --- |
 | Make a committed retry conflict | Write into at least one reused CCC observation query |
-| Recognize a retried command | Command-stable `event_id` |
-| Don't double-apply on redelivery | Consumer dedup by `event_id` |
+| Recognize a retried command | Command-stable ID in event data and in the context query |
+| Don't double-apply on redelivery | Consumer dedup by position or domain ID |
 | Recover from a lost response | Re-read the context before retrying |

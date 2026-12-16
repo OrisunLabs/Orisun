@@ -10,7 +10,6 @@ import (
 	coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
-	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -80,7 +79,6 @@ func main() {
 	// Create sample events
 	events := []orisun.EventWithMapTags{
 		{
-			EventId:   generateUUID(),
 			EventType: "UserCreated",
 			Data: map[string]any{
 				"userId":   "user-123",
@@ -93,7 +91,6 @@ func main() {
 			},
 		},
 		{
-			EventId:   generateUUID(),
 			EventType: "UserUpdated",
 			Data: map[string]interface{}{
 				"userId":   "user-123",
@@ -140,8 +137,8 @@ func main() {
 
 	logger.Infof("Retrieved %d events:", len(readEvents))
 	for i, event := range readEvents {
-		logger.Infof("Event %d: ID=%s, Type=%s, Position=Commit=%d,Prepare=%d",
-			i+1, event.EventId, event.EventType,
+		logger.Infof("Event %d: Type=%s, Position=Commit=%d,Prepare=%d",
+			i+1, event.EventType,
 			event.CommitPosition, event.PreparePosition)
 	}
 
@@ -161,8 +158,8 @@ func main() {
 				SubscriberName: subscriberName,
 			},
 			func(_ context.Context, event coreeventstore.ReadEvent) error {
-				logger.Infof("Received event: ID=%s, Type=%s, Data=%s",
-					event.EventID, event.EventType, event.Data)
+				logger.Infof("Received event: Position=Commit=%d,Prepare=%d, Type=%s, Data=%s",
+					event.Position.CommitPosition, event.Position.PreparePosition, event.EventType, event.Data)
 				return nil
 			},
 		)
@@ -179,10 +176,4 @@ func main() {
 	case <-ctx.Done():
 		logger.Info("Example cancelled")
 	}
-}
-
-func generateUUID() string {
-	id, _ := uuid.NewRandom()
-
-	return id.String()
 }

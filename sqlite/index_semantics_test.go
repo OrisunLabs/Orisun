@@ -3,6 +3,8 @@ package sqlite
 import (
 	"testing"
 
+	"github.com/goccy/go-json"
+
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/logging"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
@@ -34,10 +36,10 @@ func TestIndexesPreserveCCCEqualityAcrossLifecycle(t *testing.T) {
 			defer func() { close() }()
 			values := []any{42, "42", "042", true, "true", false, "false", 0, "oops", nil, "2026-09-25T00:00:00Z"}
 			events := make([]eventstore.EventWithMapTags, 0, len(values)+1)
-			for _, value := range values {
-				events = append(events, mustEvent(t, "Observed", map[string]any{"value": value}, nil))
+			for i, value := range values {
+				events = append(events, mustEvent(t, "Observed", map[string]any{"fixture": i, "value": value}, nil))
 			}
-			events = append(events, mustEvent(t, "Missing", map[string]any{}, nil))
+			events = append(events, mustEvent(t, "Missing", map[string]any{"fixture": len(values)}, nil))
 			_, _, err = saver.Save(ctx, events, "test", nil)
 			require.NoError(t, err)
 			cases := []struct {
@@ -61,7 +63,7 @@ func TestIndexesPreserveCCCEqualityAcrossLifecycle(t *testing.T) {
 						require.NoError(t, err)
 						require.Len(t, rows, len(tc.indexes))
 						for i, index := range tc.indexes {
-							require.Equal(t, events[index].EventId, rows[i].EventId)
+							require.Equal(t, index, fixtureIndex(t, rows[i].Data))
 						}
 						latest, err := getter.GetLatestByCriteria(ctx, eventstore.LatestByCriteriaQuery{Boundary: "test", Criteria: criteria})
 						require.NoError(t, err)
@@ -70,7 +72,8 @@ func TestIndexesPreserveCCCEqualityAcrossLifecycle(t *testing.T) {
 						if len(rows) > 0 {
 							last := rows[len(rows)-1]
 							require.True(t, latest.Matches[0].Found)
-							require.Equal(t, last.EventId, latest.Matches[0].Event.EventId)
+							require.Equal(t, last.CommitPosition, latest.Matches[0].Event.CommitPosition)
+							require.Equal(t, last.PreparePosition, latest.Matches[0].Event.PreparePosition)
 							position = eventstore.Position{CommitPosition: last.CommitPosition, PreparePosition: last.PreparePosition}
 							// A stale observation must not become acceptable when an index hides a match.
 							_, _, err = saver.Save(ctx, []eventstore.EventWithMapTags{mustEvent(t, "Rejected", map[string]any{}, nil)}, "test", []*eventstore.ConsistencyObservation{{Query: query, Position: &eventstore.Position{CommitPosition: -1, PreparePosition: -1}}})
@@ -126,4 +129,16 @@ func TestTypedIndexPreservesDistinctContextsInGroupCommit(t *testing.T) {
 	}
 	require.Equal(t, 1, countEventsMatching(t, pool, map[string]any{"value": "42"}))
 	require.Equal(t, 1, countEventsMatching(t, pool, map[string]any{"value": "042"}))
+}
+
+// fixtureIndex returns the "fixture" data field tests use to identify which
+// saved fixture a read returned.
+func fixtureIndex(t *testing.T, data string) int {
+	t.Helper()
+	var decoded struct {
+		Fixture *int `json:"fixture"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(data), &decoded))
+	require.NotNil(t, decoded.Fixture, "fixture data must carry a fixture index")
+	return *decoded.Fixture
 }

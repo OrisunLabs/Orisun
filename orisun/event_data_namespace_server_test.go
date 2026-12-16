@@ -12,8 +12,8 @@ func TestSaveRequestsRejectReservedFieldsBeforeStorage(t *testing.T) {
 	saver := &capturePreparedSaver{}
 	store := &EventStore{saveEventsFn: saver, logger: noopLogger{}}
 	events := []*EventToSave{
-		{EventId: "one", EventType: "Created", Data: `{}`, Metadata: `{}`},
-		{EventId: "two", EventType: "Created", Data: `{"__future":true}`, Metadata: `{}`},
+		{EventType: "Created", Data: `{}`, Metadata: `{}`},
+		{EventType: "Created", Data: `{"__future":true}`, Metadata: `{}`},
 	}
 	_, err := store.SaveEventsV2(t.Context(), &SaveEventsV2Request{Boundary: "orders", Events: events})
 	if statuscode.CodeOf(err) != statuscode.InvalidArgument {

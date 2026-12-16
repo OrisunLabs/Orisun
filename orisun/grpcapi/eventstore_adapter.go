@@ -177,8 +177,9 @@ func eventsToSaveFromProto(events []*EventToSave) []*orisun.EventToSave {
 			continue
 		}
 		result[index] = &orisun.EventToSave{
-			EventId: event.EventId, EventType: event.EventType,
-			Data: event.Data, Metadata: event.Metadata,
+			EventType: event.EventType,
+			Data:      event.Data,
+			Metadata:  event.Metadata,
 		}
 	}
 	return result
@@ -453,7 +454,6 @@ func fillProtoEventRow(row *protoEventRow, event *orisun.Event) {
 	if row == nil || event == nil {
 		return
 	}
-	row.event.EventId = event.EventId
 	row.event.EventType = event.EventType
 	row.event.Data = event.Data
 	row.event.Metadata = event.Metadata
@@ -470,7 +470,6 @@ func fillProtoEventRow(row *protoEventRow, event *orisun.Event) {
 
 func readEventToProto(event coreeventstore.ReadEvent) *Event {
 	return &Event{
-		EventId:   event.EventID,
 		EventType: event.EventType,
 		Data:      event.Data,
 		Metadata:  event.Metadata,

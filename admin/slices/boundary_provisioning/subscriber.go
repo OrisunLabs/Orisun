@@ -47,7 +47,7 @@ type BoundaryProvisioningSubscriber struct {
 	prepare    int64
 
 	retryMu  sync.Mutex
-	retrying map[string]struct{}
+	retrying map[coreeventstore.Position]struct{}
 	retries  errgroup.Group
 }
 
@@ -68,7 +68,7 @@ func NewBoundaryProvisioningSubscriber(
 		query:          boundaryDefinitionQuery(),
 		commit:         -1,
 		prepare:        -1,
-		retrying:       make(map[string]struct{}),
+		retrying:       make(map[coreeventstore.Position]struct{}),
 	}
 }
 
@@ -91,7 +91,7 @@ func NewBoundaryRuntimeSubscriber(
 		query:          boundaryActivationQuery(),
 		commit:         -1,
 		prepare:        -1,
-		retrying:       make(map[string]struct{}),
+		retrying:       make(map[coreeventstore.Position]struct{}),
 	}
 }
 
@@ -194,10 +194,8 @@ func (s *BoundaryProvisioningSubscriber) handleOrRetry(ctx context.Context, even
 // global cursor can keep advancing, so one temporarily unavailable boundary
 // never starves boundaries defined after it.
 func (s *BoundaryProvisioningSubscriber) scheduleRetry(ctx context.Context, event coreeventstore.ReadEvent) {
-	key := event.EventID
-	if key == "" {
-		key = fmt.Sprintf("%s:%d:%d", event.EventType, event.Position.CommitPosition, event.Position.PreparePosition)
-	}
+	// A position identifies exactly one event in the admin boundary.
+	key := event.Position
 	s.retryMu.Lock()
 	if _, exists := s.retrying[key]; exists {
 		s.retryMu.Unlock()

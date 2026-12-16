@@ -12,7 +12,7 @@ Start with the symptom table, then use the focused sections below.
 | Boundary stays `PROVISIONING` or becomes `FAILED` | Inspect `Admin/GetBoundary.last_error`, placement, backend connectivity, and provisioning retry logs. |
 | Slow criteria queries | Missing JSON field indexes for the selected backend. |
 | Subscription lag | Backend query cost, handler/checkpoint progress, NATS health, idle threshold, and relay lease ownership. |
-| Duplicate delivery | Expected when resuming from an application checkpoint that trails delivered events; deduplicate by `event_id`. |
+| Duplicate delivery | Expected when resuming from an application checkpoint that trails delivered events; deduplicate by event `position` or by a domain ID carried in event data. |
 | Cluster instability | NATS quorum, routes, unique ports, persistent store directories. |
 
 ## gRPC Reflection
@@ -78,7 +78,7 @@ relay signals after the configured threshold.
 
 ## Duplicate Events
 
-Orisun delivery is at least once. Consumers should be idempotent and deduplicate using stable event identifiers.
+Orisun delivery is at least once. Consumers should be idempotent and deduplicate by event position (`commit_position`, `prepare_position`) or by a domain ID carried in event data.
 
 ## Slow criteria queries
 

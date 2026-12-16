@@ -85,7 +85,7 @@ func (m *mappingIndexManager) GetBoundaryIndex(_ context.Context, _ string, name
 func (r *mappingRetriever) GetBatch(_ context.Context, request *orisun.GetEventsRequest) (orisun.ReadEventBatch, error) {
 	r.request = request
 	return orisun.ReadEventBatch{{
-		EventId: "event-1", EventType: "Opened", Data: `{}`, Metadata: `{}`,
+		EventType: "Opened", Data: `{}`, Metadata: `{}`,
 		CommitPosition: 8, PreparePosition: 9, DateCreated: r.created,
 	}}, nil
 }
@@ -99,7 +99,7 @@ func (r *mappingRetriever) GetLatestByCriteria(
 		Matches: []orisun.LatestCriterionMatch{{
 			Found: true,
 			Event: orisun.ReadEvent{
-				EventId: "event-2", EventType: "Credited", Data: `{}`, Metadata: `{}`,
+				EventType: "Credited", Data: `{}`, Metadata: `{}`,
 				CommitPosition: 10, PreparePosition: 11, DateCreated: r.created,
 			},
 		}},
@@ -121,7 +121,6 @@ func TestEventStoreAdapterTranslatesStatusAtGRPCBoundary(t *testing.T) {
 	_, err = AdaptEventStore(eventStore).SaveEventsV2(context.Background(), &SaveEventsV2Request{
 		Boundary: "test",
 		Events: []*EventToSave{{
-			EventId:   "event-1",
 			EventType: "Created",
 			Data:      `{}`,
 			Metadata:  `{}`,
@@ -146,7 +145,7 @@ func TestEventStoreAdapterMapsSaveRequestAndResponse(t *testing.T) {
 		Boundary: "orders", Consistency: []*ConsistencyObservation{{Position: &Position{CommitPosition: 3, PreparePosition: 4}, Query: &Query{Criteria: []*Criterion{{
 			Tags: []*Tag{{Key: "order_id", Value: "o-1"}},
 		}}}}}, Events: []*EventToSave{{
-			EventId: "event-1", EventType: "Opened", Data: `{"order_id":"o-1"}`, Metadata: `{}`,
+			EventType: "Opened", Data: `{"order_id":"o-1"}`, Metadata: `{}`,
 		}},
 	})
 	if err != nil {
@@ -175,7 +174,7 @@ func TestEventStoreAdapterMapsSaveEventsV2Observations(t *testing.T) {
 	response, err := adapter.SaveEventsV2(t.Context(), &SaveEventsV2Request{
 		Boundary: "orders",
 		Events: []*EventToSave{{
-			EventId: "event-2", EventType: "Accepted", Data: `{}`, Metadata: `{}`,
+			EventType: "Accepted", Data: `{}`, Metadata: `{}`,
 		}},
 		Consistency: []*ConsistencyObservation{
 			{
@@ -241,7 +240,9 @@ func TestEventStoreAdapterMapsReadAndLatestResponses(t *testing.T) {
 		t.Fatalf("GetLatestByCriteria() error = %v", err)
 	}
 	if retriever.latest.Criteria[0].Tags[0].Value != "a-1" ||
-		latest.Results[0].Event.EventId != "event-2" ||
+		latest.Results[0].Event.EventType != "Credited" ||
+		latest.Results[0].Event.Position.CommitPosition != 10 ||
+		latest.Results[0].Event.Position.PreparePosition != 11 ||
 		latest.ContextPosition.PreparePosition != 11 {
 		t.Fatalf("mapped latest = %#v, query = %#v", latest, retriever.latest)
 	}

@@ -154,7 +154,6 @@ func prepareRequestedEventsForSave(events []*EventToSave) (PreparedEventBatch, e
 			return nil, fmt.Errorf("event %d metadata: %w", i, err)
 		}
 		prepared[i] = PreparedEvent{
-			EventId:      event.EventId,
 			EventType:    event.EventType,
 			DataJSON:     dataJSON,
 			MetadataJSON: metadataJSON,
@@ -515,7 +514,6 @@ func latestBatchResponse(batch LatestByCriteriaBatch, criteria []*Criterion) *Ge
 
 func neutralSubscriptionReadEvent(event ReadEvent) coreeventstore.ReadEvent {
 	return coreeventstore.ReadEvent{
-		EventID:   event.EventId,
 		WriteID:   event.WriteId,
 		EventType: event.EventType,
 		Data:      event.Data,

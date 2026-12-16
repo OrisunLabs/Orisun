@@ -14,8 +14,8 @@ func TestPreparedEventBatchJSONMatchesIndividualEncoding(t *testing.T) {
 		"nil":   nil,
 		"empty": {},
 		"documents": {
-			{EventId: "first", EventType: "quoted\"\\\n<&>世界", DataJSON: `{"large":9007199254740993,"decimal":0.123456789012345678901,"nested":[null,true,{"x":"<&>"}]}`, MetadataJSON: `{"trace":"a\u2028b"}`},
-			{EventId: "second", EventType: "Other", DataJSON: " { \"a\" : 2 } ", MetadataJSON: `{}`},
+			{EventType: "quoted\"\\\n<&>世界", DataJSON: `{"large":9007199254740993,"decimal":0.123456789012345678901,"nested":[null,true,{"x":"<&>"}]}`, MetadataJSON: `{"trace":"a\u2028b"}`},
+			{EventType: "Other", DataJSON: " { \"a\" : 2 } ", MetadataJSON: `{}`},
 		},
 		"invalid data":     {{DataJSON: `{"broken":`, MetadataJSON: `{}`}},
 		"invalid metadata": {{DataJSON: `{}`, MetadataJSON: `{"broken":`}},
@@ -45,7 +45,7 @@ func BenchmarkPreparedEventBatchEncoding(b *testing.B) {
 		for _, size := range []int{128, 4096} {
 			batch := make(PreparedEventBatch, count)
 			for i := range batch {
-				batch[i] = PreparedEvent{EventId: fmt.Sprint(i), EventType: "Encoding", DataJSON: `{"payload":"` + strings.Repeat("x", size) + `"}`, MetadataJSON: `{}`}
+				batch[i] = PreparedEvent{EventType: "Encoding", DataJSON: `{"payload":"` + strings.Repeat("x", size) + `"}`, MetadataJSON: `{}`}
 			}
 			for _, individual := range []bool{true, false} {
 				b.Run(fmt.Sprintf("events_%d/bytes_%d/individual_%t", count, size, individual), func(b *testing.B) {

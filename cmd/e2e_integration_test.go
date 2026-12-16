@@ -14,7 +14,6 @@ import (
 
 	boundaryevents "github.com/OrisunLabs/Orisun/boundary/events"
 	"github.com/goccy/go-json"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -320,13 +319,11 @@ func TestE2E_SaveAndGetEvents(t *testing.T) {
 		Boundary: "orisun_test_1",
 		Events: []*pb.EventToSave{
 			{
-				EventId:   uuid.New().String(),
 				EventType: "TestEvent",
 				Data:      `{"message": "Hello World"}`,
 				Metadata:  `{"source": "e2e-test"}`,
 			},
 			{
-				EventId:   uuid.New().String(),
 				EventType: "TestEvent2",
 				Data:      `{"message": "Hello World 2"}`,
 				Metadata:  `{"source": "e2e-test"}`,
@@ -371,7 +368,6 @@ func TestE2E_SQLite_SaveAndGetEvents(t *testing.T) {
 		Boundary: "orisun_test_1",
 		Events: []*pb.EventToSave{
 			{
-				EventId:   uuid.New().String(),
 				EventType: "SQLiteTestEvent",
 				Data:      `{"message": "Hello SQLite"}`,
 				Metadata:  `{"source": "sqlite-e2e-test"}`,
@@ -543,7 +539,6 @@ func appendBoundaryEvent(
 	_, err = suite.eventStoreClient.SaveEventsV2(ctx, &pb.SaveEventsV2Request{
 		Boundary: boundary,
 		Events: []*pb.EventToSave{{
-			EventId:   uuid.NewString(),
 			EventType: eventType,
 			Data:      string(dataJSON),
 			Metadata:  `{"source":"catalog-migration-e2e"}`,
@@ -603,7 +598,7 @@ func TestE2E_SQLite_CreateBoundary(t *testing.T) {
 	_, err = suite.eventStoreClient.SaveEventsV2(ctx, &pb.SaveEventsV2Request{
 		Boundary: "dynamic_sales",
 		Events: []*pb.EventToSave{{
-			EventId: uuid.NewString(), EventType: "SaleOpened", Data: `{"sale_id":"1"}`, Metadata: `{}`,
+			EventType: "SaleOpened", Data: `{"sale_id":"1"}`, Metadata: `{}`,
 		}},
 	})
 	require.NoError(t, err)
@@ -622,7 +617,6 @@ func TestE2E_OptimisticConcurrency(t *testing.T) {
 		Boundary: "orisun_test_1",
 		Events: []*pb.EventToSave{
 			{
-				EventId:   uuid.New().String(),
 				EventType: "FirstEvent",
 				Data:      `{"message": "First"}`,
 				Metadata:  `{"source": "e2e-test"}`,
@@ -647,7 +641,6 @@ func TestE2E_OptimisticConcurrency(t *testing.T) {
 		}},
 		Events: []*pb.EventToSave{
 			{
-				EventId:   uuid.New().String(),
 				EventType: "SecondEvent",
 				Data:      `{"message": "Second"}`,
 				Metadata:  `{"source": "e2e-test"}`,
@@ -667,7 +660,6 @@ func TestE2E_OptimisticConcurrency(t *testing.T) {
 		}},
 		Events: []*pb.EventToSave{
 			{
-				EventId:   uuid.New().String(),
 				EventType: "SecondEvent",
 				Data:      `{"message": "Second"}`,
 				Metadata:  `{"source": "e2e-test"}`,
@@ -695,7 +687,6 @@ func TestE2E_MultipleBoundaries(t *testing.T) {
 			Boundary: boundary,
 			Events: []*pb.EventToSave{
 				{
-					EventId:   uuid.New().String(),
 					EventType: "BoundaryEvent",
 					Data:      fmt.Sprintf(`{"boundary": "%s", "index": %d}`, boundary, i),
 					Metadata:  `{"source": "e2e-test"}`,
@@ -737,7 +728,6 @@ func TestE2E_CatchUpSubscribeToEvents(t *testing.T) {
 		Boundary: "orisun_test_1",
 		Events: []*pb.EventToSave{
 			{
-				EventId:   uuid.New().String(),
 				EventType: "SubscriptionTest",
 				Data:      `{"message": "First subscription event"}`,
 				Metadata:  `{"source": "e2e-subscription-test"}`,
@@ -777,7 +767,7 @@ func TestE2E_CatchUpSubscribeToEvents(t *testing.T) {
 	// Verify the received event
 	assert.Equal(t, "SubscriptionTest", event.EventType)
 	assert.Contains(t, event.Data, "First subscription event")
-	t.Logf("Successfully received event: %s", event.EventId)
+	t.Logf("Successfully received event at position %d/%d", event.GetPosition().GetCommitPosition(), event.GetPosition().GetPreparePosition())
 }
 
 func TestE2E_PostgresLiveSubscribeToEvents(t *testing.T) {
@@ -788,7 +778,6 @@ func TestE2E_PostgresLiveSubscribeToEvents(t *testing.T) {
 	defer cancel()
 
 	eventType := "LiveSubscriptionTest"
-	eventID := uuid.New().String()
 	subscribeReq := &pb.CatchUpSubscribeToEventStoreRequest{
 		Boundary:       "orisun_test_1",
 		SubscriberName: "live-test-subscriber",
@@ -827,7 +816,6 @@ func TestE2E_PostgresLiveSubscribeToEvents(t *testing.T) {
 		Boundary: "orisun_test_1",
 		Events: []*pb.EventToSave{
 			{
-				EventId:   eventID,
 				EventType: eventType,
 				Data:      `{"message": "Live subscription event"}`,
 				Metadata:  `{"source": "e2e-live-subscription-test"}`,
@@ -835,12 +823,14 @@ func TestE2E_PostgresLiveSubscribeToEvents(t *testing.T) {
 		},
 	}
 
-	_, err = suite.eventStoreClient.SaveEventsV2(ctx, saveReq)
+	written, err := suite.eventStoreClient.SaveEventsV2(ctx, saveReq)
 	require.NoError(t, err)
 
 	select {
 	case event := <-receivedEvents:
-		assert.Equal(t, eventID, event.EventId)
+		assert.Equal(t, written.GetWriteId(), event.GetWriteId())
+		assert.Equal(t, written.GetLogPosition().GetCommitPosition(), event.GetPosition().GetCommitPosition())
+		assert.Equal(t, written.GetLogPosition().GetPreparePosition(), event.GetPosition().GetPreparePosition())
 		assert.Equal(t, eventType, event.EventType)
 		assert.Contains(t, event.Data, "Live subscription event")
 	case err := <-receiveErrors:

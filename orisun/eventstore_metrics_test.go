@@ -33,13 +33,11 @@ func TestEventStoreMetricsRecordSuccessfulCommitEventsBytesAndDuration(t *testin
 		Boundary: "orders",
 		Events: []*EventToSave{
 			{
-				EventId:   "event-1",
 				EventType: "OrderPlaced",
 				Data:      `{"order_id":"order-1"}`,
 				Metadata:  `{"source":"checkout"}`,
 			},
 			{
-				EventId:   "event-2",
 				EventType: "OrderConfirmed",
 				Data:      `{"order_id":"order-1"}`,
 				Metadata:  `{}`,
@@ -113,7 +111,6 @@ func TestEventStoreMetricsRecordCCCConflictWithoutCriterionValues(t *testing.T) 
 			{Tags: []*Tag{{Key: "customer_id", Value: "secret-customer-42"}}},
 			{Tags: []*Tag{{Key: "region", Value: "secret-region"}}},
 		}}}}, Events: []*EventToSave{{
-			EventId:   "event-1",
 			EventType: "OrderPlaced",
 			Data:      `{}`,
 			Metadata:  `{}`,
@@ -201,7 +198,6 @@ func BenchmarkSavePreparedMetricsGate(b *testing.B) {
 	ctx := context.Background()
 	saver := &metricsSaver{transactionID: "1", globalID: 1}
 	events := PreparedEventBatch{{
-		EventId:      "event-1",
 		EventType:    "OrderPlaced",
 		DataJSON:     `{"__eventType":"OrderPlaced","order_id":"order-1"}`,
 		MetadataJSON: `{}`,
