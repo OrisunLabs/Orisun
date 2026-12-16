@@ -134,16 +134,12 @@ index definitions, and live filters address like any other field:
 | `__dateCreated` | Creation timestamp, in UTC RFC 3339 format |
 | `__metadata` | The metadata JSON value |
 
-PostgreSQL persists these values inside `data`. Its ordering and write-context
-columns are generated projections of that document, not separate writable values,
-and it retains `pg_xact_id` as internal visibility bookkeeping. SQLite stores them
-in typed columns and keeps only application data in `data`. Reserved field names
-behave the same on both.
+Both backends store these values in typed columns and keep only application
+data in `data`; PostgreSQL also retains `pg_xact_id` as internal visibility
+bookkeeping. Reserved field names behave the same on both.
 
 `__eventId` is not an envelope field and is not a supported criteria or index
-key. PostgreSQL events written before event IDs were removed keep a legacy
-`__eventId` key inside stored `data`; retrieval strips it like every other
-top-level `__*` field, and new writes do not store it.
+key.
 
 On retrieval, returned application `data` never contains top-level `__*` fields.
 Nested fields and

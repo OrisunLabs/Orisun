@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	eventstore "github.com/OrisunLabs/Orisun/orisun"
-
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -236,7 +234,7 @@ func eventIndexesToRestore(conn *sqlite.Conn) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if indexReadsEventID(index.Fields, index.Conditions) {
+		if index.ReadsRemovedEventID() {
 			return fmt.Errorf("index %q reads __eventId, which is no longer stored; drop it before upgrading", index.Name)
 		}
 		ddl, _, err := buildSQLiteBoundaryIndexDDL(index.Name, index.Fields, index.Conditions, index.Combinator)
@@ -257,20 +255,6 @@ func eventIndexesToRestore(conn *sqlite.Conn) ([]string, error) {
 		return nil
 	}})
 	return indexes, err
-}
-
-func indexReadsEventID(fields []eventstore.BoundaryIndexField, conditions []eventstore.BoundaryIndexCondition) bool {
-	for _, field := range fields {
-		if field.JsonKey == "__eventId" {
-			return true
-		}
-	}
-	for _, condition := range conditions {
-		if condition.Key == "__eventId" {
-			return true
-		}
-	}
-	return false
 }
 
 func requireNoRows(conn *sqlite.Conn, problem, countQuery string) error {

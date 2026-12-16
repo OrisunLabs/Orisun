@@ -67,9 +67,7 @@ func TestWriteContextSQLGroupCommit(t *testing.T) {
 				payloads[i].Events, err = json.Marshal(events)
 				require.NoError(t, err)
 			}
-			payload, err := json.Marshal(payloads)
-			require.NoError(t, err)
-			rows, err := db.QueryContext(t.Context(), fmt.Sprintf(insertEventRequestsWithConsistency, "public"), boundary, "public", payload)
+			rows, err := db.QueryContext(t.Context(), insertEventRequestsSQL("public", boundary), insertRequestsArgs(t, boundary, "public", payloads)...)
 			require.NoError(t, err)
 			ids := map[int]string{}
 			for rows.Next() {
@@ -115,9 +113,7 @@ func TestWriteContextSQLGroupCommit(t *testing.T) {
 			// An insertion failure rolls back the entire flush, including write contexts.
 			// Scalar data violates the event table's object-document constraint.
 			broken := []postgresBatchPayload{{Consistency: json.RawMessage(`[]`), Events: json.RawMessage(`[{"event_type":"Invalid","data":"not-an-object","metadata":{}}]`)}}
-			encoded, err := json.Marshal(broken)
-			require.NoError(t, err)
-			_, err = db.Exec(fmt.Sprintf(insertEventRequestsWithConsistency, "public"), boundary, "public", encoded)
+			_, err = db.Exec(insertEventRequestsSQL("public", boundary), insertRequestsArgs(t, boundary, "public", broken)...)
 			require.Error(t, err)
 			require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM public."+boundary+"_orisun_es_write").Scan(&count))
 			require.Equal(t, want, count)
@@ -137,13 +133,13 @@ func TestBackendOwnsEventEnvelope(t *testing.T) {
 	saver := NewPostgresSaveEvents(t.Context(), db, logger, mapping)
 	defer saver.close()
 	getter := NewPostgresGetEvents(db, logger, mapping)
-	storagecontract.Envelope(t, saver, getter, NewPostgresAdminDB(db, logger, "public", "test_boundary", mapping), "test_boundary", func(fields string) {
-		_, err := db.Exec("UPDATE test_boundary_orisun_es_event SET data = data || $1::jsonb", fields)
-		require.NoError(t, err)
-	})
-	var hasEventID bool
+	// Saves reject reserved root keys and upgrades refuse them, so stored data
+	// holds application fields only.
+	storagecontract.Envelope(t, saver, getter, NewPostgresAdminDB(db, logger, "public", "test_boundary", mapping), "test_boundary", nil)
 	var kind string
-	require.NoError(t, db.QueryRow("SELECT data->'__eventId' IS NOT NULL, data->>'__eventType' FROM test_boundary_orisun_es_event").Scan(&hasEventID, &kind))
-	require.False(t, hasEventID, "event ids are not part of the storage envelope")
+	require.NoError(t, db.QueryRow("SELECT event_type FROM test_boundary_orisun_es_event").Scan(&kind))
+	var hasEventIDColumn bool
+	require.NoError(t, db.QueryRow("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'test_boundary_orisun_es_event' AND column_name = 'event_id')").Scan(&hasEventIDColumn))
+	require.False(t, hasEventIDColumn, "event ids are not part of the storage envelope")
 	require.Equal(t, "EnvelopeTest", kind)
 }
