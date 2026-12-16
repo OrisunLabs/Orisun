@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.0 - 2026-12-16
+
 ### Breaking Changes
 
 - Removed `event_id` from `EventToSave` and `Event`; proto field 1 and the
