@@ -8,7 +8,6 @@ import (
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
 	c "github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/orisun"
-	"github.com/google/uuid"
 )
 
 func TestEmbeddedSQLiteCreatesBoundaryThroughCatalog(t *testing.T) {
@@ -64,7 +63,7 @@ func testEmbeddedSQLiteCreatesBoundaryThroughCatalog(t *testing.T, inMemory bool
 	}
 
 	events := []orisun.EventWithMapTags{{
-		EventId: uuid.NewString(), EventType: "SaleOpened", Data: map[string]any{"sale_id": "1"},
+		EventType: "SaleOpened", Data: map[string]any{"sale_id": "1"},
 	}}
 	for {
 		_, err = store.SaveEventsV2(ctx, events, "sales", nil)

@@ -2,13 +2,11 @@ package postgres
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
-	"github.com/google/uuid"
 )
 
 // preparedPostgresSave owns its serialized input. No caller-owned slices or
@@ -43,9 +41,6 @@ func validatePostgresSaveInput(events eventstore.PreparedEventBatch, consistency
 	for _, event := range events {
 		if event.EventType == "" {
 			return errors.New("event_type cannot be empty")
-		}
-		if _, err := uuid.Parse(event.EventId); err != nil {
-			return fmt.Errorf("invalid event_id: %w", err)
 		}
 		data := strings.TrimSpace(event.DataJSON)
 		if len(data) == 0 || data[0] != '{' || !json.Valid([]byte(data)) {

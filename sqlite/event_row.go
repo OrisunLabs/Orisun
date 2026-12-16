@@ -11,7 +11,6 @@ import (
 // preparedEventRow holds one event's column values. Everything here is computed
 // before writer ownership; the writer only assigns positions and binds.
 type preparedEventRow struct {
-	eventID   string
 	eventType string
 	metadata  string
 	data      string
@@ -19,7 +18,7 @@ type preparedEventRow struct {
 }
 
 func prepareEventRow(event eventstore.PreparedEvent) preparedEventRow {
-	row := preparedEventRow{eventID: event.EventId, eventType: event.EventType, data: event.DataJSON}
+	row := preparedEventRow{eventType: event.EventType, data: event.DataJSON}
 	row.metadata, row.err = compactMetadata(event.MetadataJSON)
 	if row.err == nil {
 		row.err = eventdata.ValidateObject(event.DataJSON)

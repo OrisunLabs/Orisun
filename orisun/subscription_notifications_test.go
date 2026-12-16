@@ -51,7 +51,7 @@ func TestSubscriptionHintsReadBackendPayloadAndCleanUpListener(t *testing.T) {
 		t.Fatal("initial read did not start")
 	}
 	large := strings.Repeat("x", 2*1024*1024)
-	backend.add(ReadEvent{EventId: "one", CommitPosition: 1, PreparePosition: 1, Data: large}, ReadEvent{EventId: "two", CommitPosition: 1, PreparePosition: 2, Data: "storage"})
+	backend.add(ReadEvent{CommitPosition: 1, PreparePosition: 1, Data: large}, ReadEvent{CommitPosition: 1, PreparePosition: 2, Data: "storage"})
 	// Neither this payload nor a NATS sequence becomes an event or a cursor.
 	err := js.Conn().Publish(GetNotificationSubjectName("orders"), []byte("not an event"))
 	require.NoError(t, err)
@@ -63,7 +63,9 @@ func TestSubscriptionHintsReadBackendPayloadAndCleanUpListener(t *testing.T) {
 	}
 	require.Len(t, events, 2)
 	require.Equal(t, large, events[0].Data)
-	require.Equal(t, "two", events[1].EventID)
+	require.Equal(t, coreeventstore.Position{CommitPosition: 1, PreparePosition: 1}, events[0].Position)
+	require.Equal(t, coreeventstore.Position{CommitPosition: 1, PreparePosition: 2}, events[1].Position)
+	require.Equal(t, "storage", events[1].Data)
 	require.Zero(t, js.Conn().NumSubscriptions())
 	_, err = js.Stream(t.Context(), "ORISUN_NOTIFICATIONS___orders")
 	require.Error(t, err)
@@ -90,7 +92,7 @@ func TestSubscriptionDoesNotPollBackendWhenNATSIsUnavailable(t *testing.T) {
 	go func() {
 		result <- store.SubscribeToAllEvents(ctx, coreeventstore.SubscribeRequest{Boundary: "orders", SubscriberName: "unavailable", AfterPosition: &coreeventstore.Position{}}, func(_ context.Context, event coreeventstore.ReadEvent) error { delivered <- event; return nil })
 	}()
-	backend.add(ReadEvent{EventId: "pending", CommitPosition: 1, PreparePosition: 1})
+	backend.add(ReadEvent{CommitPosition: 1, PreparePosition: 1})
 	select {
 	case <-delivered:
 		t.Fatal("backend delivery bypassed NATS")
@@ -128,7 +130,7 @@ func TestSubscriptionIdleWatchdogPublishesHintAndDeliversFromBackend(t *testing.
 	result := make(chan error, 1)
 	go func() {
 		result <- store.SubscribeToAllEvents(ctx, coreeventstore.SubscribeRequest{Boundary: "orders", SubscriberName: "idle", AfterPosition: &coreeventstore.Position{}}, func(_ context.Context, event coreeventstore.ReadEvent) error {
-			if event.EventID != "pending" {
+			if event.Position != (coreeventstore.Position{CommitPosition: 1, PreparePosition: 1}) {
 				return errors.New("unexpected event")
 			}
 			cancel()
@@ -146,7 +148,7 @@ func TestSubscriptionIdleWatchdogPublishesHintAndDeliversFromBackend(t *testing.
 	case <-time.After(time.Second):
 		t.Fatal("startup ping missing")
 	}
-	backend.add(ReadEvent{EventId: "pending", CommitPosition: 1, PreparePosition: 1})
+	backend.add(ReadEvent{CommitPosition: 1, PreparePosition: 1})
 	select {
 	case hint := <-hints:
 		require.Empty(t, hint.Data)
@@ -212,7 +214,7 @@ func TestSubscriptionReconnectResumesFromApplicationCheckpoint(t *testing.T) {
 	locks, err := NewJetStreamLockProvider(t.Context(), js, noopLogger{})
 	require.NoError(t, err)
 	backend := &fakeRetriever{}
-	backend.add(ReadEvent{EventId: "one", CommitPosition: 1, PreparePosition: 1}, ReadEvent{EventId: "two", CommitPosition: 1, PreparePosition: 2})
+	backend.add(ReadEvent{CommitPosition: 1, PreparePosition: 1}, ReadEvent{CommitPosition: 1, PreparePosition: 2})
 	store := NewEventStoreServer(js, nil, backend, locks, nil, noopLogger{})
 	require.NoError(t, store.EnsureBoundary(t.Context(), "orders"))
 	stop := errors.New("disconnect")
@@ -225,13 +227,13 @@ func TestSubscriptionReconnectResumesFromApplicationCheckpoint(t *testing.T) {
 	require.ErrorContains(t, err, stop.Error())
 	require.Equal(t, coreeventstore.Position{CommitPosition: 1, PreparePosition: 1}, checkpoint)
 	request.AfterPosition = &checkpoint
-	var resumed []string
+	var resumed []coreeventstore.Position
 	err = store.SubscribeToAllEvents(t.Context(), request, func(_ context.Context, event coreeventstore.ReadEvent) error {
-		resumed = append(resumed, event.EventID)
+		resumed = append(resumed, event.Position)
 		return stop
 	})
 	require.ErrorContains(t, err, stop.Error())
-	require.Equal(t, []string{"two"}, resumed)
+	require.Equal(t, []coreeventstore.Position{{CommitPosition: 1, PreparePosition: 2}}, resumed)
 }
 
 func TestCoreNotificationListenerRecoversAfterConnectionReconnect(t *testing.T) {
@@ -259,7 +261,7 @@ func TestCoreNotificationListenerRecoversAfterConnectionReconnect(t *testing.T) 
 	}
 	reconnected := js.Conn().StatusChanged(natsgo.CONNECTED)
 	defer js.Conn().RemoveStatusListener(reconnected)
-	backend.add(ReadEvent{EventId: "after reconnect", CommitPosition: 1, PreparePosition: 1})
+	backend.add(ReadEvent{CommitPosition: 1, PreparePosition: 1})
 	require.NoError(t, js.Conn().ForceReconnect())
 	select {
 	case <-reconnected:

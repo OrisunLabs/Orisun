@@ -275,7 +275,6 @@ For the next `SaveEventsV2`, construct one `ConsistencyObservation` from the sam
 _, err = store.SaveEventsV2(
 	ctx,
 	[]orisun.EventWithMapTags{{
-		EventId:   "018f2d5e-0002-7000-8000-000000000002",
 		EventType: "OrderConfirmed",
 		Data: map[string]any{
 			"orderId": "o-1",

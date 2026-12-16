@@ -22,7 +22,7 @@ func TestLatestByCriteriaResponsePreservesDomainValues(t *testing.T) {
 	resp := latestBatchResponse(LatestByCriteriaBatch{
 		Matches: []LatestCriterionMatch{
 			{Found: true, Event: ReadEvent{
-				EventId: "event-1", EventType: "Credited", Data: `{}`, Metadata: `{}`,
+				EventType: "Credited", Data: `{}`, Metadata: `{}`,
 				CommitPosition: 7, PreparePosition: 8, DateCreated: created,
 			}},
 			{},
@@ -34,7 +34,8 @@ func TestLatestByCriteriaResponsePreservesDomainValues(t *testing.T) {
 	if len(resp.Results) != 2 || resp.Results[0].Criterion != criteria[0] || resp.Results[1].Event != nil {
 		t.Fatalf("unexpected latest response: %+v", resp)
 	}
-	if resp.Results[0].Event.EventId != "event-1" || resp.Results[0].Event.Position.PreparePosition != 8 {
+	if resp.Results[0].Event.EventType != "Credited" ||
+		resp.Results[0].Event.Position.CommitPosition != 7 || resp.Results[0].Event.Position.PreparePosition != 8 {
 		t.Fatalf("unexpected event: %+v", resp.Results[0].Event)
 	}
 	if got := resp.Results[0].Event.DateCreated; !got.Equal(created) {

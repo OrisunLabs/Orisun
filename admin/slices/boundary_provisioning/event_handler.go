@@ -54,7 +54,6 @@ func (h *BoundaryProvisioningEventHandler) Handle(ctx context.Context, event cor
 			"handler":    "boundary_provisioning",
 			"capturedAt": time.Now().UTC().Format(time.RFC3339Nano),
 			"reactedTo": map[string]any{
-				"eventId":   event.EventID,
 				"eventType": event.EventType,
 				"position": map[string]int64{
 					"commit":  event.Position.CommitPosition,

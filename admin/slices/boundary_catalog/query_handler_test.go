@@ -112,7 +112,7 @@ func catalogReadEvent(t *testing.T, eventType string, data any, position int64) 
 		t.Fatal(err)
 	}
 	return coreeventstore.ReadEvent{
-		EventID:   fmt.Sprintf("event-%d", position),
+
 		EventType: eventType,
 		Data:      string(encoded),
 		Metadata:  `{}`,

@@ -11,7 +11,6 @@ import (
 	coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/goccy/go-json"
-	"github.com/google/uuid"
 )
 
 type ProvisionBoundaryCommand struct {
@@ -184,10 +183,6 @@ func appendOutcome(
 	eventType string,
 	data any,
 ) (boundarymodel.Boundary, error) {
-	eventID, err := uuid.NewV7()
-	if err != nil {
-		return boundarymodel.Boundary{}, statuscode.Errorf(statuscode.Internal, "create %s event id: %v", eventType, err)
-	}
 	dataJSON, err := eventData(data)
 	if err != nil {
 		return boundarymodel.Boundary{}, statuscode.Errorf(statuscode.Internal, "prepare %s data: %v", eventType, err)
@@ -199,7 +194,6 @@ func appendOutcome(
 	appendResult, err := appender.Append(ctx, coreeventstore.AppendRequest{
 		Boundary: adminBoundary,
 		Events: []coreeventstore.EventToAppend{{
-			EventID:   eventID.String(),
 			EventType: eventType,
 			Data:      dataJSON,
 			Metadata:  string(metadataJSON),

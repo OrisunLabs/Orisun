@@ -159,13 +159,9 @@ func TestSaveAndGetEvents(t *testing.T) {
 	saveEvents := NewPostgresSaveEvents(t.Context(), db, logger, mapping)
 	getEvents := NewPostgresGetEvents(db, logger, mapping)
 
-	eventId, err := uuid.NewV7()
-	require.NoError(t, err)
-
 	// Test saving events
 	events := []orisun.EventWithMapTags{
 		{
-			EventId:   eventId.String(),
 			EventType: "TestEvent",
 			Data:      "{\"key\": \"value\"}",
 			Metadata:  "{\"meta\": \"data\", \"tags\": [{\"key\": \"key\", \"value\": \"value\"}]}",
@@ -197,7 +193,6 @@ func TestSaveAndGetEvents(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.Len(t, resp, 1)
-	assert.Equal(t, eventId.String(), resp[0].EventId)
 	assert.Equal(t, "TestEvent", resp[0].EventType)
 	requirePosition(t, resp[0], 1, 0)
 
@@ -220,8 +215,8 @@ func TestSaveAndGetEvents(t *testing.T) {
 		},
 	)
 	assert.NoError(t, err)
-	assert.Len(t, fromBeginning, 1)
-	assert.Equal(t, eventId.String(), fromBeginning[0].EventId)
+	require.Len(t, fromBeginning, 1)
+	requirePosition(t, fromBeginning[0], 1, 0)
 }
 
 func TestRunDbScripts_MaintainsCurrentPostgresStorage(t *testing.T) {
@@ -244,10 +239,10 @@ func TestRunDbScripts_MaintainsCurrentPostgresStorage(t *testing.T) {
 		INSERT INTO public.test_boundary_orisun_es_event
 			(data)
 		VALUES
-			(orisun_event_document(jsonb_build_object('__eventId', $1::text, '__eventType','CurrentEvent','key','first'), '{}', 2, 0, 0, now())),
-			(orisun_event_document(jsonb_build_object('__eventId', $2::text, '__eventType','CurrentEvent','key','second'), '{}', 2, 1, 0, now())),
-			(orisun_event_document(jsonb_build_object('__eventId', $3::text, '__eventType','CurrentEvent','key','third'), '{}', 3, 2, 0, now()))
-	`, uuid.NewString(), uuid.NewString(), uuid.NewString())
+			(orisun_event_document(jsonb_build_object('__eventType','CurrentEvent','key','first'), '{}', 2, 0, 0, now())),
+			(orisun_event_document(jsonb_build_object('__eventType','CurrentEvent','key','second'), '{}', 2, 1, 0, now())),
+			(orisun_event_document(jsonb_build_object('__eventType','CurrentEvent','key','third'), '{}', 3, 2, 0, now()))
+	`)
 	require.NoError(t, err)
 
 	_, err = db.Exec(`SELECT setval('public.test_boundary_orisun_es_event_global_id_seq', 2, true)`)
@@ -372,7 +367,6 @@ func TestRunDbScripts_MaintainsCurrentPostgresStorage(t *testing.T) {
 		t.Context(),
 		[]orisun.EventWithMapTags{
 			{
-				EventId:   uuid.NewString(),
 				EventType: "PostUpgradeEvent",
 				Data:      string(largeEventData),
 				Metadata:  `{}`,
@@ -441,15 +435,13 @@ func TestInsertsSerializePerBoundaryAndPositionsFollowCommitOrder(t *testing.T) 
 	require.NoError(t, err)
 	defer txOlder.Rollback()
 
-	olderID := uuid.NewString()
-	olderGid, err := insertEventInTx(ctx, txOlder, olderID, "OlderOpenTransaction")
+	olderGid, err := insertEventInTx(ctx, txOlder, "OlderOpenTransaction")
 	require.NoError(t, err)
 
 	type youngerResult struct {
 		gid int64
 		err error
 	}
-	youngerID := uuid.NewString()
 	youngerDone := make(chan youngerResult, 1)
 	go func() {
 		txYounger, err := db.BeginTx(context.Background(), nil)
@@ -458,7 +450,7 @@ func TestInsertsSerializePerBoundaryAndPositionsFollowCommitOrder(t *testing.T) 
 			return
 		}
 		defer txYounger.Rollback()
-		gid, err := insertEventInTx(context.Background(), txYounger, youngerID, "YoungerTransaction")
+		gid, err := insertEventInTx(context.Background(), txYounger, "YoungerTransaction")
 		if err == nil {
 			err = txYounger.Commit()
 		}
@@ -499,14 +491,15 @@ func TestInsertsSerializePerBoundaryAndPositionsFollowCommitOrder(t *testing.T) 
 		return err == nil && len(resp) == 2
 	}, 5*time.Second, 50*time.Millisecond)
 
-	require.Equal(t, olderID, resp[0].EventId)
-	require.Equal(t, youngerID, resp[1].EventId)
+	require.Equal(t, "OlderOpenTransaction", resp[0].EventType)
+	require.Equal(t, olderGid, resp[0].PreparePosition)
+	require.Equal(t, "YoungerTransaction", resp[1].EventType)
+	require.Equal(t, younger.gid, resp[1].PreparePosition)
 }
 
-func insertEventInTx(ctx context.Context, tx *sql.Tx, eventID, eventType string) (int64, error) {
+func insertEventInTx(ctx context.Context, tx *sql.Tx, eventType string) (int64, error) {
 	eventsJSON := fmt.Sprintf(
-		`[{"event_id":%q,"event_type":%q,"data":{"__eventType":%q},"metadata":{}}]`,
-		eventID,
+		`[{"event_type":%q,"data":{"__eventType":%q},"metadata":{}}]`,
 		eventType,
 		eventType,
 	)
@@ -551,12 +544,9 @@ func TestSave200EventsOneByOne(t *testing.T) {
 
 	// Save 100 events one by one
 	for i := range 200 {
-		eventId, err := uuid.NewV7()
-		require.NoError(t, err)
 
 		events := []orisun.EventWithMapTags{
 			{
-				EventId:   eventId.String(),
 				EventType: "SequentialEvent",
 				Data:      fmt.Sprintf("{\"sequence\": %d, \"message\": \"Event number %d\"}", i, i),
 				Metadata:  fmt.Sprintf("{\"event_number\": %d, \"timestamp\": \"%s\"}", i, time.Now().Format(time.RFC3339)),
@@ -627,13 +617,9 @@ func TestOptimisticConcurrency(t *testing.T) {
 
 	saveEvents := NewPostgresSaveEvents(t.Context(), db, logger, mapping)
 
-	eventId, err := uuid.NewV7()
-	require.NoError(t, err)
-
 	// First save succeeds
 	events := []orisun.EventWithMapTags{
 		{
-			EventId:   eventId.String(),
 			EventType: "TestEvent",
 			Data:      "{\"key\": \"value\"}",
 		},
@@ -658,7 +644,6 @@ func TestOptimisticConcurrency(t *testing.T) {
 	// Second save with wrong expected version should fail
 	events2 := []orisun.EventWithMapTags{
 		{
-			EventId:   string(eventId.String()),
 			EventType: "TestEvent",
 			Data:      "{\"key\": \"value\"}",
 			Metadata:  "{}",
@@ -729,14 +714,9 @@ func TestConcurrentSaveEventsOptimisticConcurrency(t *testing.T) {
 	}
 
 	// Pre-generate event IDs to avoid any timing issues
-	eventId1, err := uuid.NewV7()
-	require.NoError(t, err)
-	eventId2, err := uuid.NewV7()
-	require.NoError(t, err)
 
 	events1 := []orisun.EventWithMapTags{
 		{
-			EventId:   eventId1.String(),
 			EventType: "ConcurrentTestEvent1",
 			Data:      "{\"operation\": \"first\", \"test_type\": \"concurrent_save\"}",
 			Metadata:  "{\"test\": \"concurrent_save_1\"}",
@@ -745,7 +725,6 @@ func TestConcurrentSaveEventsOptimisticConcurrency(t *testing.T) {
 
 	events2 := []orisun.EventWithMapTags{
 		{
-			EventId:   eventId2.String(),
 			EventType: "ConcurrentTestEvent2",
 			Data:      "{\"operation\": \"second\", \"test_type\": \"concurrent_save\"}",
 			Metadata:  "{\"test\": \"concurrent_save_2\"}",
@@ -864,12 +843,9 @@ func TestGetEventsWithCriteria(t *testing.T) {
 	saveEvents := NewPostgresSaveEvents(t.Context(), db, logger, mapping)
 	getEvents := NewPostgresGetEvents(db, logger, mapping)
 
-	eventId, err := uuid.NewV7()
-	require.NoError(t, err)
 	// Save events with different tags
 	events1 := []orisun.EventWithMapTags{
 		{
-			EventId:   eventId.String(),
 			EventType: "TestEvent",
 			Data:      "{\"key\": \"key\", \"value\": \"value1\"}",
 			Metadata:  "{\"tags\": [{\"key\": \"key\", \"value\": \"value1\"}]}",
@@ -885,7 +861,6 @@ func TestGetEventsWithCriteria(t *testing.T) {
 
 	events2 := []orisun.EventWithMapTags{
 		{
-			EventId:   eventId.String(),
 			EventType: "TestEvent",
 			Data:      "{\"key\": \"value2\"}",
 			Metadata:  "{}",
@@ -898,11 +873,13 @@ func TestGetEventsWithCriteria(t *testing.T) {
 		fmt.Printf("Error converting string to int64: %v\n", err)
 		return
 	}
-	_, _, err = saveEvents.Save(
+	matchingTranID, matchingGlobalID, err := saveEvents.Save(
 		t.Context(),
 		events2,
 		"test_boundary", nil,
 	)
+	require.NoError(t, err)
+	matchingCommit, err := strconv.ParseInt(matchingTranID, 10, 64)
 	require.NoError(t, err)
 
 	// Test filtering by tag criteria
@@ -927,7 +904,7 @@ func TestGetEventsWithCriteria(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, resp, 1, "Expected to find one event with tag key=value2")
 	if len(resp) > 0 {
-		assert.Equal(t, eventId.String(), resp[0].EventId)
+		requirePosition(t, resp[0], matchingCommit, matchingGlobalID)
 	}
 }
 
@@ -962,12 +939,9 @@ func TestGetEventsByGlobalPosition(t *testing.T) {
 	var globalPositions []int64
 	var transactionIDs []string
 	for i := range 5 {
-		eventId, err := uuid.NewV7()
-		require.NoError(t, err)
 
 		events := []orisun.EventWithMapTags{
 			{
-				EventId:   eventId.String(),
 				EventType: "TestEvent",
 				Data:      fmt.Sprintf("{\"index\": %d}", i),
 			},
@@ -1007,7 +981,6 @@ func TestGetEventsByGlobalPosition(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(event.Data), &data))
 		assert.Equal(t, float64(expectedIndex), data["index"])
 		assert.NotContains(t, data, "__eventType")
-		assert.NotContains(t, data, "__eventId")
 	}
 }
 
@@ -1040,12 +1013,9 @@ func TestPagination(t *testing.T) {
 
 	// Save 10 events
 	for i := range 10 {
-		eventId, err := uuid.NewV7()
-		require.NoError(t, err)
 
 		events := []orisun.EventWithMapTags{
 			{
-				EventId:   eventId.String(),
 				EventType: "TestEvent",
 				Data:      fmt.Sprintf("{\"index\": %d}", i),
 			},
@@ -1087,9 +1057,12 @@ func TestPagination(t *testing.T) {
 	assert.Len(t, resp2, 3)
 
 	// Verify the events are different between pages
-	assert.NotEqual(t, resp1[0].EventId, resp2[0].EventId)
-	assert.NotEqual(t, resp1[1].EventId, resp2[1].EventId)
-	assert.NotEqual(t, resp1[2].EventId, resp2[2].EventId)
+	position := func(event orisun.ReadEvent) orisun.Position {
+		return orisun.Position{CommitPosition: event.CommitPosition, PreparePosition: event.PreparePosition}
+	}
+	assert.NotEqual(t, position(resp1[0]), position(resp2[0]))
+	assert.NotEqual(t, position(resp1[1]), position(resp2[1]))
+	assert.NotEqual(t, position(resp1[2]), position(resp2[2]))
 }
 
 func TestDirectionOrdering(t *testing.T) {
@@ -1121,12 +1094,9 @@ func TestDirectionOrdering(t *testing.T) {
 
 	// Save 5 events
 	for i := range 5 {
-		eventId, err := uuid.NewV7()
-		require.NoError(t, err)
 
 		events := []orisun.EventWithMapTags{
 			{
-				EventId:   eventId.String(),
 				EventType: "TestEvent",
 				Data:      fmt.Sprintf("{\"index\": %d}", i),
 			},
@@ -1164,7 +1134,9 @@ func TestDirectionOrdering(t *testing.T) {
 
 	// Verify the order is reversed
 	for i := range 5 {
-		assert.Equal(t, respAsc[i].EventId, respDesc[4-i].EventId)
+		assert.Equal(t, respAsc[i].Data, respDesc[4-i].Data)
+		assert.Equal(t, respAsc[i].CommitPosition, respDesc[4-i].CommitPosition)
+		assert.Equal(t, respAsc[i].PreparePosition, respDesc[4-i].PreparePosition)
 	}
 }
 
@@ -1320,8 +1292,8 @@ func TestCreateAndDropBoundaryIndex(t *testing.T) {
 		_, err := db.ExecContext(ctx, `
 			INSERT INTO public.test_boundary_orisun_es_event
 				(data)
-			VALUES (orisun_event_document(jsonb_build_object('__eventId', $1::text, 'amount','not-a-number'), '{}', 1, 0, 0, now()))
-		`, uuid.NewString())
+			VALUES (orisun_event_document(jsonb_build_object('amount','not-a-number'), '{}', 1, 0, 0, now()))
+		`)
 		require.NoError(t, err)
 
 		fields := []common.IndexField{{JsonKey: "amount", ValueType: "numeric"}}
@@ -1444,15 +1416,10 @@ func TestComplexTagQueries(t *testing.T) {
 	ctx := t.Context()
 
 	// Save events with different tag combinations
-	eventIds := make([]string, 4)
 
 	// Event 1: category=A, priority=high, region=east
-	eventId1, err := uuid.NewV7()
-	require.NoError(t, err)
-	eventIds[0] = eventId1.String()
 	events1 := []orisun.EventWithMapTags{
 		{
-			EventId:   eventId1.String(),
 			EventType: "TestEvent",
 			Data:      "{\"data\": \"event1\", \"category\": \"A\", \"priority\": \"high\", \"region\": \"east\"}",
 		},
@@ -1467,12 +1434,8 @@ func TestComplexTagQueries(t *testing.T) {
 	require.NoError(t, err)
 
 	// Event 2: category=A, priority=low, region=west
-	eventId2, err := uuid.NewV7()
-	require.NoError(t, err)
-	eventIds[1] = eventId2.String()
 	events2 := []orisun.EventWithMapTags{
 		{
-			EventId:   eventId2.String(),
 			EventType: "TestEvent",
 			Data:      "{\"data\": \"event2\", \"category\": \"A\", \"priority\": \"low\", \"region\": \"west\"}",
 		},
@@ -1487,12 +1450,8 @@ func TestComplexTagQueries(t *testing.T) {
 	require.NoError(t, err)
 
 	// Event 3: category=B, priority=high, region=east
-	eventId3, err := uuid.NewV7()
-	require.NoError(t, err)
-	eventIds[2] = eventId3.String()
 	events3 := []orisun.EventWithMapTags{
 		{
-			EventId:   eventId3.String(),
 			EventType: "TestEvent",
 			Data:      "{\"data\": \"event3\", \"category\": \"B\", \"priority\": \"high\", \"region\": \"east\"}",
 		},
@@ -1507,12 +1466,8 @@ func TestComplexTagQueries(t *testing.T) {
 	require.NoError(t, err)
 
 	// Event 4: category=B, priority=low, region=west
-	eventId4, err := uuid.NewV7()
-	require.NoError(t, err)
-	eventIds[3] = eventId4.String()
 	events4 := []orisun.EventWithMapTags{
 		{
-			EventId:   eventId4.String(),
 			EventType: "TestEvent",
 			Data:      "{\"data\": \"event4\", \"category\": \"B\", \"priority\": \"low\", \"region\": \"west\"}",
 		},

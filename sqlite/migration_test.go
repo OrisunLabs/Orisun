@@ -193,10 +193,10 @@ func TestStorageUpgradeSplitsEnvelopeFromDocuments(t *testing.T) {
 			if connSchemaVersion(t, conn) != eventSchemaVersion {
 				t.Fatal("version not upgraded")
 			}
-			got := queryStrings(t, conn, "SELECT json_array(global_id, transaction_id, write_id, event_id, event_type, date_created, metadata) || data FROM orisun_es_event ORDER BY global_id")
+			got := queryStrings(t, conn, "SELECT json_array(global_id, transaction_id, write_id, event_type, date_created, metadata) || data FROM orisun_es_event ORDER BY global_id")
 			want := []string{
-				`[0,1,null,"b","Historical","2026-10-08T00:00:00Z","null"]{"account":"b"}`,
-				`[10,11,10,"a","Created","2026-10-09T00:00:00Z","{\"source\":\"api\"}"]{"account":"a","big":9007199254740993,"ratio":0.123456789012345678901,"text":"caf\u00e9"}`,
+				`[0,1,null,"Historical","2026-10-08T00:00:00Z","null"]{"account":"b"}`,
+				`[10,11,10,"Created","2026-10-09T00:00:00Z","{\"source\":\"api\"}"]{"account":"a","big":9007199254740993,"ratio":0.123456789012345678901,"text":"caf\u00e9"}`,
 			}
 			if strings.Join(got, "\n") != strings.Join(want, "\n") {
 				t.Fatalf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -234,7 +234,6 @@ func TestStorageUpgradeRefusesUnrepresentableEventsWithoutChangingData(t *testin
 	for name, document := range map[string]string{
 		"unknown reserved field": `{"__eventId":"a","__eventType":"T","__commitPosition":1,"__preparePosition":1,"__writeId":null,"__dateCreated":"2026-10-09T00:00:00Z","__metadata":{},"__custom":1}`,
 		"foreign write id":       `{"__eventId":"a","__eventType":"T","__commitPosition":1,"__preparePosition":1,"__writeId":"9:1","__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}`,
-		"missing event id":       `{"__eventType":"T","__commitPosition":1,"__preparePosition":1,"__writeId":null,"__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			conn := openMigrationTestConn(t, filepath.Join(t.TempDir(), "previous.db"))
@@ -251,7 +250,7 @@ func TestStorageUpgradeRefusesUnrepresentableEventsWithoutChangingData(t *testin
 			if got := queryStrings(t, conn, "SELECT data FROM orisun_es_event"); len(got) != 1 || got[0] != document {
 				t.Fatalf("document changed: %v", got)
 			}
-			if got := queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE name='orisun_es_event_v9'"); len(got) != 0 {
+			if got := queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE name='orisun_es_event_v10'"); len(got) != 0 {
 				t.Fatal("temporary table remained")
 			}
 		})
@@ -300,5 +299,110 @@ func TestMetadataUpgradesV013(t *testing.T) {
 		return nil
 	}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// v9EventDDL is the v0.15.0 split schema (event version 9), which still kept a
+// caller-supplied event_id column.
+var v9EventDDL = `
+CREATE TABLE orisun_es_write (
+ write_id INTEGER PRIMARY KEY,
+ consistency TEXT NOT NULL CHECK (json_valid(consistency) AND json_type(consistency) = 'array')
+);
+CREATE TABLE orisun_es_event (
+ global_id INTEGER PRIMARY KEY,
+ transaction_id INTEGER NOT NULL,
+ write_id INTEGER REFERENCES orisun_es_write(write_id),
+ event_id TEXT NOT NULL,
+ event_type TEXT NOT NULL,
+ date_created TEXT NOT NULL,
+ metadata TEXT CHECK (metadata IS NULL OR json_valid(metadata)),
+ data TEXT NOT NULL CHECK (json_valid(data) AND json_type(data) = 'object')
+);
+` + eventIndexesDDL + `
+CREATE TABLE orisun_boundary_index_metadata (
+    name         TEXT PRIMARY KEY,
+    fields       TEXT NOT NULL CHECK (json_valid(fields)),
+    conditions   TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(conditions)),
+    combinator   TEXT NOT NULL DEFAULT 'AND',
+    date_created TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    date_updated TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+INSERT INTO orisun_es_write VALUES(10, '[{"criteria":[]}]');
+INSERT INTO orisun_es_event VALUES
+ (0, 1, NULL, 'b', 'Historical', '2026-10-08T00:00:00Z', 'null', '{"account":"b"}'),
+ (10, 11, 10, 'a', 'Created', '2026-10-09T00:00:00Z', '{"source":"api"}', '{"account":"a"}');
+`
+
+func TestStorageUpgradeDropsEventIDColumn(t *testing.T) {
+	conn := openMigrationTestConn(t, filepath.Join(t.TempDir(), "v9.db"))
+	execScript(t, conn, v9EventDDL+`
+ CREATE INDEX custom_account ON orisun_es_event(json_extract(data, '$.account'));
+ PRAGMA user_version=9;`)
+	for range 2 {
+		if err := applyMigrations(conn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if connSchemaVersion(t, conn) != eventSchemaVersion {
+		t.Fatal("version not upgraded")
+	}
+	columns := strings.Join(queryStrings(t, conn, "SELECT name FROM pragma_table_info('orisun_es_event') ORDER BY cid"), ",")
+	if columns != "global_id,transaction_id,write_id,event_type,date_created,metadata,data" {
+		t.Fatalf("columns: %s", columns)
+	}
+	// Positions, write contexts, envelope values, and data survive unchanged.
+	got := queryStrings(t, conn, "SELECT json_array(global_id, transaction_id, write_id, event_type, date_created, metadata) || data FROM orisun_es_event ORDER BY global_id")
+	want := []string{
+		`[0,1,null,"Historical","2026-10-08T00:00:00Z","null"]{"account":"b"}`,
+		`[10,11,10,"Created","2026-10-09T00:00:00Z","{\"source\":\"api\"}"]{"account":"a"}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	indexes := strings.Join(queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='orisun_es_event' ORDER BY name"), ",")
+	if indexes != "custom_account,idx_event_position,idx_event_type_order" {
+		t.Fatalf("indexes: %s", indexes)
+	}
+	if next, err := nextGlobalID(conn); err != nil || next != 11 {
+		t.Fatalf("next global id = %d, %v; want 11", next, err)
+	}
+}
+
+// An index that reads the event_id column cannot survive the upgrade. The
+// upgrade refuses instead of discarding it, leaving version 9 intact.
+func TestStorageUpgradeRefusesIndexOnEventID(t *testing.T) {
+	conn := openMigrationTestConn(t, filepath.Join(t.TempDir(), "v9.db"))
+	execScript(t, conn, v9EventDDL+`
+ INSERT INTO orisun_boundary_index_metadata(name,fields,conditions,combinator) VALUES('by_event_id','[{"JsonKey":"__eventId","ValueType":"text"}]','[]','AND');
+ CREATE INDEX by_event_id_idx ON orisun_es_event(event_id);
+ PRAGMA user_version=9;`)
+	if err := applyMigrations(conn); err == nil || !strings.Contains(err.Error(), "__eventId") {
+		t.Fatalf("upgrade error = %v, want refusal naming __eventId", err)
+	}
+	if got := connSchemaVersion(t, conn); got != 9 {
+		t.Fatalf("version changed to %d", got)
+	}
+	if got := queryStrings(t, conn, "SELECT event_id FROM orisun_es_event ORDER BY global_id"); strings.Join(got, ",") != "b,a" {
+		t.Fatalf("event ids changed: %v", got)
+	}
+}
+
+// Pre-split storage held __eventId inside documents; a managed index on it
+// must also be dropped before upgrading rather than rebuilt over nothing.
+func TestStorageUpgradeRefusesManagedEventIDIndexBeforeSplit(t *testing.T) {
+	conn := openMigrationTestConn(t, filepath.Join(t.TempDir(), "previous.db"))
+	document := `{"__eventId":"a","__eventType":"T","__commitPosition":1,"__preparePosition":1,"__writeId":null,"__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}`
+	execScript(t, conn, legacyEventDDL+"INSERT INTO orisun_es_event(data) VALUES('"+document+"');"+`
+ INSERT INTO orisun_boundary_index_metadata(name,fields,conditions,combinator) VALUES('typed','[{"JsonKey":"account","ValueType":"text"}]','[{"Key":"__eventId","Operator":"=","Value":"a"}]','AND');
+ PRAGMA user_version=8;`)
+	if err := applyMigrations(conn); err == nil || !strings.Contains(err.Error(), "__eventId") {
+		t.Fatalf("upgrade error = %v, want refusal naming __eventId", err)
+	}
+	if got := connSchemaVersion(t, conn); got != 8 {
+		t.Fatalf("version changed to %d", got)
+	}
+	if got := queryStrings(t, conn, "SELECT data FROM orisun_es_event"); len(got) != 1 || got[0] != document {
+		t.Fatalf("document changed: %v", got)
 	}
 }

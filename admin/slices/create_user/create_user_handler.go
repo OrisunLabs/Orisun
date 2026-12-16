@@ -150,16 +150,11 @@ func CreateUser(
 		if err != nil {
 			return nil, err
 		}
-		eventId, err := uuid.NewV7()
-		if err != nil {
-			return nil, err
-		}
 		currentUserIdVerified := "SYSTEM"
 		if currentUserId != nil {
 			currentUserIdVerified = *currentUserId
 		}
 		eventsToSave = append(eventsToSave, &orisun.EventToSave{
-			EventId:   eventId.String(),
 			EventType: event.EventType,
 			Data:      string(eventData),
 			Metadata:  "{\"schema\":\"" + boundary + "\",\"createdBy\":\"" + currentUserIdVerified + "\"}",

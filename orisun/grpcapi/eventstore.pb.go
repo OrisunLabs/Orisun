@@ -531,7 +531,6 @@ func (x *Query) GetCriteria() []*Criterion {
 
 type EventToSave struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	EventId       string                 `protobuf:"bytes,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
 	EventType     string                 `protobuf:"bytes,2,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`
 	Data          string                 `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
 	Metadata      string                 `protobuf:"bytes,4,opt,name=metadata,proto3" json:"metadata,omitempty"`
@@ -569,13 +568,6 @@ func (*EventToSave) Descriptor() ([]byte, []int) {
 	return file_eventstore_proto_rawDescGZIP(), []int{4}
 }
 
-func (x *EventToSave) GetEventId() string {
-	if x != nil {
-		return x.EventId
-	}
-	return ""
-}
-
 func (x *EventToSave) GetEventType() string {
 	if x != nil {
 		return x.EventType
@@ -599,7 +591,6 @@ func (x *EventToSave) GetMetadata() string {
 
 type Event struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
-	EventId     string                 `protobuf:"bytes,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
 	EventType   string                 `protobuf:"bytes,2,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`
 	Data        string                 `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
 	Metadata    string                 `protobuf:"bytes,4,opt,name=metadata,proto3" json:"metadata,omitempty"`
@@ -639,13 +630,6 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
 	return file_eventstore_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *Event) GetEventId() string {
-	if x != nil {
-		return x.EventId
-	}
-	return ""
 }
 
 func (x *Event) GetEventType() string {
@@ -2220,22 +2204,20 @@ const file_eventstore_proto_rawDesc = "" +
 	"\tCriterion\x12\x1f\n" +
 	"\x04tags\x18\x01 \x03(\v2\v.orisun.TagR\x04tags\"6\n" +
 	"\x05Query\x12-\n" +
-	"\bcriteria\x18\x01 \x03(\v2\x11.orisun.CriterionR\bcriteria\"w\n" +
-	"\vEventToSave\x12\x19\n" +
-	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x1d\n" +
+	"\bcriteria\x18\x01 \x03(\v2\x11.orisun.CriterionR\bcriteria\"l\n" +
+	"\vEventToSave\x12\x1d\n" +
 	"\n" +
 	"event_type\x18\x02 \x01(\tR\teventType\x12\x12\n" +
 	"\x04data\x18\x03 \x01(\tR\x04data\x12\x1a\n" +
-	"\bmetadata\x18\x04 \x01(\tR\bmetadata\"\xf9\x01\n" +
-	"\x05Event\x12\x19\n" +
-	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x1d\n" +
+	"\bmetadata\x18\x04 \x01(\tR\bmetadataJ\x04\b\x01\x10\x02R\bevent_id\"\xee\x01\n" +
+	"\x05Event\x12\x1d\n" +
 	"\n" +
 	"event_type\x18\x02 \x01(\tR\teventType\x12\x12\n" +
 	"\x04data\x18\x03 \x01(\tR\x04data\x12\x1a\n" +
 	"\bmetadata\x18\x04 \x01(\tR\bmetadata\x12,\n" +
 	"\bposition\x18\x06 \x01(\v2\x10.orisun.PositionR\bposition\x12=\n" +
 	"\fdate_created\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vdateCreated\x12\x19\n" +
-	"\bwrite_id\x18\b \x01(\tR\awriteId\"]\n" +
+	"\bwrite_id\x18\b \x01(\tR\awriteIdJ\x04\b\x01\x10\x02R\bevent_id\"]\n" +
 	"\vWriteResult\x123\n" +
 	"\flog_position\x18\x01 \x01(\v2\x10.orisun.PositionR\vlogPosition\x12\x19\n" +
 	"\bwrite_id\x18\x02 \x01(\tR\awriteId\"k\n" +

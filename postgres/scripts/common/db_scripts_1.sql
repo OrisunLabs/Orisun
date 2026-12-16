@@ -520,7 +520,6 @@ BEGIN
                 SELECT request_global_ids[event_ordinality] AS global_id,
                        orisun_event_document(
                            (event_item -> 'data') || jsonb_build_object(
-                               '__eventId', (event_item ->> 'event_id')::UUID,
                                '__eventType', event_item ->> 'event_type'
                            ),
                            COALESCE(event_item -> 'metadata', '{}'::JSONB),
@@ -589,7 +588,7 @@ BEGIN
                            request_item -> ''events'' -> accepted.event_index ->> ''event_type''
                        ),
                        TRUE
-                   ) || jsonb_build_object(''__eventId'', (request_item -> ''events'' -> accepted.event_index ->> ''event_id'')::UUID),
+                   ),
                    COALESCE(
                        request_item -> ''events'' -> accepted.event_index -> ''metadata'',
                        ''{}''::JSONB
@@ -652,7 +651,10 @@ $$;
 -- pg_xact_id. Rows with NULL pg_xact_id were restored into this cluster and are treated
 -- as visible.
 
-CREATE OR REPLACE FUNCTION get_matching_events_v4(
+-- v5 drops event_id from the result row; v4 is superseded.
+DROP FUNCTION IF EXISTS get_matching_events_v4(TEXT, TEXT, JSONB, JSONB, TEXT, INT);
+
+CREATE OR REPLACE FUNCTION get_matching_events_v5(
     boundary_name TEXT,
     schema TEXT,
     criteria JSONB DEFAULT NULL,
@@ -664,7 +666,6 @@ CREATE OR REPLACE FUNCTION get_matching_events_v4(
             (
                 transaction_id BIGINT,
                 global_id      BIGINT,
-                event_id       UUID,
                 event_type     TEXT,
                 data           JSONB,
                 metadata       JSONB,
@@ -718,7 +719,7 @@ BEGIN
     -- Use dynamic SQL because the boundary table name and criteria predicate are dynamic.
     RETURN QUERY EXECUTE format(
             $q$
-        SELECT transaction_id, global_id, (data->>'__eventId')::UUID AS event_id, data->>'__eventType' AS event_type, data - ARRAY(SELECT key FROM jsonb_object_keys(data) AS key WHERE left(key, 2) = '__') AS data, metadata, date_created::timestamptz, COALESCE(data->>'__writeId', '')
+        SELECT transaction_id, global_id, data->>'__eventType' AS event_type, data - ARRAY(SELECT key FROM jsonb_object_keys(data) AS key WHERE left(key, 2) = '__') AS data, metadata, date_created::timestamptz, COALESCE(data->>'__writeId', '')
         FROM %s
         WHERE
             %2$s AND
@@ -746,7 +747,7 @@ BEGIN
 END;
 $$;
 
--- get_latest_by_criteria_v2 returns the newest event matching each requested
+-- get_latest_by_criteria_v3 returns the newest event matching each requested
 -- criterion, all from ONE statement and therefore one PostgreSQL snapshot. The
 -- Go caller computes the complete OR query's position as the maximum returned
 -- event position and returns that query-level observation to the caller.
@@ -754,7 +755,10 @@ $$;
 -- This function returns one row per matching criterion only. Criteria with no
 -- matching event are omitted; the Go caller maps missing indexes back to empty
 -- LatestCriterionResult entries.
-CREATE OR REPLACE FUNCTION get_latest_by_criteria_v2(
+-- v3 drops event_id from the result row; v2 is superseded.
+DROP FUNCTION IF EXISTS get_latest_by_criteria_v2(TEXT, TEXT, JSONB);
+
+CREATE OR REPLACE FUNCTION get_latest_by_criteria_v3(
     boundary_name TEXT,
     schema TEXT,
     criteria JSONB
@@ -764,7 +768,6 @@ CREATE OR REPLACE FUNCTION get_latest_by_criteria_v2(
                 criterion_idx  INT,
                 transaction_id BIGINT,
                 global_id      BIGINT,
-                event_id       UUID,
                 event_type     TEXT,
                 data           JSONB,
                 metadata       JSONB,
@@ -798,7 +801,7 @@ BEGIN
                 RAISE EXCEPTION 'criterion % has no tags', idx;
             END IF;
             selects := selects || format(
-                    '(SELECT %s AS criterion_idx, e.transaction_id, e.global_id, (e.data->>''__eventId'')::UUID AS event_id, e.data->>''__eventType'' AS event_type, e.data - ARRAY(SELECT key FROM jsonb_object_keys(e.data) AS key WHERE left(key, 2) = ''__'') AS data, e.metadata, e.date_created::timestamptz, COALESCE(e.data->>''__writeId'', '''') FROM %s e WHERE %s ORDER BY e.transaction_id DESC, e.global_id DESC LIMIT 1)',
+                    '(SELECT %s AS criterion_idx, e.transaction_id, e.global_id, e.data->>''__eventType'' AS event_type, e.data - ARRAY(SELECT key FROM jsonb_object_keys(e.data) AS key WHERE left(key, 2) = ''__'') AS data, e.metadata, e.date_created::timestamptz, COALESCE(e.data->>''__writeId'', '''') FROM %s e WHERE %s ORDER BY e.transaction_id DESC, e.global_id DESC LIMIT 1)',
                     idx, qualified_table_name, orisun_criterion_sql(crit, 'e.data'));
             idx := idx + 1;
         END LOOP;

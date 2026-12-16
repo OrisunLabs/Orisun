@@ -108,7 +108,7 @@ AUTH='Authorization: Basic YWRtaW46Y2hhbmdlaXQ='
 
 ## 1. Open two accounts
 
-`AccountOpened` is a scope root: its own event id becomes the account's identity, carried in the payload as `accountOpenedId`. There is no `Account` row anywhere and no separately-assigned business key; the event *is* the account. The first event for a brand-new scope uses the before-first-event position `{-1, -1}`.
+`AccountOpened` is a scope root: the command that opens the account generates a stable ID once and records it in the payload as `accountOpenedId`, and that ID becomes the account's identity. There is no `Account` row anywhere and no separately-assigned business key; the event *is* the account. The first event for a brand-new scope uses the before-first-event position `{-1, -1}`.
 
 <Tabs groupId="client-lang">
   <TabItem value="go" label="Go" default>
@@ -128,7 +128,6 @@ _, err = client.SaveEventsV2(ctx, &eventstore.SaveEventsV2Request{
 		},
 	}},
 	Events: []*eventstore.EventToSave{{
-		EventId:   "018f2d5e-2001-7000-8000-000000000001",
 		EventType: "AccountOpened",
 		Data:      `{"accountOpenedId":"018f2d5e-2001-7000-8000-000000000001","balance":100}`,
 		Metadata:  `{}`,
@@ -155,7 +154,6 @@ await client.saveEventsV2({
   }],
   events: [
     {
-      eventId: '018f2d5e-2001-7000-8000-000000000001',
       eventType: 'AccountOpened',
       data: { accountOpenedId: '018f2d5e-2001-7000-8000-000000000001', balance: 100 },
     },
@@ -181,7 +179,6 @@ client.saveEventsV2(Eventstore.SaveEventsV2Request.newBuilder()
                 .build())
             .build()))
     .addEvents(Eventstore.EventToSave.newBuilder()
-        .setEventId("018f2d5e-2001-7000-8000-000000000001")
         .setEventType("AccountOpened")
         .setData("{\"accountOpenedId\":\"018f2d5e-2001-7000-8000-000000000001\",\"balance\":100}")
         .build())
@@ -208,7 +205,6 @@ grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2
   }],
   "events": [
     {
-      "event_id": "018f2d5e-2001-7000-8000-000000000001",
       "event_type": "AccountOpened",
       "data": "{\"accountOpenedId\":\"018f2d5e-2001-7000-8000-000000000001\",\"balance\":100}",
       "metadata": "{}"
@@ -221,13 +217,13 @@ EOF
   </TabItem>
 </Tabs>
 
-Repeat with a fresh event id to open the transfer's destination account, using that same id as its own `accountOpenedId`:
+Repeat with a fresh ID to open the transfer's destination account:
 
 ```json
 {"accountOpenedId": "018f2d5e-2002-7000-8000-000000000002", "balance": 0}
 ```
 
-using event id `018f2d5e-2002-7000-8000-000000000002`. The two opens are independent consistency contexts, so they can run concurrently.
+The two opens are independent consistency contexts, so they can run concurrently.
 
 The stored event data includes canonical `__eventType` from the caller-supplied API `event_type`, and Orisun derives returned event types from that JSON key. Later queries and indexes can filter by event type without adding it to each `data` JSON payload.
 
@@ -392,7 +388,7 @@ whole transfer if either changed.
 
 ## 3. Transfer with a double-entry write
 
-The transfer decision, such as `fromBalance >= amount`, lives in application code. The write itself posts both legs, `MoneyDebited` scoped to the source account and `MoneyCredited` scoped to the destination account, as one atomic `SaveEventsV2` call carrying the observation from step 2. Either both events commit or neither does; the ledger can never observe a debit without its matching credit. The credit also backlinks to the debit's own event id via `scopes.moneyDebitedId`, so the two legs of one transfer can be found from either side without an invented "transfer id."
+The transfer decision, such as `fromBalance >= amount`, lives in application code. The write itself posts both legs, `MoneyDebited` scoped to the source account and `MoneyCredited` scoped to the destination account, as one atomic `SaveEventsV2` call carrying the observation from step 2. Either both events commit or neither does; the ledger can never observe a debit without its matching credit. The debit carries its own command-generated `moneyDebitedId`, and the credit backlinks to it via `scopes.moneyDebitedId`, so the two legs of one transfer can be found from either side without an invented "transfer id."
 
 <Tabs groupId="client-lang">
   <TabItem value="go" label="Go" default>
@@ -406,13 +402,11 @@ _, err = client.SaveEventsV2(ctx, &eventstore.SaveEventsV2Request{
 	}},
 	Events: []*eventstore.EventToSave{
 		{
-			EventId:   "018f2d5e-2003-7000-8000-000000000003",
 			EventType: "MoneyDebited",
 			Data:      `{"moneyDebitedId":"018f2d5e-2003-7000-8000-000000000003","amount":25,"balanceAfter":75,"scopes.accountOpenedId":"018f2d5e-2001-7000-8000-000000000001"}`,
 			Metadata:  `{}`,
 		},
 		{
-			EventId:   "018f2d5e-2004-7000-8000-000000000004",
 			EventType: "MoneyCredited",
 			Data:      `{"moneyCreditedId":"018f2d5e-2004-7000-8000-000000000004","amount":25,"balanceAfter":25,"scopes.accountOpenedId":"018f2d5e-2002-7000-8000-000000000002","scopes.moneyDebitedId":"018f2d5e-2003-7000-8000-000000000003"}`,
 			Metadata:  `{}`,
@@ -430,7 +424,6 @@ await client.saveEventsV2({
   consistency: [observation],
   events: [
     {
-      eventId: '018f2d5e-2003-7000-8000-000000000003',
       eventType: 'MoneyDebited',
       data: {
         moneyDebitedId: '018f2d5e-2003-7000-8000-000000000003',
@@ -440,7 +433,6 @@ await client.saveEventsV2({
       },
     },
     {
-      eventId: '018f2d5e-2004-7000-8000-000000000004',
       eventType: 'MoneyCredited',
       data: {
         moneyCreditedId: '018f2d5e-2004-7000-8000-000000000004',
@@ -464,12 +456,10 @@ client.saveEventsV2(Eventstore.SaveEventsV2Request.newBuilder()
         .setQuery(Eventstore.Query.newBuilder().addAllCriteria(latestRequest.getCriteriaList()))
         .setPosition(latest.getContextPosition()))
     .addEvents(Eventstore.EventToSave.newBuilder()
-        .setEventId("018f2d5e-2003-7000-8000-000000000003")
         .setEventType("MoneyDebited")
         .setData("{\"moneyDebitedId\":\"018f2d5e-2003-7000-8000-000000000003\",\"amount\":25,\"balanceAfter\":75,\"scopes.accountOpenedId\":\"018f2d5e-2001-7000-8000-000000000001\"}")
         .build())
     .addEvents(Eventstore.EventToSave.newBuilder()
-        .setEventId("018f2d5e-2004-7000-8000-000000000004")
         .setEventType("MoneyCredited")
         .setData("{\"moneyCreditedId\":\"018f2d5e-2004-7000-8000-000000000004\",\"amount\":25,\"balanceAfter\":25,\"scopes.accountOpenedId\":\"018f2d5e-2002-7000-8000-000000000002\",\"scopes.moneyDebitedId\":\"018f2d5e-2003-7000-8000-000000000003\"}")
         .build())
@@ -502,13 +492,11 @@ grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2
   }],
   "events": [
     {
-      "event_id": "018f2d5e-2003-7000-8000-000000000003",
       "event_type": "MoneyDebited",
       "data": "{\"moneyDebitedId\":\"018f2d5e-2003-7000-8000-000000000003\",\"amount\":25,\"balanceAfter\":75,\"scopes.accountOpenedId\":\"018f2d5e-2001-7000-8000-000000000001\"}",
       "metadata": "{}"
     },
     {
-      "event_id": "018f2d5e-2004-7000-8000-000000000004",
       "event_type": "MoneyCredited",
       "data": "{\"moneyCreditedId\":\"018f2d5e-2004-7000-8000-000000000004\",\"amount\":25,\"balanceAfter\":25,\"scopes.accountOpenedId\":\"018f2d5e-2002-7000-8000-000000000002\",\"scopes.moneyDebitedId\":\"018f2d5e-2003-7000-8000-000000000003\"}",
       "metadata": "{}"
@@ -581,7 +569,7 @@ This is a concurrency signal. The losing command should:
 3. Re-check the invariant. The transfer may no longer be valid.
 4. Retry the save with the new observation.
 
-Reusing the same `event_id`s on retry keeps the command idempotent at the application boundary. See [Idempotency & Retry](./patterns/idempotency-and-retry) for the full pattern, including the retry loop and consumer-side deduplication.
+Generate `moneyDebitedId` and `moneyCreditedId` once per transfer command and reuse them on every retry. Adding a `moneyDebitedId` criterion to the context lets a retry after an ambiguous timeout find its own committed transfer instead of posting it twice. See [Idempotency & Retry](./patterns/idempotency-and-retry) for the full pattern, including the retry loop and consumer-side deduplication.
 
 ## 5. Index the query field
 
@@ -784,12 +772,12 @@ EOF
   </TabItem>
 </Tabs>
 
-The stream emits each event with its `position` and `date_created`. A read model that tracks both accounts can pair each `MoneyCredited` with its debit leg via `scopes.moneyDebitedId` to render a transfer history, in addition to updating each account's running balance from `scopes.accountOpenedId`. The projector applies events in order and persists its own checkpoint after each side effect is durable, so a restart resumes from the last processed position. Delivery is at least once, so consumers should deduplicate by `event_id`. See [Delivery Guarantees](./concepts/delivery-guarantees).
+The stream emits each event with its `position` and `date_created`. A read model that tracks both accounts can pair each `MoneyCredited` with its debit leg via `scopes.moneyDebitedId` to render a transfer history, in addition to updating each account's running balance from `scopes.accountOpenedId`. The projector applies events in order and persists its own checkpoint after each side effect is durable, so a restart resumes from the last processed position. Delivery is at least once, so consumers should deduplicate by event `position` or by a domain ID such as `moneyDebitedId`. See [Delivery Guarantees](./concepts/delivery-guarantees).
 
 ## What you built
 
 - A consistency boundary scoped by event content across two accounts, not a fixed stream or an entity table. See [Command Context Consistency](./concepts/command-context-consistency).
-- Accounts identified by their own `AccountOpened` event id, with later events referencing it through `scopes.accountOpenedId`. See [Event Scopes](./patterns/event-scopes).
+- Accounts identified by the `accountOpenedId` carried in their `AccountOpened` event, with later events referencing it through `scopes.accountOpenedId`. See [Event Scopes](./patterns/event-scopes).
 - A double-entry write where a debit and its matching credit commit atomically or not at all.
 - An optimistic write that rejects stale context with `ALREADY_EXISTS`.
 - An index that keeps the context query and read model fast.

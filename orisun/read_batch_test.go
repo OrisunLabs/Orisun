@@ -12,7 +12,6 @@ func TestReadEventBatchResponsePreservesRows(t *testing.T) {
 	created := time.Unix(1_700_000_000, 321).UTC()
 	batch := ReadEventBatch{
 		{
-			EventId:         "event-1",
 			EventType:       "Opened",
 			Data:            `{}`,
 			Metadata:        `{}`,
@@ -21,7 +20,6 @@ func TestReadEventBatchResponsePreservesRows(t *testing.T) {
 			DateCreated:     created,
 		},
 		{
-			EventId:         "event-2",
 			EventType:       "Closed",
 			Data:            `{}`,
 			Metadata:        `{"reason":"done"}`,
@@ -33,7 +31,8 @@ func TestReadEventBatchResponsePreservesRows(t *testing.T) {
 
 	resp := batch.Response()
 	require.Len(t, resp.Events, 2)
-	assert.Equal(t, "event-1", resp.Events[0].EventId)
+	assert.Equal(t, "Opened", resp.Events[0].EventType)
+	assert.Equal(t, "Closed", resp.Events[1].EventType)
 	assert.Equal(t, int64(4), resp.Events[0].Position.CommitPosition)
 	assert.Equal(t, int64(9), resp.Events[0].Position.PreparePosition)
 	assert.Equal(t, created, resp.Events[0].DateCreated)
@@ -45,7 +44,6 @@ func TestReadEventBatchResponsePreservesRows(t *testing.T) {
 
 func TestReadEventMaterializationExcludesStorageEventType(t *testing.T) {
 	read := ReadEvent{
-		EventId:   "event-1",
 		EventType: "AccountCredited",
 		Data:      `{"accountId":"account-1"}`,
 	}

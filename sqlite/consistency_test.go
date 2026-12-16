@@ -15,7 +15,7 @@ func TestLatestCriteriaPositionMatchesOrderedReads(t *testing.T) {
 	saver, pool, cleanup := newGCTestSaver(t)
 	defer cleanup()
 	events := []orisun.EventWithMapTags{
-		mustEvent(t, "Fact", map[string]any{"context": "a", "value": 42, "nested": map[string]any{"a": 1}}, nil),
+		mustEvent(t, "Fact", map[string]any{"ref": "first", "context": "a", "value": 42, "nested": map[string]any{"a": 1}}, nil),
 		mustEvent(t, "Fact", map[string]any{"reference": "b", "value": true, "quoted'key": "it's"}, nil),
 		mustEvent(t, "Other", map[string]any{"value": nil}, nil),
 	}
@@ -31,7 +31,7 @@ func TestLatestCriteriaPositionMatchesOrderedReads(t *testing.T) {
 		{criterion("missing", "x"), criterion("value", "null")},
 		{criterion("value", "42"), criterion("value", "true")},
 		{criterion("nested", `{"a":1}`), criterion("quoted'key", "it's")},
-		{criterion("__eventId", events[0].EventId), criterion("__preparePosition", "2")},
+		{criterion("ref", "first"), criterion("__preparePosition", "2")},
 		{criterion("__commitPosition", "3"), criterion("__writeId", "3:3")},
 		{criterion("__eventType", "Other"), criterion("context", "a")},
 		{criterion("context", "a"), criterion("context", "a")},
@@ -142,9 +142,9 @@ func TestEnvelopeCriteriaKeepFieldSemantics(t *testing.T) {
 	defer cleanup()
 	ctx := t.Context()
 	for i, event := range []orisun.EventWithMapTags{
-		{EventId: "a", EventType: "Alpha", Data: `{"k":"v"}`, Metadata: `{"tier":"gold"}`},
-		{EventId: "b", EventType: "Beta", Data: `{"k":"v"}`, Metadata: `"plain"`},
-		{EventId: "c", EventType: "Gamma", Data: `{"k":"v"}`, Metadata: `7`},
+		{EventType: "Alpha", Data: `{"k":"v"}`, Metadata: `{"tier":"gold"}`},
+		{EventType: "Beta", Data: `{"k":"v"}`, Metadata: `"plain"`},
+		{EventType: "Gamma", Data: `{"k":"v"}`, Metadata: `7`},
 	} {
 		_, gid, err := saver.Save(ctx, []orisun.EventWithMapTags{event}, benchBoundary, nil)
 		require.NoError(t, err)
@@ -154,10 +154,9 @@ func TestEnvelopeCriteriaKeepFieldSemantics(t *testing.T) {
 		key, op, value string
 		want           []string
 	}{
-		{"__eventId", "", "b", []string{"b"}},
-		{"__eventId", "ne", "b", []string{"a", "c"}},
-		{"__eventId", "gt", "a", []string{"b", "c"}},
 		{"__eventType", "", "Gamma", []string{"c"}},
+		{"__eventType", "ne", "Beta", []string{"a", "c"}},
+		{"__eventType", "gt", "Alpha", []string{"b", "c"}},
 		{"__eventType", "lte", "Beta", []string{"a", "b"}},
 		{"__preparePosition", "", "2", []string{"b"}},
 		{"__preparePosition", "", "2.0", nil},
@@ -173,15 +172,17 @@ func TestEnvelopeCriteriaKeepFieldSemantics(t *testing.T) {
 		{"__metadata", "gte", "7", []string{"b", "c"}},
 		{"__metadata", "gt", "a", []string{"b"}},
 		{"__unknown", "", "x", nil},
-		{"__eventId", "", "x' OR '1'='1", nil},
+		{"__eventType", "", "x' OR '1'='1", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key+" "+tc.op+" "+tc.value, func(t *testing.T) {
 			batch, err := getter.GetBatch(ctx, &orisun.GetEventsRequest{Boundary: benchBoundary, Direction: orisun.Direction_ASC, Count: 10, Query: &orisun.Query{Criteria: []*orisun.Criterion{{Tags: []*orisun.Tag{{Key: tc.key, Value: tc.value, Operator: tc.op}}}}}})
 			require.NoError(t, err)
+			// Fixtures were saved one per write at prepare positions 1, 2, 3.
+			labels := map[int64]string{1: "a", 2: "b", 3: "c"}
 			var got []string
 			for _, event := range batch {
-				got = append(got, event.EventId)
+				got = append(got, labels[event.PreparePosition])
 			}
 			require.Equal(t, tc.want, got)
 		})

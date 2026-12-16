@@ -55,7 +55,7 @@ func TestSqliteBoundaryProvisionerMakesBoundaryAvailableToRuntime(t *testing.T) 
 	}
 
 	prepared, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{
-		EventId: "event-1", EventType: "SaleOpened", Data: map[string]any{"sale_id": "1"},
+		EventType: "SaleOpened", Data: map[string]any{"sale_id": "1"},
 	}})
 	require.NoError(t, err)
 	_, _, err = runtime.SaveEvents.SavePrepared(ctx, prepared, "sales", nil)

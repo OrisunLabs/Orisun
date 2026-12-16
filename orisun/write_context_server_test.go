@@ -10,7 +10,7 @@ import (
 )
 
 func TestWriteIDSurvivesSubscriptionBackendRead(t *testing.T) {
-	event := ReadEvent{EventId: "e", WriteId: "42:7", CommitPosition: 42, PreparePosition: 7, DateCreated: time.Now().UTC()}
+	event := ReadEvent{WriteId: "42:7", CommitPosition: 42, PreparePosition: 7, DateCreated: time.Now().UTC()}
 	result := neutralSubscriptionReadEvent(event)
 	require.Equal(t, "42:7", result.WriteID)
 	require.Equal(t, int64(42), result.Position.CommitPosition)

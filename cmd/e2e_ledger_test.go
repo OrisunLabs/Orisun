@@ -96,7 +96,7 @@ func runLedgerWorkloadWithConfig(t *testing.T, suite *E2ETestSuite, cfg ledgerWo
 	decodeEntry := func(event *pb.Event) entry {
 		data := map[string]any{}
 		if err := json.Unmarshal([]byte(event.Data), &data); err != nil {
-			t.Fatalf("decode event %s: %v", event.EventId, err)
+			t.Fatalf("decode event at %d/%d: %v", event.GetPosition().GetCommitPosition(), event.GetPosition().GetPreparePosition(), err)
 		}
 		amount, _ := data["amount"].(float64)
 		balance, _ := data["balance"].(float64)
@@ -138,7 +138,6 @@ func runLedgerWorkloadWithConfig(t *testing.T, suite *E2ETestSuite, cfg ledgerWo
 				Query:    accountCriteria(accountID(i)),
 			}},
 			Events: []*pb.EventToSave{{
-				EventId:   uuid.NewString(),
 				EventType: "AccountOpened",
 				Data: mustJSON(map[string]any{
 					"account_id": accountID(i),
@@ -218,7 +217,6 @@ func runLedgerWorkloadWithConfig(t *testing.T, suite *E2ETestSuite, cfg ledgerWo
 						}},
 						Events: []*pb.EventToSave{
 							{
-								EventId:   uuid.NewString(),
 								EventType: "TransferDebited",
 								Data: mustJSON(map[string]any{
 									"account_id":  src,
@@ -229,7 +227,6 @@ func runLedgerWorkloadWithConfig(t *testing.T, suite *E2ETestSuite, cfg ledgerWo
 								Metadata: `{}`,
 							},
 							{
-								EventId:   uuid.NewString(),
 								EventType: "TransferCredited",
 								Data: mustJSON(map[string]any{
 									"account_id":  dst,
@@ -417,7 +414,6 @@ func TestE2E_GetLatestByCriteria_SQLite(t *testing.T) {
 		res, err := client.SaveEventsV2(ctx, &pb.SaveEventsV2Request{
 			Boundary: boundary,
 			Events: []*pb.EventToSave{{
-				EventId:   uuid.NewString(),
 				EventType: eventType,
 				Data:      fmt.Sprintf(`{"entity": %q}`, entity),
 				Metadata:  `{}`,

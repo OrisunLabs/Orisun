@@ -3,7 +3,7 @@ title: Event Scopes
 description: Model event membership with queryable scope keys.
 ---
 
-Event scopes are a modeling convention for grouping related events without forcing every command into one stream. The event that starts something gets its own stable event id. Later events copy that id into queryable scope fields.
+Event scopes are a modeling convention for grouping related events without forcing every command into one stream. The event that starts something carries its own stable domain ID in its data, such as `studentRegisteredId`, generated once by the command that records it. Later events copy that ID into queryable scope fields.
 
 This pattern is adapted from Ralf Westphal's article [Scoping Events](https://ralfwestphal.substack.com/p/scoping-events), especially the course-enrollment example. Westphal describes scopes as event-rooted containers: every event can be the root of a scope, and every event can be a member of multiple scopes.
 
@@ -208,7 +208,6 @@ Scopes are a natural fit for [Command Context Consistency](../concepts/command-c
   ],
   "events": [
     {
-      "event_id": "018f2d5e-1004-7000-8000-000000000004",
       "event_type": "GradeAssigned",
       "data": "{\"gradeAssignedId\":\"018f2d5e-1004-7000-8000-000000000004\",\"grade\":\"B+\",\"assignedAt\":\"2026-06-22T10:00:00Z\",\"scopes.studentEnrolledInCourseId\":\"018f2d5e-1003-7000-8000-000000000003\",\"scopes.studentRegisteredId\":\"018f2d5e-1001-7000-8000-000000000001\",\"scopes.coursePublishedId\":\"018f2d5e-1002-7000-8000-000000000002\"}",
       "metadata": "{}"

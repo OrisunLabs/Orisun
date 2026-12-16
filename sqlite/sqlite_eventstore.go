@@ -140,7 +140,6 @@ type envelopeColumn struct {
 // Reads, CCC, and index definitions all address the envelope through these
 // keys. Physical columns are invisible to the query contract.
 var envelopeColumns = map[string]envelopeColumn{
-	"__eventId":         {expr: "event_id"},
 	"__eventType":       {expr: "event_type"},
 	"__dateCreated":     {expr: "date_created"},
 	"__writeId":         {expr: eventWriteIDExpr},
@@ -298,9 +297,9 @@ type SqliteSaveEvents struct {
 }
 
 // eventReadColumns is the projection scanReadEventRow decodes.
-const eventReadColumns = "transaction_id, global_id, event_id, event_type, data, metadata, date_created, " + eventWriteIDExpr
+const eventReadColumns = "transaction_id, global_id, event_type, data, metadata, date_created, " + eventWriteIDExpr
 
-const insertEventSQL = "INSERT INTO orisun_es_event (global_id, transaction_id, write_id, event_id, event_type, date_created, metadata, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+const insertEventSQL = "INSERT INTO orisun_es_event (global_id, transaction_id, write_id, event_type, date_created, metadata, data) VALUES (?, ?, ?, ?, ?, ?, ?)"
 
 // NewSqliteSaveEvents constructs the saver with the package-default
 // group-commit tuning. Use NewSqliteSaveEventsWithConfig to override.
@@ -398,11 +397,10 @@ func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, tra
 		stmt.BindInt64(1, firstID+int64(i))
 		stmt.BindInt64(2, transactionID)
 		stmt.BindInt64(3, transactionID)
-		stmt.BindText(4, event.eventID)
-		stmt.BindText(5, event.eventType)
-		stmt.BindText(6, dateCreated)
-		stmt.BindText(7, event.metadata)
-		stmt.BindText(8, event.data)
+		stmt.BindText(4, event.eventType)
+		stmt.BindText(5, dateCreated)
+		stmt.BindText(6, event.metadata)
+		stmt.BindText(7, event.data)
 		if _, err := stmt.Step(); err != nil {
 			return err
 		}
@@ -590,19 +588,18 @@ func (s *SqliteGetEvents) GetLatestByCriteria(ctx context.Context, query eventst
 
 // scanReadEventRow decodes one eventReadColumns row.
 func scanReadEventRow(stmt *sqlite.Stmt) (eventstore.ReadEvent, error) {
-	created, err := parseSQLiteEventTime(stmt.ColumnText(6))
+	created, err := parseSQLiteEventTime(stmt.ColumnText(5))
 	if err != nil {
 		return eventstore.ReadEvent{}, err
 	}
 	return eventstore.ReadEvent{
-		EventId:         stmt.ColumnText(2),
-		EventType:       stmt.ColumnText(3),
-		Data:            stmt.ColumnText(4),
-		Metadata:        stmt.ColumnText(5),
+		EventType:       stmt.ColumnText(2),
+		Data:            stmt.ColumnText(3),
+		Metadata:        stmt.ColumnText(4),
 		CommitPosition:  stmt.ColumnInt64(0),
 		PreparePosition: stmt.ColumnInt64(1),
 		DateCreated:     created,
-		WriteId:         stmt.ColumnText(7),
+		WriteId:         stmt.ColumnText(6),
 	}, nil
 }
 

@@ -28,11 +28,11 @@ SELECT * FROM %s.insert_event_requests_v2($1::text, $2::text, $3::jsonb)
 `
 
 const selectMatchingEvents = `
-SELECT * FROM %s.get_matching_events_v4($1::text, $2::text, $3::jsonb, $4::jsonb, $5, $6::INT)
+SELECT * FROM %s.get_matching_events_v5($1::text, $2::text, $3::jsonb, $4::jsonb, $5, $6::INT)
 `
 
 const selectLatestByCriteria = `
-SELECT * FROM %s.get_latest_by_criteria_v2($1::text, $2::text, $3::jsonb)
+SELECT * FROM %s.get_latest_by_criteria_v3($1::text, $2::text, $3::jsonb)
 `
 
 const invalidIndexCleanupTimeout = 30 * time.Second
@@ -228,7 +228,6 @@ func (s *PostgresGetEvents) GetBatch(ctx context.Context, req *eventstore.GetEve
 		if err := rows.Scan(
 			&event.CommitPosition,
 			&event.PreparePosition,
-			&event.EventId,
 			&event.EventType,
 			&event.Data,
 			&event.Metadata,
@@ -250,7 +249,7 @@ func (s *PostgresGetEvents) GetBatch(ctx context.Context, req *eventstore.GetEve
 
 // GetLatestByCriteria returns the latest event per criterion plus the latest
 // position of the complete OR query. The per-criterion lookups run inside one
-// SQL statement (get_latest_by_criteria_v2 builds a UNION ALL of LIMIT-1
+// SQL statement (get_latest_by_criteria_v3 builds a UNION ALL of LIMIT-1
 // subqueries), so all returned carried state comes from one snapshot.
 func (s *PostgresGetEvents) GetLatestByCriteria(ctx context.Context, query eventstore.LatestByCriteriaQuery) (eventstore.LatestByCriteriaBatch, error) {
 	if err := eventstore.ValidateReadCriteria(query.Criteria); err != nil {
@@ -295,7 +294,6 @@ func (s *PostgresGetEvents) GetLatestByCriteria(ctx context.Context, query event
 			&idx,
 			&event.CommitPosition,
 			&event.PreparePosition,
-			&event.EventId,
 			&event.EventType,
 			&event.Data,
 			&event.Metadata,

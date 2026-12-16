@@ -10,7 +10,6 @@ import (
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -79,7 +78,7 @@ func TestGroupCommitExecutionPlanMatchesSequential(t *testing.T) {
 		}
 		var events []orisun.EventWithMapTags
 		for e := 0; e < 1+i%4; e++ {
-			events = append(events, orisun.EventWithMapTags{EventId: uuid.NewString(), EventType: "Fact", Data: map[string]any{"scope": fmt.Sprint(i % 3), "amount": (i + e*3) % 11}, Metadata: map[string]any{"request": i}})
+			events = append(events, orisun.EventWithMapTags{EventType: "Fact", Data: map[string]any{"scope": fmt.Sprint(i % 3), "amount": (i + e*3) % 11}, Metadata: map[string]any{"request": i}})
 		}
 		prepared, err := orisun.PrepareEventsForSave(events)
 		require.NoError(t, err)
@@ -133,7 +132,7 @@ func TestGroupCommitPersistenceFailureInvalidatesEntirePlan(t *testing.T) {
  CREATE TRIGGER reject_planned_event BEFORE INSERT ON public.test_boundary_orisun_es_event FOR EACH ROW EXECUTE FUNCTION public.reject_planned_event()`)
 	require.NoError(t, err)
 	request := func(kind string, checks []orisun.ConsistencyCheck) *postgresTestRequest {
-		events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventId: uuid.NewString(), EventType: kind, Data: map[string]any{"scope": "shared"}}})
+		events, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{{EventType: kind, Data: map[string]any{"scope": "shared"}}})
 		require.NoError(t, err)
 		return &postgresTestRequest{ctx: t.Context(), events: events, consistency: checks}
 	}

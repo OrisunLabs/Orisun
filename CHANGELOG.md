@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Breaking Changes
+
+- Removed `event_id` from `EventToSave` and `Event`; proto field 1 and the
+  name are reserved, and the server ignores field 1 from older clients. The
+  store never enforced or deduplicated it. An event is identified by its
+  position, a save by `write_id`, and domain identifiers belong in event data.
+  `__eventId` is no longer an envelope key for criteria or indexes.
+- SQLite event storage upgrades automatically from event version 9 to 10 by
+  dropping the `event_id` column. The upgrade refuses to start while any index
+  reads `__eventId`; drop such indexes with the previous binary first. Earlier
+  binaries reject version 10.
+- PostgreSQL replaces `get_matching_events_v4` and `get_latest_by_criteria_v2`
+  with `get_matching_events_v5` and `get_latest_by_criteria_v3`, and new writes
+  no longer store `__eventId`. Events written earlier keep a legacy
+  `__eventId` key in stored data that reads strip. Upgrade every node together;
+  older nodes cannot read through the new functions.
+
 ## 0.15.0 - 2026-12-09
 
 ### Breaking Changes

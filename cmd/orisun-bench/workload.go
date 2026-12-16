@@ -488,7 +488,6 @@ func (c *benchmarkClient) makeEvent(
 		padding = 0
 	}
 	return &grpcapi.EventToSave{
-		EventId:   fmt.Sprintf("%08x-0000-7000-8000-%012x", uint32(id>>48), id&0xffffffffffff),
 		EventType: eventType,
 		Data:      base + strings.Repeat("x", padding) + `"}`,
 		Metadata:  `{"source":"orisun-bench"}`,

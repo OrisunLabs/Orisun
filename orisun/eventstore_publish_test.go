@@ -131,7 +131,6 @@ func (s *pulseSignal) Stop() { s.stopped.Store(true) }
 
 func makeEvent(i int) ReadEvent {
 	return ReadEvent{
-		EventId:         "e" + string(rune('0'+i)),
 		EventType:       "TestEvent",
 		Data:            "{}",
 		CommitPosition:  int64(i),

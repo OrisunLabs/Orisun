@@ -47,7 +47,6 @@ func TestEventStoreRejectsRequestsUntilBoundaryIsActive(t *testing.T) {
 	request := &SaveEventsV2Request{
 		Boundary: "sales",
 		Events: []*EventToSave{{
-			EventId:   "event-1",
 			EventType: "SaleOpened",
 			Data:      `{}`,
 			Metadata:  `{}`,

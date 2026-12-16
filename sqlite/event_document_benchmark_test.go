@@ -24,7 +24,7 @@ func BenchmarkSqliteInsertDocuments(b *testing.B) {
 				defer pool.Write.Put(conn)
 				events := make(orisun.PreparedEventBatch, count)
 				for i := range events {
-					events[i] = orisun.PreparedEvent{EventId: fmt.Sprint(i), EventType: "Fact", DataJSON: fmt.Sprintf(`{"payload":%q}`, strings.Repeat("x", size)), MetadataJSON: "{}"}
+					events[i] = orisun.PreparedEvent{EventType: "Fact", DataJSON: fmt.Sprintf(`{"payload":%q}`, strings.Repeat("x", size)), MetadataJSON: "{}"}
 				}
 				prepared := prepareEventRows(events)
 				b.ReportAllocs()

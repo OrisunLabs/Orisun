@@ -56,7 +56,7 @@ func TestPrepareEventsAllowsNestedReservedNames(t *testing.T) {
 	if data["nested"].(map[string]any)["__custom"] != "nested" ||
 		data["items"].([]any)[0].(map[string]any)["__custom"] != "array" ||
 		data["_custom"] != "allowed" || data["customer__id"] != "allowed" ||
-		data["__eventType"] != nil || data["__eventId"] != nil || prepared[0].EventType != "Created" {
+		data["__eventType"] != nil || prepared[0].EventType != "Created" {
 		t.Fatalf("unexpected prepared document: %s", prepared[0].DataJSON)
 	}
 	if prepared[0].MetadataJSON != `{"__trace":"allowed"}` {

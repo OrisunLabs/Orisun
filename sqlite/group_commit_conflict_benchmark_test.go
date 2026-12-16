@@ -31,7 +31,7 @@ func BenchmarkSqlite_GroupCommitConflicts(b *testing.B) {
 					checks := []orisun.ConsistencyCheck{{Position: orisun.NotExistsPosition(), Criteria: []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: "scope", Value: scope}}}}}}
 					encoded, err := orisun.MarshalConsistency(checks)
 					require.NoError(b, err)
-					requests[i] = &sqliteTestRequest{ctx: b.Context(), inserts: orisun.PreparedEventBatch{{EventId: fmt.Sprintf("%d-%d", n, i), EventType: "Fact", DataJSON: fmt.Sprintf(`{"scope":%q}`, scope), MetadataJSON: "{}"}}, consistency: checks, preparedChecks: prepareConsistencyChecks(checks), consistencyJSON: string(encoded), result: make(chan sqliteSaveResult, 1)}
+					requests[i] = &sqliteTestRequest{ctx: b.Context(), inserts: orisun.PreparedEventBatch{{EventType: "Fact", DataJSON: fmt.Sprintf(`{"scope":%q}`, scope), MetadataJSON: "{}"}}, consistency: checks, preparedChecks: prepareConsistencyChecks(checks), consistencyJSON: string(encoded), result: make(chan sqliteSaveResult, 1)}
 				}
 				b.StartTimer()
 				saver.runTestFlush(benchBoundary, pool, requests)
