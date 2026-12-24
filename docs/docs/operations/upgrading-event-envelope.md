@@ -9,12 +9,12 @@ Startup upgrades storage from the `0.13.0`, `0.14.x`, `0.15.0`, and `0.16.0` rel
 Stop all old server nodes first, retain a backup, then start one upgraded node and
 wait for every catalogued boundary to initialize before starting the remaining nodes.
 The upgrade preserves event documents, positions, write contexts, index definitions,
-sequence values, and projector checkpoints. No export/import or cursor reset is
+and projector checkpoints. No export/import or cursor reset is
 needed for this upgrade.
 
 | Backend | Previous release | Current storage marker |
 | --- | --- | --- |
-| PostgreSQL | v0.13.0: per-boundary schema version `4`; v0.14.0 to v0.16.0: version `5`. | Schema version `6`; moves envelope fields into typed columns, discards the legacy `__eventId` key, and removes the obsolete publisher checkpoint table when upgrading from version `4`. |
+| PostgreSQL | v0.13.0: per-boundary schema version `4`; v0.14.0 to v0.16.0: version `5`. | Schema version `6`; moves envelope fields into typed columns, discards the legacy `__eventId` key and the internal `pg_xact_id` column and `global_id` sequence, and removes the obsolete publisher checkpoint table when upgrading from version `4`. |
 | SQLite | v0.13.0: event version `6`, metadata version `1`; v0.14.0: event version `7`, metadata version `2`; v0.14.1 to v0.14.3: event version `8`; v0.15.0: event version `9`; v0.16.0: event version `10`. | Event version `10`, metadata version `2`; moves envelope fields into typed columns, drops the `event_id` column, and removes the obsolete publisher checkpoint table when upgrading metadata version `1`. |
 
 PostgreSQL upgrades commit with boundary initialization. SQLite upgrades commit
@@ -43,7 +43,9 @@ and builds its indexes after the copy. Plan for:
   table. Measure a copy of your largest boundary before planning the
   maintenance window.
 - Objects attached to the event table itself. Unmanaged indexes are recreated
-  from their definitions. Privileges granted directly on the table and triggers
+  from their definitions. Reads now order by `global_id` alone, so an unmanaged
+  index ending in `transaction_id, global_id` no longer avoids a sort; recreate
+  it ending in `global_id DESC`. Privileges granted directly on the table and triggers
   on it are not carried over; reapply them afterwards. A view or other object
   that depends on the table makes the upgrade fail without changing data; drop
   it first and recreate it against the new columns.

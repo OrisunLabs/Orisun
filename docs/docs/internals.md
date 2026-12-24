@@ -166,7 +166,7 @@ of one caller cannot interrupt unrelated requests in the same batch.
 Every flush calls the boundary's own write function,
 `<boundary>_orisun_write_events`, including batches of one, unconditional
 writes, and all CCC query shapes. Boundary initialization installs it from one
-template with the boundary's tables, sequence, lock, and notification channel
+template with the boundary's tables, lock, and notification channel
 bound as constants, so its bulk insert is static SQL whose plan PostgreSQL
 caches per session. Only the rendered CCC queries remain dynamic. The function takes a
 transaction-scoped advisory lock keyed by schema and boundary, held from the
@@ -253,30 +253,29 @@ not a portable database sequence.
 
 | Backend | Position construction |
 | --- | --- |
-| PostgreSQL | `global_id` is a boundary sequence. Each accepted request receives a logical `transaction_id` derived from the last sequence value in that request, even when several requests share one physical group-commit transaction. |
+| PostgreSQL | Each flush continues `global_id` from the highest stored value while holding the boundary lock. Each accepted request receives a logical `transaction_id` one above its last `global_id`, even when several requests share one physical group-commit transaction. |
 | SQLite | Boundary-local counters assign the logical transaction and event order while the single writer holds the transaction. |
 
-### PostgreSQL's visibility barrier
+### Why PostgreSQL reads are stable
 
-PostgreSQL stores an additional `pg_xact_id` beside the public logical
-position. It is an internal, current-cluster visibility marker and is not
-returned to clients. Multiple requests in one group flush can share that
-physical XID while retaining distinct public positions.
+The boundary write function takes a transaction-scoped advisory lock before it
+draws any position, and holds it until the transaction ends. PostgreSQL makes a
+commit visible to new snapshots before it releases that transaction's locks, so
+the next writer cannot draw a position until the previous commit is visible.
+Position order is therefore commit order, and every snapshot contains a
+complete prefix of the boundary. A rolled-back flush allocates nothing, and no
+event ever appears later at a position a reader has passed.
 
-Ascending reads add this stable-prefix predicate:
+`transaction_id` never decreases along `global_id`, so ordering by `global_id`
+alone is full position order. PostgreSQL therefore reads the log through the
+primary key and ends every other index in `global_id` alone. A read position is
+translated to a `global_id` bound, with the full pair comparison retained as a
+filter so that positions matching no stored event behave the same.
 
-```sql
-pg_xact_id IS NULL
-OR pg_xact_id::TEXT::xid8 < pg_snapshot_xmin(pg_current_snapshot())
-```
-
-It prevents an ascending reader from passing an in-flight transaction and
-returning a later committed position first. Rows restored from a dump may have
-a null marker because an XID is not meaningful across clusters; those rows are
-already durable and are safe to read.
-
-Ascending subscription reads depend on this barrier. `LISTEN/NOTIFY` wakes the
-notification relay, but a hint cannot prove that every earlier transaction is visible.
+Subscriptions depend on this ordering. It also means unrelated open
+transactions, including writes to other boundaries, never delay delivery.
+Inserting events by any path other than the write function breaks the
+guarantee.
 
 ### Read batches
 

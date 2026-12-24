@@ -11,7 +11,7 @@ empty boundary wake-up hints; it carries no application event data or metadata.
 
 | Guarantee | How Orisun enforces it |
 | --- | --- |
-| Stable committed prefix | PostgreSQL preserves its ascending visibility barrier; SQLite serializes commits through one writer per boundary. |
+| Stable committed prefix | PostgreSQL assigns positions under a per-boundary lock held until commit; SQLite serializes commits through one writer per boundary. |
 | Recovery from missed hints | Each subscription publishes a NATS hint after its idle threshold; receiving that hint resumes backend reads after the last successfully delivered position. Healthy NATS is required. |
 | Ordered delivery | One reader per subscription delivers matching events in ascending `(commit_position, prepare_position)` order and validates each complete batch before delivery. |
 | Bounded memory | One pending wake-up and one bounded backend batch per subscription; handlers run sequentially and provide backpressure. |

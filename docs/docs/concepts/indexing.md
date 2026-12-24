@@ -408,14 +408,14 @@ PostgreSQL uses concurrent JSONB expression-index builds so boundary writes can
 continue during creation. Orisun verifies `pg_index.indisvalid` before reporting
 an index as `READY`. If a concurrent build fails or a retry finds an invalid
 physical index, Orisun drops that invalid index and leaves the logical
-definition `BUILDING` so the operation can be retried cleanly. PostgreSQL and
-SQLite append `transaction_id DESC, global_id DESC` after the declared fields
-in API-managed indexes. SQLite uses JSON expression indexes. An equality lookup
+definition `BUILDING` so the operation can be retried cleanly. PostgreSQL
+appends `global_id DESC` and SQLite appends `transaction_id DESC, global_id DESC`
+after the declared fields in API-managed indexes; both give position order. SQLite uses JSON expression indexes. An equality lookup
 on the full declared `TEXT` field shape can
 therefore find its latest matching event without sorting the context's complete
 history.
 
-Fresh stores create indexes in the current format. Storage from `0.13.0` upgrades without rebuilding indexes; older formats are rejected. Index creation and
+Fresh stores create indexes in the current format. Upgrading storage from `0.13.0` or later rebuilds managed indexes in that format; older formats are rejected. Index creation and
 retry are owned by the index API lifecycle.
 
 ## Indexes and High-Throughput CCC

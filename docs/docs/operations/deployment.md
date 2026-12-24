@@ -168,8 +168,7 @@ For Orisun's event-envelope storage upgrade, use the separate
 addresses PostgreSQL server upgrades.
 
 Current Orisun releases store public `commit_position` values as logical
-event-store positions. PostgreSQL's internal transaction ID is retained only as
-disposable `pg_xact_id` visibility metadata.
+event-store positions and do not store PostgreSQL's internal transaction IDs.
 
 Recommended upgrade sequence:
 
@@ -182,9 +181,7 @@ Recommended upgrade sequence:
    initialize.
 6. Confirm notification relays and projectors are healthy, then start the rest of the Orisun nodes.
 
-Current releases clear stale `pg_xact_id` values when a restored database or
-new cluster has restarted its transaction-ID range. PostgreSQL transaction IDs
-therefore do not need to be preserved for Orisun correctness. The supported
+PostgreSQL transaction IDs do not need to be preserved for Orisun correctness. The supported
 preceding storage versions upgrade automatically at startup, preserving positions
 and projector checkpoints; see the
 [storage upgrade policy](./upgrading-event-envelope) for the event rewrite this

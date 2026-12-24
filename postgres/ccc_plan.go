@@ -115,7 +115,7 @@ func planPostgresFlush(table string, requests [][]compiledCheck) postgresFlushPl
 					ids[criterion.canonical] = id
 					idText := strconv.Itoa(int(id))
 					latest = append(latest, "(SELECT "+idText+"::INT AS criterion_id, stored.transaction_id, stored.global_id FROM "+table+
-						" stored WHERE "+criterion.storedSQL+" ORDER BY stored.transaction_id DESC, stored.global_id DESC LIMIT 1)")
+						" stored WHERE "+criterion.storedSQL+" ORDER BY stored.global_id DESC LIMIT 1)")
 					if criterion.isEquality {
 						equality = append(equality, "["+idText+","+criterion.canonical+"]")
 						if !shapes[criterion.shape] {

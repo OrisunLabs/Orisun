@@ -135,8 +135,7 @@ index definitions, and live filters address like any other field:
 | `__metadata` | The metadata JSON value |
 
 Both backends store these values in typed columns and keep only application
-data in `data`; PostgreSQL also retains `pg_xact_id` as internal visibility
-bookkeeping. Reserved field names behave the same on both.
+data in `data`. Reserved field names behave the same on both.
 
 `__eventId` is not an envelope field and is not a supported criteria or index
 key.
@@ -872,8 +871,7 @@ A one-row request is valid for a single lookup, but cannot advance an inclusive
 paging loop once the cursor matches a row. Counts outside 1–10,000 return
 `INVALID_ARGUMENT` over gRPC; the server does not silently truncate them.
 
-Ascending reads return a stable committed prefix. Descending latest lookups do
-not apply PostgreSQL's ascending visibility barrier. Each page has its own read
+Reads return a stable committed prefix in either direction. Each page has its own read
 snapshot; multiple pages are not a fixed snapshot of the whole log. Keep consumers
 idempotent and obtain fresh CCC observations after a long replay.
 

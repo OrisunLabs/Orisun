@@ -773,7 +773,7 @@ func BenchmarkPostgres_GroupCommitIndexedHistory(b *testing.B) {
 		"bench_boundary": {Boundary: "bench_boundary", Schema: "public"},
 	})
 	defer saver.close()
-	_, err = db.Exec(`CREATE INDEX history_guard ON public.bench_boundary_orisun_es_event ((data->>'context'), transaction_id DESC, global_id DESC) WHERE event_type = 'HistoryGuard'`)
+	_, err = db.Exec(`CREATE INDEX history_guard ON public.bench_boundary_orisun_es_event ((data->>'context'), global_id DESC) WHERE event_type = 'HistoryGuard'`)
 	require.NoError(b, err)
 	request := func(i, count int) *postgresTestRequest {
 		events := make([]orisun.EventWithMapTags, count)

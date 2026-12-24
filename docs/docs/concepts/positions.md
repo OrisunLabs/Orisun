@@ -20,13 +20,12 @@ Treat positions as opaque ordering tokens. Values are ordered and unique within 
 
 ## PostgreSQL transaction IDs
 
-In Orisun `0.3.1` and later, PostgreSQL `transaction_id` is an Orisun logical commit position, not PostgreSQL's internal transaction ID. PostgreSQL's `pg_current_xact_id()` is still recorded internally as `pg_xact_id` so the PostgreSQL backend can avoid publishing or reading past open older transactions, but that value is current-cluster metadata and is not exposed as the public EventStore position.
+In Orisun `0.3.1` and later, PostgreSQL `transaction_id` is an Orisun logical commit position, not PostgreSQL's internal transaction ID. Orisun does not store PostgreSQL's internal transaction ID. Positions are assigned under a per-boundary lock held until commit, so position order is commit order.
 
 This matters during PostgreSQL major upgrades and restore workflows. PostgreSQL internal transaction IDs are assigned by a cluster-local counter. A `pg_upgrade` path may preserve enough cluster state for continuity, but dump/restore, logical replication moves, and some managed-service migrations can create a fresh cluster with lower internal transaction IDs. Orisun positions must remain valid across those workflows, so public positions use logical event-store ordering instead.
 
 Older storage formats are unsupported. Current storage preserves logical positions
-when restored into another PostgreSQL cluster; initialization clears stale
-cluster-local visibility markers when necessary.
+when restored into another PostgreSQL cluster.
 
 ## Empty and beginning positions
 
@@ -88,8 +87,7 @@ A one-row request is valid for a single lookup, but cannot advance an inclusive
 paging loop once the cursor matches a row. Counts outside 1–10,000 return
 `INVALID_ARGUMENT` over gRPC; the server does not silently truncate them.
 
-Ascending reads return a stable committed prefix. Descending latest lookups do
-not apply PostgreSQL's ascending visibility barrier. Each page has its own read
+Reads return a stable committed prefix in either direction. Each page has its own read
 snapshot; multiple pages are not a fixed snapshot of the whole log. Keep consumers
 idempotent and obtain fresh CCC observations after a long replay.
 

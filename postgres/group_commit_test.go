@@ -101,7 +101,7 @@ func TestPostgresGroupCommit_Unconditional(t *testing.T) {
 
 	rows, err := db.QueryContext(
 		t.Context(),
-		`SELECT event_type, transaction_id, global_id, pg_xact_id
+		`SELECT event_type, transaction_id, global_id, xmin::TEXT::BIGINT
 		 FROM public.test_boundary_orisun_es_event
 		 WHERE data->>'aggregate' = 'unconditional-context'
 		 ORDER BY global_id`,
@@ -249,7 +249,7 @@ func TestPostgresGroupCommit_UnconditionalMultipleEventsPerRequest(t *testing.T)
 
 	rows, err := db.QueryContext(
 		t.Context(),
-		`SELECT transaction_id, global_id, pg_xact_id, event_type
+		`SELECT transaction_id, global_id, xmin::TEXT::BIGINT, event_type
 		 FROM public.test_boundary_orisun_es_event
 		 WHERE data->>'aggregate' = $1
 		 ORDER BY global_id`,
@@ -428,7 +428,7 @@ func TestPostgresGroupCommit_InBatchWriteInvalidatesLaterCCCCheck(t *testing.T) 
 	var transactionCount int
 	err = db.QueryRowContext(
 		t.Context(),
-		`SELECT COUNT(DISTINCT pg_xact_id)
+		`SELECT COUNT(DISTINCT xmin::TEXT)
 		 FROM public.test_boundary_orisun_es_event
 		 WHERE event_type IN ('First', 'Second', 'Independent')`,
 	).Scan(&transactionCount)
@@ -1035,7 +1035,7 @@ func TestPostgresGroupCommit_IndependentCCC(t *testing.T) {
 	var persisted, transactions int
 	require.NoError(t, db.QueryRowContext(
 		t.Context(),
-		`SELECT COUNT(*), COUNT(DISTINCT pg_xact_id)
+		`SELECT COUNT(*), COUNT(DISTINCT xmin::TEXT)
 		 FROM public.test_boundary_orisun_es_event
 		 WHERE event_type = 'IndependentV2'`,
 	).Scan(&persisted, &transactions))
@@ -1076,7 +1076,7 @@ func TestPostgresGroupCommit_TypedSnapshotHistory(t *testing.T) {
 		"test_boundary": {Boundary: "test_boundary", Schema: "public"},
 	})
 	t.Cleanup(saver.close)
-	_, err = db.Exec(`CREATE INDEX typed_snapshot_guard ON public.test_boundary_orisun_es_event ((data->>'aggregate'), transaction_id DESC, global_id DESC) WHERE event_type = 'Guard'`)
+	_, err = db.Exec(`CREATE INDEX typed_snapshot_guard ON public.test_boundary_orisun_es_event ((data->>'aggregate'), global_id DESC) WHERE event_type = 'Guard'`)
 	require.NoError(t, err)
 	const key = "customer's context"
 	tx, gid, err := saver.Save(t.Context(), []orisun.EventWithMapTags{

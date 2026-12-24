@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -245,9 +247,6 @@ func TestRunDbScripts_MaintainsCurrentPostgresStorage(t *testing.T) {
 	`)
 	require.NoError(t, err)
 
-	_, err = db.Exec(`SELECT setval('public.test_boundary_orisun_es_event_global_id_seq', 2, true)`)
-	require.NoError(t, err)
-
 	require.NoError(t, RunDbScripts(db, "test_boundary", "public", false, context.Background()))
 
 	rows, err := db.Query(`
@@ -267,28 +266,13 @@ func TestRunDbScripts_MaintainsCurrentPostgresStorage(t *testing.T) {
 	require.NoError(t, rows.Err())
 	require.Equal(t, [][2]int64{{2, 0}, {2, 1}, {3, 2}}, positions)
 
-	var visibilityIndexDef string
-	err = db.QueryRow(`
-		SELECT indexdef
-		FROM pg_indexes
-		WHERE schemaname = 'public'
-		  AND tablename = 'test_boundary_orisun_es_event'
-		  AND indexname = 'test_boundary_idx_event_order_visibility_covering'
-	`).Scan(&visibilityIndexDef)
-	require.NoError(t, err)
-	require.Contains(t, visibilityIndexDef, "INCLUDE (pg_xact_id)")
-	require.NotContains(t, visibilityIndexDef, "event_id")
-	require.NotContains(t, visibilityIndexDef, "metadata")
-	require.NotContains(t, visibilityIndexDef, "date_created")
-	require.NotContains(t, visibilityIndexDef, "event_type")
-
 	var duplicateOrderIndexes int
 	err = db.QueryRow(`
 		SELECT COUNT(*)
 		FROM pg_indexes
 		WHERE schemaname = 'public'
 		  AND tablename = 'test_boundary_orisun_es_event'
-		  AND indexname = 'test_boundary_idx_global_order_covering'
+		  AND indexname IN ('test_boundary_idx_global_order_covering', 'test_boundary_idx_event_order_visibility_covering', 'test_boundary_idx_event_order')
 	`).Scan(&duplicateOrderIndexes)
 	require.NoError(t, err)
 	require.Zero(t, duplicateOrderIndexes)
@@ -312,7 +296,7 @@ func TestRunDbScripts_MaintainsCurrentPostgresStorage(t *testing.T) {
 		  AND indexname = 'test_boundary_idx_event_type_order'
 	`).Scan(&eventTypeIndexDef)
 	require.NoError(t, err)
-	require.Contains(t, eventTypeIndexDef, "(event_type, transaction_id DESC, global_id DESC)")
+	require.Contains(t, eventTypeIndexDef, "(event_type, global_id DESC)")
 
 	var eventTypeColumnCount int
 	err = db.QueryRow(`
@@ -333,23 +317,6 @@ func TestRunDbScripts_MaintainsCurrentPostgresStorage(t *testing.T) {
 	`).Scan(&rowsMissingEventType)
 	require.NoError(t, err)
 	require.Equal(t, 0, rowsMissingEventType)
-
-	_, err = db.Exec(`
-		UPDATE public.test_boundary_orisun_es_event
-		SET pg_xact_id = 900000
-	`)
-	require.NoError(t, err)
-
-	require.NoError(t, RunDbScripts(db, "test_boundary", "public", false, context.Background()))
-
-	var stalePGXactIDCount int
-	err = db.QueryRow(`
-		SELECT COUNT(*)
-		FROM public.test_boundary_orisun_es_event
-		WHERE pg_xact_id IS NOT NULL
-	`).Scan(&stalePGXactIDCount)
-	require.NoError(t, err)
-	require.Equal(t, 0, stalePGXactIDCount)
 
 	logger, err := logging.ZapLogger("debug")
 	require.NoError(t, err)
@@ -400,15 +367,6 @@ func TestRunDbScripts_MaintainsCurrentPostgresStorage(t *testing.T) {
 	requirePosition(t, resp[1], 2, 1)
 	requirePosition(t, resp[2], 3, 2)
 	requirePosition(t, resp[3], 4, 3)
-
-	var pgXactID sql.NullInt64
-	err = db.QueryRow(`
-		SELECT pg_xact_id
-		FROM public.test_boundary_orisun_es_event
-		WHERE global_id = 3
-	`).Scan(&pgXactID)
-	require.NoError(t, err)
-	require.True(t, pgXactID.Valid)
 }
 
 func TestInsertsSerializePerBoundaryAndPositionsFollowCommitOrder(t *testing.T) {
@@ -505,6 +463,107 @@ func TestInsertsSerializePerBoundaryAndPositionsFollowCommitOrder(t *testing.T) 
 	require.Equal(t, olderGid, resp[0].PreparePosition)
 	require.Equal(t, "YoungerTransaction", resp[1].EventType)
 	require.Equal(t, younger.gid, resp[1].PreparePosition)
+}
+
+// Commit order alone makes a forward read stable, so transactions that do not
+// write to the boundary must never hold back its committed events.
+func TestForwardReadsIgnoreUnrelatedOpenTransactions(t *testing.T) {
+	container, err := setupTestContainer(t)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, container.container.Terminate(context.Background())) }()
+	db, err := setupTestDatabase(t, container)
+	require.NoError(t, err)
+	defer db.Close()
+	logger, err := logging.ZapLogger("error")
+	require.NoError(t, err)
+	mapping := map[string]config.BoundaryToPostgresSchemaMapping{
+		"test_boundary": {Boundary: "test_boundary", Schema: "public"},
+	}
+	saver := NewPostgresSaveEvents(t.Context(), db, logger, mapping)
+	defer saver.close()
+
+	unrelated, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer unrelated.Rollback()
+	var xid string
+	require.NoError(t, unrelated.QueryRow("SELECT pg_current_xact_id()::TEXT").Scan(&xid))
+
+	_, globalID, err := saver.Save(t.Context(), []orisun.EventWithMapTags{
+		{EventType: "Committed", Data: `{}`, Metadata: `{}`},
+	}, "test_boundary", nil)
+	require.NoError(t, err)
+
+	events, err := NewPostgresGetEvents(db, logger, mapping).GetBatch(t.Context(), &orisun.GetEventsRequest{
+		Boundary: "test_boundary", Direction: orisun.Direction_ASC, Count: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, globalID, events[0].PreparePosition)
+}
+
+// Reads scan by global_id, but positions compare as (commit, prepare) pairs,
+// and a caller may resume from a pair that matches no stored event.
+func TestReadsHonorEveryPositionInBothDirections(t *testing.T) {
+	container, err := setupTestContainer(t)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, container.container.Terminate(context.Background())) }()
+	db, err := setupTestDatabase(t, container)
+	require.NoError(t, err)
+	defer db.Close()
+	logger, err := logging.ZapLogger("error")
+	require.NoError(t, err)
+	mapping := map[string]config.BoundaryToPostgresSchemaMapping{
+		"test_boundary": {Boundary: "test_boundary", Schema: "public"},
+	}
+	saver := NewPostgresSaveEvents(t.Context(), db, logger, mapping)
+	defer saver.close()
+	getter := NewPostgresGetEvents(db, logger, mapping)
+
+	var positions [][2]int64
+	for _, size := range []int{1, 3, 1, 4, 2} {
+		events := make([]orisun.EventWithMapTags, size)
+		for i := range events {
+			events[i] = orisun.EventWithMapTags{EventType: "Saved", Data: `{}`, Metadata: `{}`}
+		}
+		first := int64(len(positions))
+		transactionID, globalID, err := saver.Save(t.Context(), events, "test_boundary", nil)
+		require.NoError(t, err)
+		require.Equal(t, first+int64(size)-1, globalID, "allocation must continue from the log's tail")
+		require.Equal(t, strconv.FormatInt(globalID+1, 10), transactionID)
+		for i := range events {
+			positions = append(positions, [2]int64{globalID + 1, first + int64(i)})
+		}
+	}
+
+	atOrAfter := func(p [2]int64, commit, prepare int64) bool {
+		return p[0] > commit || p[0] == commit && p[1] >= prepare
+	}
+	bounds := []int64{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, math.MaxInt64}
+	for _, commit := range bounds {
+		for _, prepare := range bounds {
+			for _, direction := range []orisun.Direction{orisun.Direction_ASC, orisun.Direction_DESC} {
+				want := [][2]int64{}
+				for _, p := range positions {
+					if direction == orisun.Direction_ASC && atOrAfter(p, commit, prepare) {
+						want = append(want, p)
+					}
+					if direction == orisun.Direction_DESC && (p == [2]int64{commit, prepare} || !atOrAfter(p, commit, prepare)) {
+						want = slices.Insert(want, 0, p)
+					}
+				}
+				events, err := getter.GetBatch(t.Context(), &orisun.GetEventsRequest{
+					Boundary: "test_boundary", Direction: direction, Count: 100,
+					FromPosition: &orisun.Position{CommitPosition: commit, PreparePosition: prepare},
+				})
+				require.NoError(t, err)
+				got := [][2]int64{}
+				for _, event := range events {
+					got = append(got, [2]int64{event.CommitPosition, event.PreparePosition})
+				}
+				require.Equal(t, want, got, "%v from (%d, %d)", direction, commit, prepare)
+			}
+		}
+	}
 }
 
 func insertEventInTx(ctx context.Context, tx *sql.Tx, eventType string) (int64, error) {
@@ -1329,7 +1388,7 @@ func TestCreateAndDropBoundaryIndex(t *testing.T) {
 		_, err = db.ExecContext(ctx, `
 			CREATE INDEX CONCURRENTLY test_boundary_invalid_amount_idx
 			ON public.test_boundary_orisun_es_event
-			USING btree (((data->>'amount')::numeric), transaction_id DESC, global_id DESC)
+			USING btree (((data->>'amount')::numeric), global_id DESC)
 		`)
 		require.Error(t, err)
 		exists, valid = indexValidity("test_boundary_invalid_amount_idx")

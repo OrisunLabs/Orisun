@@ -24,8 +24,22 @@
   events written before 0.16.0 still carry, and refuses to start while a
   managed index reads `__eventId`. The rewritten table no longer has the
   `idx_global_order_covering` index, which duplicated the key of
-  `idx_event_order_visibility_covering`, or a foreign key to the write table;
+  the position index, or a foreign key to the write table;
   both only added work to every insert.
+- PostgreSQL no longer stores `pg_xact_id` or filters ascending reads by it.
+  Positions are drawn under a per-boundary lock held until commit, which
+  already makes every read a stable committed prefix. Long-running transactions
+  elsewhere in the database cluster no longer delay subscriptions. The version
+  6 upgrade drops the column.
+- PostgreSQL orders reads and indexes by `global_id` alone, which is position
+  order. The version 6 upgrade removes `idx_event_order_visibility_covering` in
+  favour of the primary key, and rebuilds the event-type and managed indexes
+  without `transaction_id`. Unmanaged indexes ending in
+  `transaction_id, global_id` should be recreated ending in `global_id DESC`.
+  The upgrade refuses to start if stored events are out of position order.
+- PostgreSQL allocates `global_id` from the end of the log under the boundary
+  lock and drops the per-boundary sequence, so rolled-back flushes no longer
+  leave gaps and a restored sequence can no longer disagree with its table.
 - PostgreSQL now rejects direct prepared saves whose data sets reserved root
   fields, matching API ingress and SQLite. They were previously overwritten
   silently.

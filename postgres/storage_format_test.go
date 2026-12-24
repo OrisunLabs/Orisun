@@ -128,20 +128,19 @@ func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
 
 			// Envelope fields moved to columns; data keeps application fields.
 			var rows string
-			require.NoError(t, db.QueryRow(`SELECT jsonb_agg(jsonb_build_array(global_id, transaction_id, write_id, pg_xact_id, date_created, event_type, metadata, data) ORDER BY global_id)::TEXT FROM `+table("_orisun_es_event")).Scan(&rows))
+			require.NoError(t, db.QueryRow(`SELECT jsonb_agg(jsonb_build_array(global_id, transaction_id, write_id, date_created, event_type, metadata, data) ORDER BY global_id)::TEXT FROM `+table("_orisun_es_event")).Scan(&rows))
 			require.JSONEq(t, `[
- [0, 1, null, null, "2026-10-08T00:00:00Z", "Historical", {}, {"account":"b"}],
- [10, 11, 10, 5, "2026-10-09T00:00:00.25Z", "Created", {"trace":"t"}, {"account":"a","n":7}]]`, rows)
+ [0, 1, null, "2026-10-08T00:00:00Z", "Historical", {}, {"account":"b"}],
+ [10, 11, 10, "2026-10-09T00:00:00.25Z", "Created", {"trace":"t"}, {"account":"a","n":7}]]`, rows)
+			var xidColumns int
+			require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = 'pg_xact_id'", boundary+"_orisun_es_event").Scan(&xidColumns))
+			require.Zero(t, xidColumns)
 			var contextAfter string
 			require.NoError(t, db.QueryRow("SELECT consistency::TEXT FROM "+table("_orisun_es_write")+" WHERE write_id=10").Scan(&contextAfter))
 			require.JSONEq(t, `[{"query":{"criteria":[{"tags":[{"key":"account","value":"a"}]}]},"position":{"commit_position":-1,"prepare_position":-1}}]`, contextAfter)
 
-			var owner sql.NullString
-			require.NoError(t, db.QueryRow("SELECT pg_get_serial_sequence($1, 'global_id')", table("_orisun_es_event")).Scan(&owner))
-			require.Equal(t, table("_orisun_es_event_global_id_seq"), owner.String)
-			var next int
-			require.NoError(t, db.QueryRow("SELECT nextval($1)", table("_orisun_es_event_global_id_seq")).Scan(&next))
-			require.Equal(t, 100, next)
+			require.NoError(t, db.QueryRow("SELECT to_regclass($1) IS NOT NULL", table("_orisun_es_event_global_id_seq")).Scan(&exists))
+			require.False(t, exists)
 
 			indexes := map[string]string{}
 			rowsCursor, err := db.Query("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = $1", boundary+"_orisun_es_event")
@@ -152,9 +151,9 @@ func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
 				indexes[strings.TrimPrefix(name, boundary+"_")] = definition
 			}
 			require.NoError(t, rowsCursor.Err())
-			require.ElementsMatch(t, []string{"orisun_es_event_pkey", "idx_event_type_order", "idx_event_order_visibility_covering", "by_type_idx", "created_accounts_idx", "custom"}, keys(indexes))
-			require.Contains(t, indexes["idx_event_type_order"], "(event_type, transaction_id DESC, global_id DESC)")
-			require.Contains(t, indexes["by_type_idx"], "(event_type, ((data ->> 'account'::text)), transaction_id DESC, global_id DESC)")
+			require.ElementsMatch(t, []string{"orisun_es_event_pkey", "idx_event_type_order", "by_type_idx", "created_accounts_idx", "custom"}, keys(indexes))
+			require.Contains(t, indexes["idx_event_type_order"], "(event_type, global_id DESC)")
+			require.Contains(t, indexes["by_type_idx"], "(event_type, ((data ->> 'account'::text)), global_id DESC)")
 			require.Contains(t, indexes["created_accounts_idx"], "WHERE (event_type = 'Created'::text)")
 			require.Contains(t, indexes["custom"], "((data ->> 'account'::text))")
 			var foreignKeys int
@@ -188,7 +187,7 @@ func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
 			defer saver.close()
 			_, lastID, err := saver.Save(t.Context(), []orisun.EventWithMapTags{{EventType: "AfterUpgrade", Data: map[string]any{"account": "a"}}}, boundary, nil)
 			require.NoError(t, err)
-			require.Equal(t, int64(101), lastID) // 100 was drawn above
+			require.Equal(t, int64(11), lastID) // continues from the log's tail
 		})
 	}
 }
@@ -218,6 +217,11 @@ func TestBoundaryStorageUpgradeRefusesUnrepresentableDocuments(t *testing.T) {
 		"write id disagrees with position": {
 			events:  `('{"__eventId":"00000000-0000-0000-0000-000000000001","__eventType":"A","__commitPosition":1,"__preparePosition":0,"__writeId":"2:0","__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}', NULL)`,
 			message: "write ID or position",
+		},
+		"positions out of order": {
+			events: `('{"__eventType":"A","__commitPosition":20,"__preparePosition":1,"__writeId":"20:0","__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}', NULL),
+ ('{"__eventType":"A","__commitPosition":3,"__preparePosition":2,"__writeId":"3:10","__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}', NULL)`,
+			message: "out of position order",
 		},
 		"missing event type": {
 			events:  `('{"__commitPosition":1,"__preparePosition":0,"__writeId":"1:0","__dateCreated":"2026-10-09T00:00:00Z","__metadata":{}}', NULL)`,

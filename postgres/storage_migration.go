@@ -68,14 +68,14 @@ func requireBoundaryStorage(ctx context.Context, tx *sql.Tx, schema, boundary st
 var legacyEnvelopeKeys = []string{"__eventId", "__eventType", "__commitPosition", "__preparePosition", "__writeId", "__dateCreated", "__metadata"}
 
 // splitEventEnvelope rewrites version 4/5 documents into envelope columns plus
-// application data. It validates before changing anything, copies events in
-// position order into a fresh table, and rebuilds indexes after the copy.
-// Write contexts, the sequence, and checkpoints are untouched.
+// application data, discarding the retired pg_xact_id marker. It validates
+// before changing anything, copies events in position order into a fresh table,
+// and rebuilds indexes after the copy.
+// Write contexts and checkpoints are untouched.
 func splitEventEnvelope(ctx context.Context, tx *sql.Tx, schema, boundary string) error {
 	qualify := func(name string) string { return pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(name) }
 	eventName := boundary + "_orisun_es_event"
 	event := qualify(eventName)
-	sequence := qualify(boundary + "_orisun_es_event_global_id_seq")
 	digest := md5.Sum([]byte(boundary))
 	previousName := "orisun_upgrade_" + hex.EncodeToString(digest[:])
 	previous := qualify(previousName)
@@ -91,14 +91,9 @@ func splitEventEnvelope(ctx context.Context, tx *sql.Tx, schema, boundary string
 		return err
 	}
 
-	// Free the table and index names, keeping the sequence and its value.
-	for _, statement := range []string{
-		"ALTER SEQUENCE " + sequence + " OWNED BY NONE",
-		"ALTER TABLE " + event + " RENAME TO " + pq.QuoteIdentifier(previousName),
-	} {
-		if _, err := tx.ExecContext(ctx, statement); err != nil {
-			return err
-		}
+	// Free the table and index names.
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE "+event+" RENAME TO "+pq.QuoteIdentifier(previousName)); err != nil {
+		return err
 	}
 	if err := dropTableIndexes(ctx, tx, schema, previous); err != nil {
 		return err
@@ -108,26 +103,21 @@ func splitEventEnvelope(ctx context.Context, tx *sql.Tx, schema, boundary string
 	if _, err := tx.ExecContext(ctx, "SELECT initialize_boundary_tables($1, $2)", boundary, schema); err != nil {
 		return err
 	}
-	for _, suffix := range []string{"_idx_event_type_order", "_idx_event_order_visibility_covering"} {
-		if _, err := tx.ExecContext(ctx, "DROP INDEX "+qualify(boundary+suffix)); err != nil {
-			return err
-		}
+	if _, err := tx.ExecContext(ctx, "DROP INDEX "+qualify(boundary+"_idx_event_type_order")); err != nil {
+		return err
 	}
 	envelopeKeys := "ARRAY['" + strings.Join(legacyEnvelopeKeys, "','") + "']"
 	if _, err := tx.ExecContext(ctx, `INSERT INTO `+event+`
- (global_id, transaction_id, write_id, pg_xact_id, date_created, event_type, metadata, data)
-SELECT global_id, transaction_id, write_id, pg_xact_id, date_created,
+ (global_id, transaction_id, write_id, date_created, event_type, metadata, data)
+SELECT global_id, transaction_id, write_id, date_created,
        data->>'__eventType', metadata, data - `+envelopeKeys+`
 FROM `+previous+` ORDER BY global_id`); err != nil {
 		return err
 	}
-	for _, statement := range []string{
-		"DROP TABLE " + previous,
-		"ALTER SEQUENCE " + sequence + " OWNED BY " + event + ".global_id",
-	} {
-		if _, err := tx.ExecContext(ctx, statement); err != nil {
-			return err
-		}
+	// The retired global_id sequence is owned by the previous table and goes
+	// with it; the write function allocates from the log's tail.
+	if _, err := tx.ExecContext(ctx, "DROP TABLE "+previous); err != nil {
+		return err
 	}
 	// Managed indexes are regenerated: envelope keys now resolve to columns.
 	for _, index := range managed {
@@ -179,6 +169,16 @@ WHERE data->>'__writeId' IS DISTINCT FROM (transaction_id::TEXT || ':' || write_
 LIMIT 1`).Scan(&globalID)
 	if err == nil {
 		return fmt.Errorf("event %d holds a write ID or position the envelope columns cannot represent; refusing to convert events", globalID)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	// Reads order by global_id alone, which must equal full position order.
+	err = tx.QueryRowContext(ctx, `SELECT global_id FROM (
+ SELECT global_id, transaction_id, lag(transaction_id) OVER (ORDER BY global_id) AS preceding FROM `+event+`
+) AS positions WHERE global_id < 0 OR transaction_id <= global_id OR transaction_id < preceding LIMIT 1`).Scan(&globalID)
+	if err == nil {
+		return fmt.Errorf("event %d is out of position order; refusing to convert events", globalID)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

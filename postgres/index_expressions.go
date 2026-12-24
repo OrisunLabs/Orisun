@@ -12,9 +12,9 @@ func boundaryIndexExpressions(fields []eventstore.BoundaryIndexField, conditions
 	if err != nil {
 		return "", "", err
 	}
-	// CCC and ordered reads need the latest full position within the indexed
-	// context. Keep filtering and ordering in the same B-tree access path.
-	return keys + ", transaction_id DESC, global_id DESC", predicate, nil
+	// CCC and ordered reads need the latest position within the indexed
+	// context, and global_id order is position order. Keep filtering and ordering in the same B-tree access path.
+	return keys + ", global_id DESC", predicate, nil
 }
 
 // The key-only definition is also used to verify indexes during their migration.

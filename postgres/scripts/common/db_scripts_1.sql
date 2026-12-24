@@ -156,7 +156,7 @@ DROP FUNCTION IF EXISTS orisun_event_document(JSONB, JSONB, BIGINT, BIGINT, BIGI
 --
 -- Creates or maintains the PostgreSQL objects used by one logical boundary in a
 -- caller-supplied schema. Boundaries are mapped to schemas by Go configuration;
--- the boundary name is used only as the table/sequence prefix inside that schema.
+-- the boundary name is used only as the table prefix inside that schema.
 --
 -- Parameters:
 --   boundary_name (TEXT): Boundary/table prefix, validated as a PostgreSQL identifier
@@ -164,21 +164,18 @@ DROP FUNCTION IF EXISTS orisun_event_document(JSONB, JSONB, BIGINT, BIGINT, BIGI
 --
 -- Creates or maintains:
 --   <boundary>_orisun_es_event
---   <boundary>_orisun_es_event_global_id_seq
 --   <boundary>_events_count
 --   <boundary>_projector_checkpoint
 --
 -- transaction_id is the logical commit position used by clients, projectors,
--- and publishing checkpoints. pg_xact_id is only an internal visibility marker
--- for current-cluster in-flight transaction checks.
+-- and publishing checkpoints. Positions are allocated in commit order by the
+-- write function installed by orisun_install_write_function.
 
 CREATE OR REPLACE FUNCTION initialize_boundary_tables(
     boundary_name TEXT,
     schema_name TEXT
 ) RETURNS VOID AS
 $$
-DECLARE
-    prefixed_seq_name TEXT;
 BEGIN
     -- Validate boundary_name as a simple PostgreSQL identifier.
     -- - Must start with letter or underscore
@@ -187,8 +184,6 @@ BEGIN
     IF boundary_name ~ '^[^a-zA-Z_]' OR boundary_name ~ '[^a-zA-Z0-9_]' OR length(boundary_name) > 63 THEN
         RAISE EXCEPTION 'Invalid boundary name: %. Must start with letter or underscore, contain only letters/digits/underscores, and be 63 chars or less', boundary_name;
     END IF;
-
-    prefixed_seq_name := format('%I.%I', schema_name, boundary_name || '_orisun_es_event_global_id_seq');
 
     EXECUTE format('CREATE TABLE IF NOT EXISTS %I.%I (
         write_id BIGINT PRIMARY KEY,
@@ -200,41 +195,16 @@ BEGIN
         global_id      BIGINT PRIMARY KEY,
         transaction_id BIGINT NOT NULL,
         write_id       BIGINT,
-        pg_xact_id     BIGINT,
         date_created   TEXT NOT NULL,
         event_type     TEXT NOT NULL,
         metadata       JSONB,
         data           JSONB NOT NULL CHECK (jsonb_typeof(data) = ''object'')
     )', schema_name, boundary_name || '_orisun_es_event');
 
-    -- Create the boundary-local global_id sequence.
-    EXECUTE format('CREATE SEQUENCE IF NOT EXISTS %I.%I
-        START WITH 0
-        MINVALUE 0
-        OWNED BY %I.%I.%I',
-                   schema_name, boundary_name || '_orisun_es_event_global_id_seq',
-                   schema_name, boundary_name || '_orisun_es_event', 'global_id');
-
-    -- pg_xact_id is current-cluster-only. After dump/restore or a major upgrade
-    -- into a fresh cluster, the new cluster's xid8 can restart below values
-    -- stored by the old cluster. Those stale values must not be used as a
-    -- visibility barrier, or old committed rows can be hidden until the new
-    -- cluster's XID counter catches up.
-    EXECUTE format('
-        UPDATE %I.%I
-        SET pg_xact_id = NULL
-        WHERE pg_xact_id IS NOT NULL
-          AND pg_xact_id >= pg_current_xact_id()::TEXT::BIGINT',
-                   schema_name, boundary_name || '_orisun_es_event');
-
-
-
-    -- Create indexes used by latest-position checks and ordered event reads.
-    EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I.%I (event_type, transaction_id DESC, global_id DESC)',
+    -- global_id order is (transaction_id, global_id) order, so the primary key
+    -- serves ordered reads and other indexes end in global_id alone.
+    EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I.%I (event_type, global_id DESC)',
                    boundary_name || '_idx_event_type_order', schema_name, boundary_name || '_orisun_es_event');
-    EXECUTE format(
-            'CREATE INDEX IF NOT EXISTS %I ON %I.%I (transaction_id DESC, global_id DESC) INCLUDE (pg_xact_id)',
-            boundary_name || '_idx_event_order_visibility_covering', schema_name, boundary_name || '_orisun_es_event');
 
     -- Persist definitions for indexes created through Orisun's index API.
     EXECUTE format('CREATE TABLE IF NOT EXISTS %I.%I (
@@ -354,7 +324,6 @@ DECLARE
     -- Ordered provisional outcomes also form the accepted write-context plan.
     result_global_ids         BIGINT[];
     result_errors             TEXT[];
-    current_pg_xact_id        BIGINT;
     criterion_shape           JSONB;
     request_documents         JSONB[];
     matching_record           RECORD;
@@ -393,8 +362,18 @@ BEGIN
     -- all boundary state access below, including unconditional writes. The lock
     -- remains transaction-scoped: waiting writers observe the preceding
     -- writer's committed state before deciding whether their checks pass.
+    --
+    -- Every position must be drawn after this lock. PostgreSQL makes a commit
+    -- visible before releasing its locks, so position order is commit order
+    -- and every snapshot holds a complete prefix of the boundary. Forward
+    -- readers rely on this alone to never advance past an unseen event.
     PERFORM pg_advisory_xact_lock(hashtext({{lock_name}}));
-    current_pg_xact_id := pg_current_xact_id()::TEXT::BIGINT;
+
+    -- Event rows are never removed, so the log's tail is the allocation state.
+    -- Removing the last row would reuse a position readers already passed.
+    -- Plan this per flush: a plan cached while the table was tiny could keep
+    -- scanning it sequentially as it grows.
+    EXECUTE {{tail_query}} INTO inserted_gid;
 
     IF latest_query IS NOT NULL THEN
         FOR latest_record IN EXECUTE latest_query
@@ -441,7 +420,7 @@ BEGIN
         event_count := jsonb_array_length(request -> 'events');
         FOR event_index IN 0..event_count - 1
             LOOP
-                inserted_gid := nextval({{sequence}});
+                inserted_gid := inserted_gid + 1;
                 request_global_ids := array_append(request_global_ids, inserted_gid);
                 accepted_request_indexes :=
                     array_append(accepted_request_indexes, current_index);
@@ -511,7 +490,7 @@ BEGIN
                 WHERE write_id IS NOT NULL
                 RETURNING write_id
             )
-            INSERT INTO {{event_table}} (global_id, transaction_id, write_id, pg_xact_id, date_created, event_type, metadata, data)
+            INSERT INTO {{event_table}} (global_id, transaction_id, write_id, date_created, event_type, metadata, data)
             WITH accepted_events AS (
                 SELECT accepted.request_index,
                        accepted.event_index,
@@ -523,7 +502,6 @@ BEGIN
             SELECT accepted.global_id,
                    accepted.transaction_id,
                    inserted_writes.write_id,
-                   current_pg_xact_id,
                    created,
                    event_item ->> 'event_type',
                    COALESCE(event_item -> 'metadata', '{}'::JSONB),
@@ -558,8 +536,8 @@ BEGIN
     definition := replace(definition, '{{schema}}', quote_ident(schema_name));
     definition := replace(definition, '{{write_table}}', format('%I.%I', schema_name, boundary_name || '_orisun_es_write'));
     definition := replace(definition, '{{event_table}}', format('%I.%I', schema_name, boundary_name || '_orisun_es_event'));
-    definition := replace(definition, '{{sequence}}',
-        quote_literal(format('%I.%I', schema_name, boundary_name || '_orisun_es_event_global_id_seq')) || '::regclass');
+    definition := replace(definition, '{{tail_query}}', quote_literal(format(
+        'SELECT COALESCE(MAX(global_id), -1) FROM %I.%I', schema_name, boundary_name || '_orisun_es_event')));
     definition := replace(definition, '{{lock_name}}', quote_literal(schema_name || '.' || boundary_name || '::position_draw'));
     definition := replace(definition, '{{channel}}', quote_literal('orisun_events_' || md5(boundary_name)));
     EXECUTE definition;
@@ -583,10 +561,8 @@ $install$;
 --   max_count (INT): Maximum number of events to return, clamped to [1, 10000]
 --
 -- Position filtering is inclusive: ASC reads from >= after_position and DESC
--- reads from <= after_position. ASC reads also apply a stable-prefix visibility
--- barrier, hiding rows from transactions that are still in flight according to
--- pg_xact_id. Rows with NULL pg_xact_id were restored into this cluster and are treated
--- as visible.
+-- reads from <= after_position. Every snapshot is a stable committed prefix
+-- because writers draw positions under the per-boundary lock.
 
 -- v5 drops event_id from the result row; v4 is superseded.
 DROP FUNCTION IF EXISTS get_matching_events_v4(TEXT, TEXT, JSONB, JSONB, TEXT, INT);
@@ -615,11 +591,12 @@ CREATE OR REPLACE FUNCTION get_matching_events_v5(
 AS
 $$
 DECLARE
-    op                   TEXT  := CASE WHEN sort_dir = 'ASC' THEN '>' ELSE '<' END;
     qualified_table_name TEXT;
     criteria_array       JSONB := criteria -> 'criteria';
-    tx_id                TEXT  := (after_position ->> 'transaction_id')::text;
-    global_id            TEXT  := (after_position ->> 'global_id')::text;
+    from_tx_id           BIGINT := (after_position ->> 'transaction_id')::BIGINT;
+    from_global_id       BIGINT := (after_position ->> 'global_id')::BIGINT;
+    preceding_global_id  BIGINT;
+    position_sql         TEXT  := 'TRUE';
     criteria_sql         TEXT;
     crit                 JSONB;
     crit_parts           TEXT[];
@@ -653,31 +630,38 @@ BEGIN
         criteria_sql := 'TRUE';
     END IF;
 
+    -- Translate the position into a global_id bound that every index can use.
+    -- transaction_id never decreases along global_id and always exceeds it, so
+    -- events at or before commit T have global_id < T. The first event at or
+    -- after T follows the last one below T, which is found by stepping back
+    -- from T over at most one save. The row comparison keeps the exact
+    -- position semantics, including positions that match no stored event.
+    IF after_position IS NOT NULL THEN
+        IF sort_dir = 'ASC' THEN
+            EXECUTE format(
+                'SELECT global_id FROM %s WHERE global_id < $1 AND transaction_id < $1 ORDER BY global_id DESC LIMIT 1',
+                qualified_table_name) INTO preceding_global_id USING from_tx_id;
+            position_sql := format('global_id > %s AND (transaction_id, global_id) >= (%s, %s)',
+                COALESCE(preceding_global_id, -1), from_tx_id, from_global_id);
+        ELSE
+            position_sql := format('global_id < %s AND (transaction_id, global_id) <= (%s, %s)',
+                from_tx_id, from_tx_id, from_global_id);
+        END IF;
+    END IF;
+
     -- Use dynamic SQL because the boundary table name and criteria predicate are dynamic.
     RETURN QUERY EXECUTE format(
             $q$
         SELECT transaction_id, global_id, event_type, data, metadata, date_created::timestamptz, COALESCE(transaction_id::TEXT || ':' || write_id::TEXT, '')
         FROM %s
         WHERE
-            %2$s AND
-            (%8$L != 'ASC' OR pg_xact_id IS NULL OR pg_xact_id::TEXT::xid8 < pg_snapshot_xmin(pg_current_snapshot())) AND
-            (%3$L IS NULL OR (
-                    (transaction_id, global_id) %4$s= (
-                        %5$L::BIGINT,
-                        %6$L::BIGINT
-                    )
-                )
-            )
-        ORDER BY transaction_id %8$s, global_id %8$s
-        LIMIT %9$L
+            %s AND %s
+        ORDER BY global_id %s
+        LIMIT %s
         $q$,
             qualified_table_name,
             criteria_sql,
-            after_position,
-            op,
-            tx_id,
-            global_id,
-            '',
+            position_sql,
             sort_dir,
             LEAST(GREATEST(max_count, 1), 10000)
                          );
@@ -738,7 +722,7 @@ BEGIN
                 RAISE EXCEPTION 'criterion % has no tags', idx;
             END IF;
             selects := selects || format(
-                    '(SELECT %s AS criterion_idx, e.transaction_id, e.global_id, e.event_type, e.data, e.metadata, e.date_created::timestamptz, COALESCE(e.transaction_id::TEXT || '':'' || e.write_id::TEXT, '''') FROM %s e WHERE %s ORDER BY e.transaction_id DESC, e.global_id DESC LIMIT 1)',
+                    '(SELECT %s AS criterion_idx, e.transaction_id, e.global_id, e.event_type, e.data, e.metadata, e.date_created::timestamptz, COALESCE(e.transaction_id::TEXT || '':'' || e.write_id::TEXT, '''') FROM %s e WHERE %s ORDER BY e.global_id DESC LIMIT 1)',
                     idx, qualified_table_name, orisun_stored_criterion_sql(crit, 'e.'));
             idx := idx + 1;
         END LOOP;
