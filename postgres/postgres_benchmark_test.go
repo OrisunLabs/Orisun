@@ -15,11 +15,10 @@ import (
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
 
+	"github.com/OrisunLabs/Orisun/internal/postgrestest"
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 const (
@@ -31,14 +30,8 @@ const (
 // and returns the database and a teardown function.
 func setupBenchmarkDB(b *testing.B) (*sql.DB, func()) {
 	ctx := context.Background()
-	req := testcontainers.ContainerRequest{
-		Image:        "postgres:17.5-alpine3.22",
-		ExposedPorts: []string{"5432/tcp"},
-		Env: map[string]string{
-			"POSTGRES_USER":     "test",
-			"POSTGRES_PASSWORD": "test",
-			"POSTGRES_DB":       "testdb",
-		},
+	server, err := postgrestest.Start(ctx, postgrestest.Config{
+		Image: "postgres:17.5-alpine3.22", User: "test", Password: "test", Database: "testdb",
 		Cmd: []string{
 			"postgres",
 			"-c", "shared_buffers=2GB",
@@ -61,64 +54,31 @@ func setupBenchmarkDB(b *testing.B) (*sql.DB, func()) {
 			"-c", "cpu_index_tuple_cost=0.005",
 			"-c", "cpu_operator_cost=0.0025",
 		},
-		WaitingFor: wait.ForAll(
-			wait.ForLog("database system is ready to accept connections"),
-			wait.ForListeningPort("5432/tcp"),
-		),
-	}
-
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: req,
-		Started:          true,
 	})
 	require.NoError(b, err, "failed to start container")
 
-	// Give container a moment to fully initialize
-	time.Sleep(2 * time.Second)
-
-	host, err := container.Host(ctx)
-	require.NoError(b, err, "failed to get container host")
-
-	port, err := container.MappedPort(ctx, "5432")
-	require.NoError(b, err, "failed to get container port")
-
 	connStr := fmt.Sprintf(
 		"host=%s port=%s user=test password=test dbname=testdb sslmode=disable",
-		host,
-		port.Port(),
+		server.Host,
+		server.Port,
 	)
 
-	var db *sql.DB
-	for retries := 0; retries < 3; retries++ {
-		db, err = sql.Open("pgx", connStr)
-		require.NoError(b, err, "failed to open database")
-
-		db.SetMaxOpenConns(250)
-		db.SetMaxIdleConns(100)
-		db.SetConnMaxLifetime(time.Hour)
-
-		pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err = db.PingContext(pingCtx)
-		cancel()
-
-		if err == nil {
-			break
-		}
-		db.Close()
-		time.Sleep(time.Duration(retries+1) * time.Second)
-	}
-	require.NoError(b, err, "failed to ping database after retries")
+	db, err := sql.Open("pgx", connStr)
+	require.NoError(b, err, "failed to open database")
+	db.SetMaxOpenConns(250)
+	db.SetMaxIdleConns(100)
+	db.SetConnMaxLifetime(time.Hour)
 
 	// Run migrations
 	if err := RunDbScripts(db, "bench_boundary", "public", false, ctx); err != nil {
 		db.Close()
-		container.Terminate(ctx)
+		server.Terminate(ctx)
 		require.NoError(b, err, "failed to run database migrations")
 	}
 
 	teardown := func() {
 		db.Close()
-		if err := container.Terminate(ctx); err != nil {
+		if err := server.Terminate(ctx); err != nil {
 			b.Logf("Failed to terminate container: %v", err)
 		}
 	}

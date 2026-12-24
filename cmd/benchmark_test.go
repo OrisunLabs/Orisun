@@ -16,10 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OrisunLabs/Orisun/internal/postgrestest"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -33,7 +32,7 @@ import (
 
 type BenchmarkSetup struct {
 	backend           string // "postgres" or "sqlite", from ORISUN_BENCH_BACKEND
-	postgresContainer testcontainers.Container
+	postgresContainer *postgrestest.Server
 	binaryPath        string
 	binaryCmd         *exec.Cmd
 	client            grpcapi.EventStoreClient
@@ -118,14 +117,8 @@ func setupBenchmark(b *testing.B) *BenchmarkSetup {
 	}
 
 	// Start PostgreSQL container with optimized configuration
-	req := testcontainers.ContainerRequest{
-		Image:        "postgres:17.5-alpine3.22",
-		ExposedPorts: []string{"5432/tcp"},
-		Env: map[string]string{
-			"POSTGRES_USER":     "postgres",
-			"POSTGRES_PASSWORD": "postgres",
-			"POSTGRES_DB":       "orisun",
-		},
+	server, err := postgrestest.Start(ctx, postgrestest.Config{
+		Image: "postgres:17.5-alpine3.22", User: "postgres", Password: "postgres", Database: "orisun",
 		Cmd: []string{
 			"postgres",
 			//Memory settings
@@ -158,26 +151,11 @@ func setupBenchmark(b *testing.B) *BenchmarkSetup {
 			"-c", "log_disconnections=on",
 			"-c", "log_lock_waits=on",
 		},
-		WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(60 * time.Second),
-	}
-
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: req,
-		Started:          true,
 	})
 	require.NoError(b, err)
-
-	// Store the container
-	setup.postgresContainer = container
-
-	// Get PostgreSQL connection details
-	host, err := container.Host(ctx)
-	require.NoError(b, err)
-	setup.postgresHost = host
-
-	port, err := container.MappedPort(ctx, "5432")
-	require.NoError(b, err)
-	setup.postgresPort = port.Port()
+	setup.postgresContainer = server
+	setup.postgresHost = server.Host
+	setup.postgresPort = server.Port
 
 	// Build the binary
 	setup.buildBinary(b)
@@ -817,17 +795,6 @@ func BenchmarkSaveEvents_DirectDatabase10K(b *testing.B) {
 	db.SetMaxIdleConns(100)
 	db.SetConnMaxLifetime(time.Hour)
 
-	// Wait for database to be ready
-	for i := range 30 {
-		if err := db.Ping(); err == nil {
-			break
-		}
-		time.Sleep(time.Second)
-		if i == 29 {
-			b.Fatalf("Database not ready after 30 seconds")
-		}
-	}
-
 	// Run database migrations
 	if err := postgres.RunDbScripts(db, "benchmark_test", "public", false, ctx); err != nil {
 		b.Fatalf("Failed to migrate public schema: %v", err)
@@ -943,14 +910,9 @@ func BenchmarkSaveEvents_DirectDatabase10KBatch(b *testing.B) {
 	const totalEvents = 10000
 
 	// Setup PostgreSQL container with optimized configuration
-	req := testcontainers.ContainerRequest{
-		Image:        "postgres:17.5-alpine3.22",
-		ExposedPorts: []string{"5432/tcp"},
-		Env: map[string]string{
-			"POSTGRES_USER":     "postgres",
-			"POSTGRES_PASSWORD": "postgres",
-			"POSTGRES_DB":       "orisun",
-		},
+	ctx := context.Background()
+	server, err := postgrestest.Start(ctx, postgrestest.Config{
+		Image: "postgres:17.5-alpine3.22", User: "postgres", Password: "postgres", Database: "orisun",
 		Cmd: []string{
 			"postgres",
 			// Memory settings
@@ -983,36 +945,18 @@ func BenchmarkSaveEvents_DirectDatabase10KBatch(b *testing.B) {
 			"-c", "log_disconnections=on",
 			"-c", "log_lock_waits=on",
 		},
-		WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(60 * time.Second),
-	}
-
-	ctx := context.Background()
-	postgresContainer, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: req,
-		Started:          true,
 	})
 	if err != nil {
-		b.Fatalf("Failed to start PostgreSQL container: %v", err)
+		b.Fatal(err)
 	}
 	defer func() {
-		if err := postgresContainer.Terminate(ctx); err != nil {
+		if err := server.Terminate(ctx); err != nil {
 			b.Logf("Failed to terminate PostgreSQL container: %v", err)
 		}
 	}()
 
-	// Get PostgreSQL connection details
-	host, err := postgresContainer.Host(ctx)
-	if err != nil {
-		b.Fatalf("Failed to get PostgreSQL host: %v", err)
-	}
-
-	port, err := postgresContainer.MappedPort(ctx, "5432")
-	if err != nil {
-		b.Fatalf("Failed to get PostgreSQL port: %v", err)
-	}
-
 	// Create database connection
-	dsn := fmt.Sprintf("postgres://postgres:postgres@%s:%s/orisun?sslmode=disable", host, port.Port())
+	dsn := fmt.Sprintf("postgres://postgres:postgres@%s:%s/orisun?sslmode=disable", server.Host, server.Port)
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		b.Fatalf("Failed to connect to PostgreSQL: %v", err)

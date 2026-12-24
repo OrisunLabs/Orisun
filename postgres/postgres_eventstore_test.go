@@ -21,18 +21,17 @@ import (
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
 
+	"github.com/OrisunLabs/Orisun/internal/postgrestest"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	// PostgreSQL driver
 	_ "github.com/lib/pq"
 )
 
 type PostgresContainer struct {
-	container testcontainers.Container
+	container *postgrestest.Server
 	host      string
 	port      string
 }
@@ -44,47 +43,14 @@ func requirePosition(t *testing.T, e orisun.ReadEvent, commit, prepare int64) {
 }
 
 func setupTestContainer(t *testing.T) (*PostgresContainer, error) {
-	ctx := context.Background() // Use background context instead of t.Context()
-	req := testcontainers.ContainerRequest{
-		Image:        "postgres:13",
-		ExposedPorts: []string{"5432/tcp"},
-		Env: map[string]string{
-			"POSTGRES_USER":     "test",
-			"POSTGRES_PASSWORD": "test",
-			"POSTGRES_DB":       "testdb",
-		},
-		WaitingFor: wait.ForAll(
-			wait.ForLog("database system is ready to accept connections"),
-			wait.ForListeningPort("5432/tcp"),
-		),
-	}
-
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: req,
-		Started:          true,
+	// The server outlives the test context so deferred cleanup can still use it.
+	server, err := postgrestest.Start(context.Background(), postgrestest.Config{
+		Image: "postgres:13", User: "test", Password: "test", Database: "testdb",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to start container: %v", err)
+		return nil, err
 	}
-
-	// Add a small delay to ensure the container is fully ready
-	time.Sleep(2 * time.Second)
-
-	host, err := container.Host(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get container host: %v", err)
-	}
-
-	port, err := container.MappedPort(ctx, "5432")
-	if err != nil {
-		return nil, fmt.Errorf("failed to get container port: %v", err)
-	}
-
-	return &PostgresContainer{
-		container: container,
-		host:      host,
-		port:      port.Port(),
-	}, nil
+	return &PostgresContainer{container: server, host: server.Host, port: server.Port}, nil
 }
 
 func setupTestDatabase(t *testing.T, container *PostgresContainer) (*sql.DB, error) {
@@ -94,41 +60,18 @@ func setupTestDatabase(t *testing.T, container *PostgresContainer) (*sql.DB, err
 		container.port,
 	)
 
-	// Add connection timeout and retry logic
-	var db *sql.DB
-	var err error
-
-	for retries := range 3 {
-		db, err = sql.Open("postgres", connStr)
-		if err != nil {
-			return nil, fmt.Errorf("failed to connect to database: %v", err)
-		}
-
-		// Set connection parameters
-		db.SetMaxOpenConns(5)
-		db.SetMaxIdleConns(5)
-		db.SetConnMaxLifetime(time.Minute * 5)
-
-		// Try to ping with timeout
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err = db.PingContext(ctx)
-		cancel()
-
-		if err == nil {
-			break
-		}
-
-		db.Close()
-		time.Sleep(time.Duration(retries+1) * time.Second)
-	}
-
+	db, err := sql.Open("postgres", connStr)
 	if err != nil {
-		return nil, fmt.Errorf("failed to ping database after retries: %v", err)
+		return nil, fmt.Errorf("failed to connect to database: %v", err)
 	}
+	db.SetMaxOpenConns(5)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(time.Minute * 5)
 
 	// Run database migrations using the common scripts
 	ctx := context.Background()
 	if err := RunDbScripts(db, "test_boundary", "public", false, ctx); err != nil {
+		db.Close()
 		return nil, fmt.Errorf("failed to run database migrations: %v", err)
 	}
 
