@@ -1312,3 +1312,46 @@ func TestPostgresGroupCommit_NotifiesAfterAcceptedOrUnknownOutcomes(t *testing.T
 	require.Error(t, save(nil))
 	require.True(t, notified(), "an unknown outcome must notify")
 }
+
+// Work per event must not depend on the size of its save. Re-reading the whole
+// request for each event made this save take minutes, past the flush timeout.
+func TestPostgresGroupCommit_LargeSavesScaleLinearly(t *testing.T) {
+	container, err := setupTestContainer(t)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, container.container.Terminate(context.Background())) }()
+	db, err := setupTestDatabase(t, container)
+	require.NoError(t, err)
+	defer db.Close()
+	logger, err := logging.ZapLogger("error")
+	require.NoError(t, err)
+	saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{
+		"test_boundary": {Boundary: "test_boundary", Schema: "public"},
+	})
+	defer saver.close()
+
+	const count = 30_000
+	events := make([]orisun.EventWithMapTags, count)
+	for i := range events {
+		events[i] = orisun.EventWithMapTags{EventType: "Imported", Data: fmt.Sprintf(`{"n":%d}`, i), Metadata: `{}`}
+	}
+	prepared, err := orisun.PrepareEventsForSave(events)
+	require.NoError(t, err)
+	unseen := func(key, value string) []orisun.ConsistencyCheck {
+		return []orisun.ConsistencyCheck{{Position: orisun.NotExistsPosition(), Criteria: []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: key, Value: value}}}}}}
+	}
+	for i, checks := range [][]orisun.ConsistencyCheck{nil, unseen("batch", "none")} {
+		_, last, err := saver.SavePrepared(t.Context(), prepared, "test_boundary", checks)
+		require.NoError(t, err)
+		require.EqualValues(t, count*(i+1)-1, last)
+	}
+	// A context the large save itself matched must now be stale.
+	_, _, err = saver.SavePrepared(t.Context(), prepared[:1], "test_boundary", unseen("n", "29999"))
+	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(err))
+
+	var stored, misplaced int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE (data->>'n')::BIGINT <> global_id % $1
+ OR write_id <> (global_id / $1 + 1) * $1 - 1 OR transaction_id <> write_id + 1)
+ FROM public.test_boundary_orisun_es_event`, count).Scan(&stored, &misplaced))
+	require.Equal(t, 2*count, stored)
+	require.Zero(t, misplaced)
+}

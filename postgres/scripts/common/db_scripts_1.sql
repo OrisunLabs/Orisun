@@ -303,10 +303,6 @@ DECLARE
     criterion_tx_ids          BIGINT[] := '{}'::BIGINT[];
     criterion_gids            BIGINT[] := '{}'::BIGINT[];
     shapes                    JSONB[] := '{}'::JSONB[];
-    accepted_request_indexes  INT[] := '{}'::INT[];
-    accepted_event_indexes    INT[] := '{}'::INT[];
-    accepted_global_ids       BIGINT[] := '{}'::BIGINT[];
-    request_global_ids        BIGINT[] := '{}'::BIGINT[];
     criterion_id               INT;
     expected_tx_id            BIGINT;
     expected_gid              BIGINT;
@@ -314,9 +310,8 @@ DECLARE
     criterion_gid             BIGINT;
     inserted_tx_id            BIGINT;
     inserted_gid              BIGINT;
+    preceding_gid             BIGINT;
     last_inserted_gid         BIGINT;
-    event_index               INT;
-    event_count               INT;
     current_index             INT;
     request_count             INT;
     check_index               INT;
@@ -417,20 +412,9 @@ BEGIN
             CONTINUE;
         END IF;
 
-        request_global_ids := '{}'::BIGINT[];
-        event_count := jsonb_array_length(request -> 'events');
-        FOR event_index IN 0..event_count - 1
-            LOOP
-                inserted_gid := inserted_gid + 1;
-                request_global_ids := array_append(request_global_ids, inserted_gid);
-                accepted_request_indexes :=
-                    array_append(accepted_request_indexes, current_index);
-                accepted_event_indexes :=
-                    array_append(accepted_event_indexes, event_index);
-                accepted_global_ids :=
-                    array_append(accepted_global_ids, inserted_gid);
-            END LOOP;
-
+        -- A save's events take consecutive positions in document order.
+        preceding_gid := inserted_gid;
+        inserted_gid := preceding_gid + jsonb_array_length(request -> 'events');
         inserted_tx_id := inserted_gid + 1;
 
         last_inserted_gid := inserted_gid;
@@ -441,13 +425,13 @@ BEGIN
         IF criterion_count > 0 THEN
             request_documents := '{}'::JSONB[];
             FOR event_record IN
-                SELECT request_global_ids[event_ordinality] AS global_id,
+                SELECT preceding_gid + event_ordinality AS global_id,
                        orisun_event_document(
                            (event_item -> 'data') || jsonb_build_object(
                                '__eventType', event_item ->> 'event_type'
                            ),
                            COALESCE(event_item -> 'metadata', '{}'::JSONB),
-                           inserted_tx_id, request_global_ids[event_ordinality],
+                           inserted_tx_id, preceding_gid + event_ordinality,
                            inserted_gid, created
                        ) AS document
                 FROM jsonb_array_elements(request -> 'events') WITH ORDINALITY
@@ -471,7 +455,8 @@ BEGIN
                     END IF;
                 END LOOP;
             IF predicate_query IS NOT NULL THEN
-                FOR matching_record IN EXECUTE predicate_query USING request_documents, request_global_ids LOOP
+                FOR matching_record IN EXECUTE predicate_query USING request_documents,
+                    ARRAY(SELECT generate_series(preceding_gid + 1, inserted_gid)) LOOP
                     criterion_tx_ids[matching_record.id] := inserted_tx_id;
                     criterion_gids[matching_record.id] := matching_record.global_id;
                 END LOOP;
@@ -481,38 +466,34 @@ BEGIN
         result_global_ids[current_index + 1] := inserted_gid;
     END LOOP;
 
-    -- Persist all accepted requests in one atomic bulk statement.
-    -- Reuse assigned write IDs directly; no grouping or window aggregation.
+    -- Persist all accepted requests in one atomic bulk statement. Expand each
+    -- request's events once: indexing into the document per event would copy the
+    -- whole event list every time, making large saves quadratic.
     IF last_inserted_gid IS NOT NULL THEN
-        WITH inserted_writes AS (
+        WITH accepted AS MATERIALIZED (
+                SELECT result_global_ids[ordinality] AS write_id,
+                       result_global_ids[ordinality] - jsonb_array_length(document -> 'events') AS preceding_id,
+                       document
+                FROM jsonb_array_elements(requests) WITH ORDINALITY AS request(document, ordinality)
+                WHERE result_global_ids[ordinality] IS NOT NULL
+            ),
+            inserted_writes AS (
                 INSERT INTO {{write_table}} (write_id, consistency)
-                SELECT write_id, COALESCE(requests -> (ordinality - 1)::INT -> 'consistency', '[]'::JSONB)
-                FROM unnest(result_global_ids) WITH ORDINALITY AS accepted(write_id, ordinality)
-                WHERE write_id IS NOT NULL
-                RETURNING write_id
+                SELECT write_id, COALESCE(document -> 'consistency', '[]'::JSONB)
+                FROM accepted
             )
             INSERT INTO {{event_table}} (global_id, transaction_id, write_id, date_created, event_type, metadata, data)
-            WITH accepted_events AS (
-                SELECT accepted.request_index,
-                       accepted.event_index,
-                       accepted.global_id,
-                       (result_global_ids)[accepted.request_index + 1] + 1 AS transaction_id
-                FROM unnest(accepted_request_indexes::INT[], accepted_event_indexes::INT[], accepted_global_ids::BIGINT[])
-                    AS accepted(request_index, event_index, global_id)
-            )
-            SELECT accepted.global_id,
-                   accepted.transaction_id,
-                   inserted_writes.write_id,
+            SELECT accepted.preceding_id + event.ordinality AS global_id,
+                   accepted.write_id + 1,
+                   accepted.write_id,
                    created,
-                   event_item ->> 'event_type',
-                   COALESCE(event_item -> 'metadata', '{}'::JSONB),
-                   COALESCE(event_item -> 'data', '{}'::JSONB)
-            FROM accepted_events AS accepted
-            JOIN inserted_writes ON inserted_writes.write_id = accepted.transaction_id - 1
-            CROSS JOIN LATERAL (
-                SELECT requests -> accepted.request_index -> 'events' -> accepted.event_index AS event_item
-            ) AS accepted_requests
-            ORDER BY accepted.global_id;
+                   event.item ->> 'event_type',
+                   COALESCE(event.item -> 'metadata', '{}'::JSONB),
+                   COALESCE(event.item -> 'data', '{}'::JSONB)
+            FROM accepted
+            CROSS JOIN LATERAL jsonb_array_elements(accepted.document -> 'events')
+                WITH ORDINALITY AS event(item, ordinality)
+            ORDER BY global_id;
     END IF;
 
     -- Expose ordered outcomes only after persistence succeeds.
