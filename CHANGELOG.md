@@ -74,6 +74,8 @@
 - PostgreSQL now rejects direct prepared saves whose data sets reserved root
   fields, matching API ingress and SQLite. They were previously overwritten
   silently.
+- Server builds, container images, and CI use Go 1.27.5, which fixes standard
+  library vulnerabilities in 1.27.4. Source builds require Go 1.27.5 or newer.
 
 ## 0.16.0 - 2026-12-16
 
