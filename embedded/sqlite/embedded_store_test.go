@@ -9,22 +9,20 @@ import (
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
 	c "github.com/OrisunLabs/Orisun/config"
 	coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
+	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
 	"github.com/stretchr/testify/require"
 )
 
-func TestEmbeddedSQLiteSubscriptionWatchdogUsesBackendOperatorsWithoutRelay(t *testing.T) {
+func TestEmbeddedSQLiteSubscriptionUsesBackendOperators(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cfg := c.InitializeConfig()
 	cfg.Backend.Type = "sqlite"
 	cfg.Sqlite.Dir = t.TempDir()
-	cfg.Nats.Port = -1
-	cfg.Nats.StoreDir = t.TempDir()
-	cfg.Nats.Cluster.Enabled = false
-	cfg.SubscriptionIdleThreshold = 20 * time.Millisecond
-	store, err := Start(ctx, cfg, testLogger{})
+	cfg.SubscriptionIdleThreshold = time.Hour // Commits must wake the subscription.
+	store, err := Start(ctx, cfg, testLogger(t))
 	require.NoError(t, err)
 	defer store.Close()
 	_, err = store.CreateBoundary(ctx, boundarymodel.Definition{Name: "sales", Placement: boundarymodel.Placement{Backend: "sqlite", Namespace: "sales"}})
@@ -52,9 +50,6 @@ func TestEmbeddedSQLiteSubscriptionWatchdogUsesBackendOperatorsWithoutRelay(t *t
 			}
 		})
 	}()
-	// Stop hint forwarding while keeping the independent subscription lease
-	// available. The idle watchdog must publish hints that deliver native matches.
-	store.notifications.Stop()
 	large := strings.Repeat("x", 2*1024*1024)
 	_, err = store.SaveEventsV2(ctx, []orisun.EventWithMapTags{
 		{EventType: "SaleAdded", Data: map[string]any{"probeId": "match-10", "amount": 10, "payload": large}},
@@ -78,7 +73,7 @@ func TestEmbeddedSQLiteSubscriptionWatchdogUsesBackendOperatorsWithoutRelay(t *t
 				require.Contains(t, event.Data, large)
 			}
 		case <-ctx.Done():
-			t.Fatal("notification outage stranded filtered events")
+			t.Fatal("a commit did not wake the subscription")
 		}
 	}
 	stopSubscription()
@@ -88,4 +83,26 @@ func TestEmbeddedSQLiteSubscriptionWatchdogUsesBackendOperatorsWithoutRelay(t *t
 	case <-ctx.Done():
 		t.Fatal("subscription did not stop")
 	}
+}
+
+func TestStartRefusesClusterSettings(t *testing.T) {
+	for name, configure := range map[string]func(*c.AppConfig){
+		"clustering":    func(cfg *c.AppConfig) { cfg.Nats.Cluster.Enabled = true },
+		"external NATS": func(cfg *c.AppConfig) { cfg.Nats.URL = "nats://localhost:4222" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := c.InitializeConfig()
+			cfg.Sqlite.Dir = t.TempDir()
+			configure(&cfg)
+			_, err := Start(t.Context(), cfg, nil)
+			require.ErrorContains(t, err, "embedded/postgrescluster")
+		})
+	}
+}
+
+func testLogger(t *testing.T) logging.Logger {
+	t.Helper()
+	logger, err := logging.ZapLogger("error")
+	require.NoError(t, err)
+	return logger
 }

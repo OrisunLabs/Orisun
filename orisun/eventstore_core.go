@@ -27,6 +27,10 @@ type EventsRetriever interface {
 
 // LockProvider owns explicit lease lifecycles for named work.
 type LockProvider interface {
+	// AcquireLock returns a lease that only one holder can have at a time. If
+	// another holder keeps the name, it may wait briefly before failing. The
+	// lease's context ends with ctx. Holders must call Release once they have
+	// stopped the work that the lease protects.
 	AcquireLock(ctx context.Context, lockName string) (LockLease, error)
 }
 

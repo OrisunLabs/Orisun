@@ -18,12 +18,10 @@ import (
 	c "github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/internal/eventstoreadapter"
 	l "github.com/OrisunLabs/Orisun/logging"
-	nats2 "github.com/OrisunLabs/Orisun/nats"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/orisun/grpcapi"
 	"github.com/goccy/go-json"
 	"github.com/google/uuid"
-	"github.com/nats-io/nats.go/jetstream"
 	_ "go.uber.org/automaxprocs" // auto-set GOMAXPROCS from cgroup CPU limit
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
@@ -46,49 +44,30 @@ import (
 	"time"
 )
 
-// ensureJetStreamStreamIsProperlySetup ensures that a JetStream stream with the given name exists.
-// If the stream doesn't exist, it creates a new one with default configuration.
-func ensureJetStreamStreamIsProperlySetup(ctx context.Context, js jetstream.JetStream, streamName string, logger l.Logger) (jetstream.Stream, error) {
-	natsStream, err := js.Stream(ctx, streamName)
-
-	if err != nil && err.Error() != jetstream.ErrStreamNotFound.Error() {
-		return nil, fmt.Errorf("failed to subscribe: %v", err)
-	}
-
-	if natsStream == nil {
-		natsStream, err = js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
-			Name:              streamName,
-			Subjects:          []string{streamName + ".>"},
-			Storage:           jetstream.MemoryStorage,
-			MaxConsumers:      -1, // Allow unlimited consumers
-			MaxAge:            24 * time.Second,
-			MaxMsgsPerSubject: 10,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to add stream: %v", err)
-		}
-		if logger.IsDebugEnabled() {
-			logger.Debugf("stream info: %v", natsStream)
-		}
-	}
-
-	return natsStream, nil
-}
-
 type Backend struct {
 	SaveEvents        orisun.EventsSaver
 	GetEvents         orisun.EventsRetriever
-	LockProvider      orisun.LockProvider
 	AdminDB           common.DB
 	SignalProvider    func(string) orisun.EventSignal
 	ProvisionBoundary boundaryprovisioning.ProvisionBoundary
 	InstallBoundary   boundaryprovisioning.InstallBoundary
 	BootstrapBoundary *boundarymodel.Definition
+	// Claim is nil when no other process can use the storage.
+	Claim orisun.StorageClaim
 }
 
-type BackendInitializer func(context.Context, c.AppConfig, jetstream.JetStream, l.Logger) (Backend, error)
+type BackendInitializer func(context.Context, c.AppConfig, l.Logger) (Backend, error)
 
-func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initializeBackend BackendInitializer) {
+// Coordination is a running coordinator that the server health-checks and closes.
+type Coordination interface {
+	orisun.Coordinator
+	HealthCheck(context.Context) error
+	Close()
+}
+
+type CoordinationInitializer func(context.Context, c.AppConfig, l.Logger) (Coordination, error)
+
+func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initializeCoordination CoordinationInitializer, initializeBackend BackendInitializer) {
 	if AppLogger.IsDebugEnabled() {
 		AppLogger.Debugf("config: %v", config)
 	}
@@ -114,18 +93,20 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// Initialize NATS
-	natsRuntime, err := nats2.Start(ctx, config.Nats, AppLogger)
+	coordination, err := initializeCoordination(ctx, config, AppLogger)
 	if err != nil {
-		AppLogger.Fatalf("Failed to initialize NATS: %v", err)
+		AppLogger.Fatalf("Failed to initialize coordination: %v", err)
 	}
-	defer natsRuntime.Close()
-	js := natsRuntime.JetStream
+	defer coordination.Close()
 
-	backend, err := initializeBackend(ctx, config, js, AppLogger)
+	backend, err := initializeBackend(ctx, config, AppLogger)
 	if err != nil {
 		AppLogger.Fatalf("Failed to initialize backend: %v", err)
 	}
+	if backend.Claim != nil {
+		defer backend.Claim.Close()
+	}
+	coordinator := orisun.RequireClaim(coordination, backend.Claim)
 
 	// Initialize EventStore
 	eventStore := orisun.InitializeEventStore(
@@ -133,16 +114,15 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		config,
 		backend.SaveEvents,
 		backend.GetEvents,
-		backend.LockProvider,
 		backend.AdminDB,
-		js,
+		coordinator,
 		AppLogger,
 	)
 	if err := eventStore.EnableBoundaryActivationGate(config.Admin.Boundary); err != nil {
 		AppLogger.Fatalf("Failed to enable boundary activation gate: %v", err)
 	}
 
-	notificationManager := orisun.StartNotificationRelays(ctx, js.Conn(), backend.SignalProvider, AppLogger)
+	notificationManager := orisun.StartNotificationRelays(ctx, coordinator, backend.SignalProvider, AppLogger)
 	defer func() {
 		cancel()
 		notificationManager.Stop()
@@ -244,32 +224,15 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 	}
 
 	// Start projectors
-	pubsubStreamName := "ORISUN-ADMIN"
-	var jetStreamPublishFunction = func(ctx context.Context, req *common.PublishRequest) error {
+	publishAdminMessage := func(ctx context.Context, req *common.PublishRequest) error {
 		if AppLogger.IsDebugEnabled() {
-			AppLogger.Debugf("Publishing to jetstream: %v", req)
+			AppLogger.Debugf("Publishing admin message: %v", req)
 		}
-
-		_, err := ensureJetStreamStreamIsProperlySetup(ctx, js, pubsubStreamName, AppLogger)
-		if err != nil {
-			return err
-		}
-
 		data, err := json.Marshal(req)
 		if err != nil {
 			return err
 		}
-
-		res, err := js.Publish(ctx, pubsubStreamName+"."+req.Subject, data)
-		if err != nil {
-			AppLogger.Errorf("Failed to publish to pubsub: %v", err)
-			return err
-		}
-
-		if AppLogger.IsDebugEnabled() {
-			AppLogger.Debugf("Published to jetstream: %v", res)
-		}
-		return nil
+		return coordinator.PublishAdminMessage(ctx, req.Subject, data)
 	}
 
 	getUserCount := func(ctx context.Context) (user_count.UserCountReadModel, error) {
@@ -299,7 +262,7 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		backend.AdminDB.UpdateProjectorPosition,
 		eventStore.SubscribeToAllEvents,
 		getUserCount,
-		jetStreamPublishFunction,
+		publishAdminMessage,
 		backend.AdminDB.SaveUsersCount,
 		AppLogger,
 	)
@@ -310,7 +273,7 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		backend.AdminDB.UpdateProjectorPosition,
 		eventStore.SubscribeToAllEvents,
 		getEventCount,
-		jetStreamPublishFunction,
+		publishAdminMessage,
 		backend.AdminDB.SaveEventCount,
 		AppLogger,
 	)
@@ -372,7 +335,14 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		backend.AdminDB,
 		backend.SaveEvents,
 		backend.GetEvents,
-		natsRuntime.HealthCheck,
+		func(ctx context.Context) error {
+			if backend.Claim != nil {
+				if _, err := backend.Claim.Held(); err != nil {
+					return err
+				}
+			}
+			return coordination.HealthCheck(ctx)
+		},
 		AppLogger,
 	)
 }
@@ -725,7 +695,7 @@ func startGRPCServer(
 	adminDB common.DB,
 	boundarySaver orisun.EventsSaver,
 	boundaryReader orisun.EventsRetriever,
-	natsHealthCheck func(context.Context) error,
+	coordinationHealthCheck func(context.Context) error,
 	logger l.Logger,
 ) {
 	// Initialize OpenTelemetry
@@ -843,8 +813,8 @@ func startGRPCServer(
 
 	healthProbes := []grpcHealthProbe{
 		{
-			name:  "JetStream",
-			check: natsHealthCheck,
+			name:  "coordination",
+			check: coordinationHealthCheck,
 		},
 		{
 			name: "durable storage",

@@ -250,6 +250,36 @@ func (c *AppConfig) BackendType() string {
 	return c.Backend.Type
 }
 
+// UsesNATS reports whether the configuration connects this server to other
+// processes through NATS.
+func (c *AppConfig) UsesNATS() bool {
+	return c.Nats.Cluster.Enabled || strings.TrimSpace(c.Nats.URL) != ""
+}
+
+// RequireSingleNode rejects settings that a server without NATS would silently
+// ignore, leaving nodes that look clustered but do not coordinate. instead says
+// what to do for a cluster.
+func (c *AppConfig) RequireSingleNode(name, instead string) error {
+	if !c.UsesNATS() {
+		return nil
+	}
+	return fmt.Errorf(
+		"%s runs as a single node without NATS, but ORISUN_NATS_CLUSTER_ENABLED or ORISUN_NATS_URL is set; %s",
+		name, instead,
+	)
+}
+
+// RequireCluster rejects a clustered server that no other node could reach.
+func (c *AppConfig) RequireCluster(name, instead string) error {
+	if c.UsesNATS() {
+		return nil
+	}
+	return fmt.Errorf(
+		"%s coordinates nodes through NATS; set ORISUN_NATS_CLUSTER_ENABLED=true or ORISUN_NATS_URL, or %s",
+		name, instead,
+	)
+}
+
 func validateConfig(config AppConfig) error {
 	switch config.Backend.Type {
 	case "", "postgres":

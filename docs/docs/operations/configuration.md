@@ -33,7 +33,6 @@ For SQLite, set:
 | `ORISUN_SQLITE_IN_MEMORY` | `false` | Keep all SQLite databases in RAM for the store lifetime; ignore the database directory. |
 | `ORISUN_SQLITE_DIR` | `./data/orisun/sqlite` | Directory for per-boundary SQLite database files. |
 | `ORISUN_SQLITE_SYNCHRONOUS` | `FULL` | Recommended SQLite durability mode. Use `NORMAL` only when you explicitly accept the power-loss durability tradeoff. |
-| `ORISUN_NATS_CLUSTER_ENABLED` | `false` | Must stay `false` for SQLite. |
 
 ## Boundary management
 
@@ -85,7 +84,7 @@ restored storage in the current format, call `CreateBoundary` with its placement
 | `ORISUN_ADMIN_PASSWORD` | `changeit` | Bootstrap admin password. |
 | `ORISUN_AUTH_SESSION_TTL` | `24h` | Inactivity timeout for `x-auth-token` sessions. Successful token use renews the deadline. Must be greater than zero. |
 | `ORISUN_LOGGING_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARN`, or `ERROR`. |
-| `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` | `10s` | Positive silence threshold since a subscription last received a hint; its watchdog publishes a NATS hint at expiry. No periodic backend reads. |
+| `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` | `10s` | Positive silence threshold since a subscription last received a hint; at expiry the subscription checks the backend for events it may have missed. |
 
 ## SQLite settings
 
@@ -97,7 +96,7 @@ and projector state. Embedded Go applications can set
 This mode is ephemeral: closing the store or restarting the process discards all
 SQLite state. Create application boundaries again after starting a fresh store.
 Each embedded store has independent databases, even when names and directories
-match. SQLite remains single-node only; NATS clustering is rejected.
+match. SQLite remains single-node only.
 
 Memory mode ignores `ORISUN_SQLITE_DIR` and creates no SQLite files. Each event
 or metadata database uses one connection shared by reads and writes, so reads
@@ -105,8 +104,6 @@ and writes serialize within that database. `ORISUN_SQLITE_READ_POOL_SIZE`,
 `ORISUN_SQLITE_MMAP_SIZE`, and `ORISUN_SQLITE_WAL_AUTO_CHECKPOINT` do not apply;
 journals and temporary storage stay in memory regardless of `TEMP_STORE`.
 `SYNCHRONOUS` cannot provide restart or power-loss durability in this mode.
-The setting controls SQLite storage; embedded NATS still has its separately
-configured `ORISUN_NATS_STORE_DIR`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -119,7 +116,7 @@ configured `ORISUN_NATS_STORE_DIR`.
 | `ORISUN_SQLITE_MMAP_SIZE` | `0` | SQLite `PRAGMA mmap_size` override in bytes. `0` leaves the SQLite default unchanged. |
 | `ORISUN_SQLITE_WAL_AUTO_CHECKPOINT` | `0` | WAL auto-checkpoint threshold in pages. `0` leaves the SQLite default unchanged. |
 | `ORISUN_SQLITE_TEMP_STORE` | `MEMORY` | SQLite temp-store mode. |
-| `ORISUN_SQLITE_PUBLISHER_WAKE_DELAY` | `5ms` | Coalesce notification relay wake-ups after SQLite commits. Set `0s` for immediate wake-ups; idle watchdog hints recover missed signals while NATS is healthy. |
+| `ORISUN_SQLITE_PUBLISHER_WAKE_DELAY` | `5ms` | Coalesce notification relay wake-ups after SQLite commits. Set `0s` for immediate wake-ups; idle watchdog hints recover missed signals. |
 | `ORISUN_SQLITE_GC_MAX_BATCH_REQUESTS` | `128` | Maximum save requests flushed by one SQLite group-commit batch. All SDK save methods use the same V2 RPC. |
 | `ORISUN_SQLITE_GC_MAX_BATCH_EVENTS` | `1024` | Maximum events flushed by one SQLite group-commit batch. A request that would exceed the cap is carried to the next flush. |
 | `ORISUN_SQLITE_GC_MAX_DELAY` | `0s` | Optional wait to fill a SQLite group-commit batch. `0s` keeps batching opportunistic. |
@@ -152,6 +149,10 @@ Orisun uses per-boundary group commit plus separate PostgreSQL pools for writes,
 
 ## NATS settings
 
+These settings apply to `orisun-pg-cluster` and `embedded/postgrescluster`. The
+single-node binaries ignore them, except that they refuse to start when
+`ORISUN_NATS_URL` is set.
+
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ORISUN_NATS_URL` | empty | External JetStream-enabled NATS URL. When set, Orisun connects to it instead of starting embedded NATS. |
@@ -164,7 +165,7 @@ Orisun uses per-boundary group commit plus separate PostgreSQL pools for writes,
 Core NATS carries empty transient hints without stream retention or replicas.
 NATS listeners use the client’s default bounded pending queue; each drain keeps
 one coalesced pending wake-up.
-JetStream remains required for leases and admin messaging. Idle watchdog hints
+JetStream is required for leases and admin messaging. Idle watchdog hints
 trigger ordinary backend drains, so tune the threshold against notification and
 backend read load. Healthy NATS is required for ongoing subscription delivery.
 
@@ -201,4 +202,4 @@ backend read load. Healthy NATS is required for ongoing subscription delivery.
 | `ORISUN_NATS_CLUSTER_PASSWORD` | `password@1` |
 | `ORISUN_NATS_CLUSTER_TIMEOUT` | `1800s` |
 
-Clustered Orisun deployments require the PostgreSQL backend. SQLite startup fails when `ORISUN_NATS_CLUSTER_ENABLED=true`.
+Clustered deployments run `orisun-pg-cluster`, which requires `ORISUN_NATS_CLUSTER_ENABLED=true` or `ORISUN_NATS_URL`. `orisun-pg` and `orisun-sqlite` refuse to start when either is set.

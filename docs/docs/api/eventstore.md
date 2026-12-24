@@ -1009,7 +1009,7 @@ For `SaveEventsV2`, construct one observation from the exact combined criteria s
 ## CatchUpSubscribeToEvents
 
 Subscriptions read matching events from the backend throughout their lifetime.
-NATS boundary hints trigger reads; a subscription-owned idle watchdog recovers
+Commit hints trigger reads; a subscription-owned idle watchdog recovers
 missed hints. The backend evaluates the complete query for both historical and
 new events. See [Delivery Guarantees](../concepts/delivery-guarantees).
 
@@ -1020,10 +1020,11 @@ matches. An explicit `after_position` is exclusive: the event at that position
 is not replayed. The delivery cursor advances only after successful delivery.
 
 Only one active subscription may use the same boundary and subscriber-name
-pair. Orisun holds a renewable JetStream lease for the complete catch-up and
-live lifetime. Closing the stream releases it immediately; if the subscriber
-or server disappears before cleanup completes, another subscriber can reclaim
-the lease after its 15-second expiry. Reuse a subscriber name for failover of
+pair. Orisun holds a lease on the name for the complete catch-up and live lifetime.
+Closing the stream releases it. A second subscription waits briefly for that
+release, then fails with `ALREADY_EXISTS`, which is safe to retry. In a cluster, if
+a server disappears before cleanup completes, another subscriber can reclaim the
+lease after its 15-second expiry. Reuse a subscriber name for failover of
 the same logical consumer, and use distinct names for consumers that should run
 concurrently.
 

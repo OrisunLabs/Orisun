@@ -1,4 +1,4 @@
-package orisun
+package nats
 
 import (
 	"context"

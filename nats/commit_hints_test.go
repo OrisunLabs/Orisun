@@ -1,10 +1,9 @@
-//go:build !orisun_embedded
-
-package orisun
+package nats
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,25 +12,25 @@ import (
 
 	coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"github.com/OrisunLabs/Orisun/orisun"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSubscriptionHintsReadBackendPayloadAndCleanUpListener(t *testing.T) {
-	js := dynamicBoundaryTestNATS(t, false)
-	store := NewEventStoreServer(js, nil, nil, newContextOnlyLockProvider(), nil, noopLogger{})
-	store.subscriptionIdleThreshold = time.Hour // This test must use a hint.
-	require.NoError(t, store.EnsureBoundary(t.Context(), "orders"))
+	js := testJetStream(t, false)
 	backend := &fakeRetriever{}
 	firstRead := make(chan struct{})
 	var once sync.Once
-	store.getEventsFn = subscriptionReadFunc(func(ctx context.Context, req *GetEventsRequest) (ReadEventBatch, error) {
+	store := newHintStore(js, contextLocks{}, time.Hour, readFunc(func(ctx context.Context, req *orisun.GetEventsRequest) (orisun.ReadEventBatch, error) {
 		// Listener must already exist before the initial storage snapshot.
 		require.Equal(t, 1, js.Conn().NumSubscriptions())
 		batch, err := backend.GetBatch(ctx, req)
 		once.Do(func() { close(firstRead) })
 		return batch, err
-	})
+	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
@@ -51,9 +50,9 @@ func TestSubscriptionHintsReadBackendPayloadAndCleanUpListener(t *testing.T) {
 		t.Fatal("initial read did not start")
 	}
 	large := strings.Repeat("x", 2*1024*1024)
-	backend.add(ReadEvent{CommitPosition: 1, PreparePosition: 1, Data: large}, ReadEvent{CommitPosition: 1, PreparePosition: 2, Data: "storage"})
+	backend.add(orisun.ReadEvent{CommitPosition: 1, PreparePosition: 1, Data: large}, orisun.ReadEvent{CommitPosition: 1, PreparePosition: 2, Data: "storage"})
 	// Neither this payload nor a NATS sequence becomes an event or a cursor.
-	err := js.Conn().Publish(GetNotificationSubjectName("orders"), []byte("not an event"))
+	err := js.Conn().Publish(CommitHintSubject("orders"), []byte("not an event"))
 	require.NoError(t, err)
 	select {
 	case err := <-result:
@@ -77,14 +76,13 @@ func TestSubscriptionHintsReadBackendPayloadAndCleanUpListener(t *testing.T) {
 func TestSubscriptionDoesNotPollBackendWhenNATSIsUnavailable(t *testing.T) {
 	backend := &fakeRetriever{}
 	var reads atomic.Int32
-	js := dynamicBoundaryTestNATS(t, false)
+	js := testJetStream(t, false)
 	js.Conn().Close()
-	store := &EventStore{js: js, lockProvider: newContextOnlyLockProvider(), logger: noopLogger{}, subscriptionIdleThreshold: 10 * time.Millisecond}
-	store.getEventsFn = subscriptionReadFunc(func(ctx context.Context, req *GetEventsRequest) (ReadEventBatch, error) {
+	store := newHintStore(js, contextLocks{}, 10*time.Millisecond, readFunc(func(ctx context.Context, req *orisun.GetEventsRequest) (orisun.ReadEventBatch, error) {
 		batch, err := backend.GetBatch(ctx, req)
 		reads.Add(1)
 		return batch, err
-	})
+	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
@@ -92,7 +90,7 @@ func TestSubscriptionDoesNotPollBackendWhenNATSIsUnavailable(t *testing.T) {
 	go func() {
 		result <- store.SubscribeToAllEvents(ctx, coreeventstore.SubscribeRequest{Boundary: "orders", SubscriberName: "unavailable", AfterPosition: &coreeventstore.Position{}}, func(_ context.Context, event coreeventstore.ReadEvent) error { delivered <- event; return nil })
 	}()
-	backend.add(ReadEvent{CommitPosition: 1, PreparePosition: 1})
+	backend.add(orisun.ReadEvent{CommitPosition: 1, PreparePosition: 1})
 	select {
 	case <-delivered:
 		t.Fatal("backend delivery bypassed NATS")
@@ -104,12 +102,10 @@ func TestSubscriptionDoesNotPollBackendWhenNATSIsUnavailable(t *testing.T) {
 }
 
 func TestSubscriptionIdleWatchdogPublishesHintAndDeliversFromBackend(t *testing.T) {
-	js := dynamicBoundaryTestNATS(t, false)
+	js := testJetStream(t, false)
 	backend := &fakeRetriever{}
-	store := NewEventStoreServer(js, nil, backend, newContextOnlyLockProvider(), nil, noopLogger{})
-	store.subscriptionIdleThreshold = 50 * time.Millisecond
 	hints := make(chan *natsgo.Msg, 1)
-	observer, err := js.Conn().Subscribe(GetNotificationSubjectName("orders"), func(msg *natsgo.Msg) {
+	observer, err := js.Conn().Subscribe(CommitHintSubject("orders"), func(msg *natsgo.Msg) {
 		select {
 		case hints <- msg:
 		default:
@@ -120,11 +116,11 @@ func TestSubscriptionIdleWatchdogPublishesHintAndDeliversFromBackend(t *testing.
 	require.NoError(t, js.Conn().FlushTimeout(time.Second))
 	firstRead := make(chan struct{})
 	var once sync.Once
-	store.getEventsFn = subscriptionReadFunc(func(ctx context.Context, req *GetEventsRequest) (ReadEventBatch, error) {
+	store := newHintStore(js, contextLocks{}, 50*time.Millisecond, readFunc(func(ctx context.Context, req *orisun.GetEventsRequest) (orisun.ReadEventBatch, error) {
 		batch, err := backend.GetBatch(ctx, req)
 		once.Do(func() { close(firstRead) })
 		return batch, err
-	})
+	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
@@ -148,7 +144,7 @@ func TestSubscriptionIdleWatchdogPublishesHintAndDeliversFromBackend(t *testing.
 	case <-time.After(time.Second):
 		t.Fatal("startup ping missing")
 	}
-	backend.add(ReadEvent{CommitPosition: 1, PreparePosition: 1})
+	backend.add(orisun.ReadEvent{CommitPosition: 1, PreparePosition: 1})
 	select {
 	case hint := <-hints:
 		require.Empty(t, hint.Data)
@@ -165,8 +161,8 @@ func TestSubscriptionIdleWatchdogPublishesHintAndDeliversFromBackend(t *testing.
 
 func TestSubscriptionHintActivityUsesReceiptAndIsIndependentPerSubscriber(t *testing.T) {
 	start := time.Now()
-	active := newSubscriptionHintActivity()
-	idle := newSubscriptionHintActivity()
+	active := newHintActivity()
+	idle := newHintActivity()
 	active.received(start)
 	idle.received(start)
 	active.received(start.Add(900 * time.Millisecond))
@@ -178,16 +174,15 @@ func TestSubscriptionHintActivityUsesReceiptAndIsIndependentPerSubscriber(t *tes
 }
 
 func TestSubscriptionNameLeaseExclusivitySurvivesNotificationOutage(t *testing.T) {
-	js := dynamicBoundaryTestJetStream(t)
-	locks, err := NewJetStreamLockProvider(t.Context(), js, noopLogger{})
+	js := testJetStream(t, true)
+	locks, err := NewJetStreamLockProvider(t.Context(), js, testLogger{})
 	require.NoError(t, err)
 	read := make(chan struct{})
 	var once sync.Once
-	store := &EventStore{js: js, lockProvider: locks, logger: noopLogger{}}
-	store.getEventsFn = subscriptionReadFunc(func(context.Context, *GetEventsRequest) (ReadEventBatch, error) {
+	store := newHintStore(js, locks, time.Hour, readFunc(func(context.Context, *orisun.GetEventsRequest) (orisun.ReadEventBatch, error) {
 		once.Do(func() { close(read) })
 		return nil, nil
-	})
+	}))
 	request := coreeventstore.SubscribeRequest{Boundary: "orders", SubscriberName: "exclusive"}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -210,12 +205,12 @@ func TestSubscriptionNameLeaseExclusivitySurvivesNotificationOutage(t *testing.T
 }
 
 func TestSubscriptionReconnectResumesFromApplicationCheckpoint(t *testing.T) {
-	js := dynamicBoundaryTestJetStream(t)
-	locks, err := NewJetStreamLockProvider(t.Context(), js, noopLogger{})
+	js := testJetStream(t, true)
+	locks, err := NewJetStreamLockProvider(t.Context(), js, testLogger{})
 	require.NoError(t, err)
 	backend := &fakeRetriever{}
-	backend.add(ReadEvent{CommitPosition: 1, PreparePosition: 1}, ReadEvent{CommitPosition: 1, PreparePosition: 2})
-	store := NewEventStoreServer(js, nil, backend, locks, nil, noopLogger{})
+	backend.add(orisun.ReadEvent{CommitPosition: 1, PreparePosition: 1}, orisun.ReadEvent{CommitPosition: 1, PreparePosition: 2})
+	store := newHintStore(js, locks, time.Hour, backend)
 	require.NoError(t, store.EnsureBoundary(t.Context(), "orders"))
 	stop := errors.New("disconnect")
 	request := coreeventstore.SubscribeRequest{Boundary: "orders", SubscriberName: "resume", AfterPosition: &coreeventstore.Position{}}
@@ -237,17 +232,15 @@ func TestSubscriptionReconnectResumesFromApplicationCheckpoint(t *testing.T) {
 }
 
 func TestCoreNotificationListenerRecoversAfterConnectionReconnect(t *testing.T) {
-	js := dynamicBoundaryTestNATS(t, false)
+	js := testJetStream(t, false)
 	backend := &fakeRetriever{}
-	store := NewEventStoreServer(js, nil, backend, newContextOnlyLockProvider(), nil, noopLogger{})
-	store.subscriptionIdleThreshold = time.Hour
 	firstRead := make(chan struct{})
 	var once sync.Once
-	store.getEventsFn = subscriptionReadFunc(func(ctx context.Context, req *GetEventsRequest) (ReadEventBatch, error) {
+	store := newHintStore(js, contextLocks{}, time.Hour, readFunc(func(ctx context.Context, req *orisun.GetEventsRequest) (orisun.ReadEventBatch, error) {
 		batch, err := backend.GetBatch(ctx, req)
 		once.Do(func() { close(firstRead) })
 		return batch, err
-	})
+	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
@@ -261,7 +254,7 @@ func TestCoreNotificationListenerRecoversAfterConnectionReconnect(t *testing.T) 
 	}
 	reconnected := js.Conn().StatusChanged(natsgo.CONNECTED)
 	defer js.Conn().RemoveStatusListener(reconnected)
-	backend.add(ReadEvent{CommitPosition: 1, PreparePosition: 1})
+	backend.add(orisun.ReadEvent{CommitPosition: 1, PreparePosition: 1})
 	require.NoError(t, js.Conn().ForceReconnect())
 	select {
 	case <-reconnected:
@@ -280,8 +273,8 @@ func TestCoreNotificationListenerRecoversAfterConnectionReconnect(t *testing.T) 
 }
 
 func TestSubscriptionNotificationBurstCoalescesWithoutSlowConsumerDrops(t *testing.T) {
-	js := dynamicBoundaryTestNATS(t, false)
-	store := &EventStore{js: js}
+	js := testJetStream(t, false)
+	hints := &commitHints{conn: js.Conn(), logger: testLogger{}}
 	errorsReceived := make(chan error, 1)
 	js.Conn().SetErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		select {
@@ -289,20 +282,18 @@ func TestSubscriptionNotificationBurstCoalescesWithoutSlowConsumerDrops(t *testi
 		default:
 		}
 	})
-	drain := newSubscriptionDrain(nil, "orders", nil, nil, nil, nil)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var first, cleanup sync.Once
 	defer cleanup.Do(func() { close(release) })
 	var callbacks atomic.Int32
-	listener, err := store.openSubscriptionNotifications(t.Context(), "orders", func() {
+	listener, err := hints.listen(t.Context(), "orders", func() {
 		first.Do(func() { close(entered); <-release })
-		drain.wake()
 		callbacks.Add(1)
 	})
 	require.NoError(t, err)
 	defer listener.Unsubscribe()
-	require.NoError(t, js.Conn().Publish(GetNotificationSubjectName("orders"), nil))
+	require.NoError(t, js.Conn().Publish(CommitHintSubject("orders"), nil))
 	select {
 	case <-entered:
 	case <-time.After(time.Second):
@@ -311,7 +302,7 @@ func TestSubscriptionNotificationBurstCoalescesWithoutSlowConsumerDrops(t *testi
 	// Delay the callback while a burst arrives, as scheduling pressure can do.
 	const burst = 1000
 	for range burst {
-		require.NoError(t, js.Conn().Publish(GetNotificationSubjectName("orders"), nil))
+		require.NoError(t, js.Conn().Publish(CommitHintSubject("orders"), nil))
 	}
 	require.NoError(t, js.Conn().FlushTimeout(time.Second))
 	pending, _, err := listener.Pending()
@@ -323,5 +314,175 @@ func TestSubscriptionNotificationBurstCoalescesWithoutSlowConsumerDrops(t *testi
 	require.NoError(t, err)
 	require.Zero(t, dropped)
 	require.Empty(t, errorsReceived)
-	require.Len(t, drain.pending, 1, "coalescing belongs to the drain wake-up channel")
+}
+
+// Every process relays its own commits. A subscription must be woken by a
+// commit on any of them, without the relays coordinating ownership.
+func TestNotificationRelaysOnEveryNodeWakeRemoteSubscriptions(t *testing.T) {
+	server := startTestNATS(t, false)
+	subscriber := connectTestNATS(t, server)
+	hints := make(chan struct{}, 16)
+	listener, err := subscriber.Subscribe(CommitHintSubject("orders"), func(msg *natsgo.Msg) {
+		if len(msg.Data) != 0 {
+			t.Error("no event data, IDs, metadata, or positions may reach NATS")
+		}
+		hints <- struct{}{}
+	})
+	require.NoError(t, err)
+	defer listener.Unsubscribe()
+	require.NoError(t, subscriber.Flush())
+	waitForHint := func(reason string) {
+		t.Helper()
+		select {
+		case <-hints:
+		case <-time.After(2 * time.Second):
+			t.Fatal(reason)
+		}
+	}
+
+	var nodes []*orisun.CommitNotifier
+	for range 2 {
+		notifier := orisun.NewCommitNotifier(0)
+		manager := orisun.StartNotificationRelays(t.Context(), &commitHints{conn: connectTestNATS(t, server), logger: testLogger{}}, notifier.Signal, testLogger{})
+		defer manager.Stop()
+		require.NoError(t, manager.StartBoundary("orders"))
+		waitForHint("relay did not publish its startup hint")
+		nodes = append(nodes, notifier)
+	}
+	for i, node := range nodes {
+		node.Notify("orders")
+		waitForHint(fmt.Sprintf("commit on node %d was not relayed", i))
+	}
+	require.Empty(t, hints, "one commit must not be relayed by other nodes")
+}
+
+func TestCoordinatorPublishesAdminMessages(t *testing.T) {
+	coordinator, err := StartCoordinator(t.Context(), testNatsConfig(t), time.Second, testLogger{})
+	require.NoError(t, err)
+	defer coordinator.Close()
+	received := make(chan *natsgo.Msg, 1)
+	listener, err := coordinator.Conn.Subscribe("ORISUN-ADMIN.>", func(msg *natsgo.Msg) { received <- msg })
+	require.NoError(t, err)
+	defer listener.Unsubscribe()
+	require.NoError(t, coordinator.Conn.Flush())
+	require.NoError(t, coordinator.PublishAdminMessage(t.Context(), "counts", []byte("7")))
+	select {
+	case msg := <-received:
+		require.Equal(t, "ORISUN-ADMIN.counts", msg.Subject)
+		require.Equal(t, "7", string(msg.Data))
+	case <-time.After(2 * time.Second):
+		t.Fatal("admin message was not published")
+	}
+}
+
+func TestCoordinatorRequiresPositiveIdleThreshold(t *testing.T) {
+	_, err := StartCoordinator(t.Context(), testNatsConfig(t), 0, testLogger{})
+	require.ErrorContains(t, err, "positive notification idle threshold")
+}
+
+// hintCoordinator pairs NATS hints with a chosen lock provider, so hint tests
+// can run without JetStream.
+type hintCoordinator struct {
+	orisun.LockProvider
+	*commitHints
+	*adminMessages
+}
+
+func newHintStore(js jetstream.JetStream, locks orisun.LockProvider, idleThreshold time.Duration, reader orisun.EventsRetriever) *orisun.EventStore {
+	coordinator := hintCoordinator{
+		LockProvider: locks,
+		commitHints:  &commitHints{conn: js.Conn(), idleThreshold: idleThreshold, logger: testLogger{}},
+	}
+	return orisun.NewEventStoreServer(coordinator, nil, reader, nil, testLogger{})
+}
+
+type contextLocks struct{}
+
+func (contextLocks) AcquireLock(ctx context.Context, _ string) (orisun.LockLease, error) {
+	return contextLease{ctx}, nil
+}
+
+type contextLease struct{ ctx context.Context }
+
+func (l contextLease) Context() context.Context    { return l.ctx }
+func (l contextLease) Check(context.Context) error { return l.ctx.Err() }
+func (l contextLease) Release()                    {}
+
+type readFunc func(context.Context, *orisun.GetEventsRequest) (orisun.ReadEventBatch, error)
+
+func (f readFunc) GetBatch(ctx context.Context, req *orisun.GetEventsRequest) (orisun.ReadEventBatch, error) {
+	return f(ctx, req)
+}
+
+func (readFunc) GetLatestByCriteria(context.Context, orisun.LatestByCriteriaQuery) (orisun.LatestByCriteriaBatch, error) {
+	return orisun.LatestByCriteriaBatch{}, errors.New("unexpected latest-by-criteria read")
+}
+
+// fakeRetriever serves inclusive forward reads over in-memory events.
+type fakeRetriever struct {
+	readFunc
+	mu     sync.Mutex
+	events orisun.ReadEventBatch
+}
+
+func (r *fakeRetriever) add(events ...orisun.ReadEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, events...)
+}
+
+func (r *fakeRetriever) GetBatch(_ context.Context, req *orisun.GetEventsRequest) (orisun.ReadEventBatch, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if req.Direction != orisun.Direction_ASC {
+		return nil, errors.New("unexpected backward read")
+	}
+	var batch orisun.ReadEventBatch
+	for _, event := range r.events {
+		position := &orisun.Position{CommitPosition: event.CommitPosition, PreparePosition: event.PreparePosition}
+		if req.FromPosition != nil && orisun.ComparePositions(position, req.FromPosition) == orisun.IsLessThan {
+			continue
+		}
+		if batch = append(batch, event); uint32(len(batch)) >= req.Count {
+			break
+		}
+	}
+	return batch, nil
+}
+
+func testJetStream(t *testing.T, enabled bool) jetstream.JetStream {
+	t.Helper()
+	js, err := jetstream.New(connectTestNATS(t, startTestNATS(t, enabled)))
+	require.NoError(t, err)
+	return js
+}
+
+func startTestNATS(t *testing.T, enableJetStream bool) *natsserver.Server {
+	t.Helper()
+	server, err := natsserver.NewServer(&natsserver.Options{
+		ServerName: "orisun-commit-hints-test",
+		Port:       -1,
+		JetStream:  enableJetStream,
+		StoreDir:   t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("create NATS server: %v", err)
+	}
+	go server.Start()
+	if !server.ReadyForConnections(5 * time.Second) {
+		server.Shutdown()
+		t.Fatal("NATS server did not become ready")
+	}
+	t.Cleanup(server.Shutdown)
+	return server
+}
+
+func connectTestNATS(t *testing.T, server *natsserver.Server) *natsgo.Conn {
+	t.Helper()
+	connection, err := natsgo.Connect("", natsgo.InProcessServer(server))
+	if err != nil {
+		t.Fatalf("connect to NATS: %v", err)
+	}
+	t.Cleanup(connection.Close)
+	return connection
 }

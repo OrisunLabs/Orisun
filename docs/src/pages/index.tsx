@@ -53,7 +53,7 @@ const outcomes = [
     label: 'Reaction',
     title: 'Recover and continue from every commit',
     description:
-      'Consumer checkpoints and ordered backend reads support replay. Core NATS hints and idle watchdogs wake subscriptions while NATS is healthy.',
+      'Consumer checkpoints and ordered backend reads support replay. Commit hints and idle watchdogs wake subscriptions.',
   },
 ];
 
@@ -84,7 +84,7 @@ const flow: FlowStep[] = [
   ['1', 'Read the evidence', 'Read each required context and retain its complete query and latest matching position.'],
   ['2', 'Make the decision', 'Apply business rules in application code and produce the next events.'],
   ['3', 'Validate and commit', 'Save only if the same declared event subset is still at the expected position.'],
-  ['4', 'Deliver the result', 'Deliver matching events through ordered backend reads, triggered by Core NATS hints.'],
+  ['4', 'Deliver the result', 'Deliver matching events through ordered backend reads, triggered by commit hints.'],
 ];
 
 const backends = [
@@ -408,16 +408,16 @@ export default function Home(): ReactNode {
         <section id="architecture" className="section">
           <div className={clsx('container', styles.architectureGrid)}>
             <div className={styles.architectureMedia} data-scale-reveal>
-              <img src={diagramUrl} alt="Command checks, durable storage, and Core NATS subscription hints" />
+              <img src={diagramUrl} alt="Command checks, durable storage, and subscription hints" />
             </div>
             <div className={styles.architectureCopy}>
               <span className={styles.eyebrow}>Built as one system</span>
               <h2>The durable log and delivery path share one ordering contract.</h2>
               <p>
-                Storage remains the source of truth. Core NATS carries empty wake-up hints;
-                subscriptions read every event from the backend. Consumers persist their own
-                checkpoints and handle ordered, at-least-once replay. JetStream provides leases
-                and admin messaging.
+                Storage remains the source of truth. Empty hints wake subscriptions,
+                which read every event from the backend. Consumers persist their own
+                checkpoints and handle ordered, at-least-once replay. Clusters
+                coordinate through NATS; a single node needs nothing else.
               </p>
               <ul>
                 <li>Transactional event writes and context checks</li>
@@ -508,8 +508,8 @@ export default function Home(): ReactNode {
               <span className={styles.eyebrow}>Start locally</span>
               <h2>A complete event database in one SQLite container.</h2>
               <p>
-                Run the event log, context checks, subscriptions, admin state, and embedded
-                NATS together. The same EventStore API carries forward to every backend.
+                Run the event log, context checks, subscriptions, and admin state
+                together. The same EventStore API carries forward to every backend.
               </p>
               <div className={styles.actions}>
                 <Link className="button button--primary button--lg" to="/docs/getting-started">

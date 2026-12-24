@@ -165,7 +165,6 @@ func TestEventStoreMetricsAreDisabledByDefault(t *testing.T) {
 		&metricsSaver{},
 		nil,
 		nil,
-		nil,
 		noopLogger{},
 	)
 

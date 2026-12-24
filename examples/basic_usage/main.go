@@ -10,8 +10,6 @@ import (
 	coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
-	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 func main() {
@@ -24,21 +22,10 @@ func main() {
 
 	logger := logging.InitializeDefaultLogger(config.Logging)
 
-	// Bring your own JetStream-enabled NATS server.
-	conn, err := natsgo.Connect("nats://localhost:4222")
-	if err != nil {
-		logger.Fatalf("Failed to connect to NATS: %v", err)
-	}
-	defer conn.Close()
-	jetStream, err := jetstream.New(conn)
-	if err != nil {
-		logger.Fatalf("Failed to create JetStream context: %v", err)
-	}
-
 	// Initialize database connection
 	config.Postgres.User = "postgres"
 	config.Postgres.Password = "password@1"
-	store, err := embeddedpg.Start(ctx, config, logger, embeddedpg.WithJetStream(jetStream))
+	store, err := embeddedpg.Start(ctx, config, logger)
 	if err != nil {
 		logger.Fatalf("Failed to start embedded Orisun: %v", err)
 	}

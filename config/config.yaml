@@ -97,6 +97,7 @@ grpc:
     keyFile: ${ORISUN_GRPC_TLS_KEY_FILE:/etc/orisun/tls/server.key}
     caFile: ${ORISUN_GRPC_TLS_CA_FILE:/etc/orisun/tls/ca.crt}               # Optional: for client certificate authentication
     clientAuthRequired: ${ORISUN_GRPC_TLS_CLIENT_AUTH_REQUIRED:false}      # Require client certificates
+# Used by orisun-pg-cluster only. Single-node binaries contain no NATS.
 nats:
   # When set, Orisun connects to this JetStream-enabled NATS server instead of starting embedded NATS.
   url: ${ORISUN_NATS_URL:}

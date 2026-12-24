@@ -15,12 +15,16 @@ case "$FLAVOR" in
     OUTPUT_NAME="orisun-pg-$TARGET_OS-$TARGET_ARCH"
     PACKAGE="./cmd/orisun-pg"
     ;;
+  pg-cluster)
+    OUTPUT_NAME="orisun-pg-cluster-$TARGET_OS-$TARGET_ARCH"
+    PACKAGE="./cmd/orisun-pg-cluster"
+    ;;
   sqlite)
     OUTPUT_NAME="orisun-sqlite-$TARGET_OS-$TARGET_ARCH"
     PACKAGE="./cmd/orisun-sqlite"
     ;;
   *)
-    echo "Unknown flavor '$FLAVOR' (expected: pg, postgres, sqlite)"
+    echo "Unknown flavor '$FLAVOR' (expected: pg, postgres, pg-cluster, sqlite)"
     exit 1
     ;;
 esac

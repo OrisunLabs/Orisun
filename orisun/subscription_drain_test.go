@@ -259,3 +259,13 @@ func TestSubscriptionDrainCancellationWhileWaiting(t *testing.T) {
 		t.Fatal("cancellation did not stop waiting")
 	}
 }
+
+func TestSubscriptionDrainCoalescesWakeBurst(t *testing.T) {
+	drain := newSubscriptionDrain(nil, "orders", nil, nil, nil, nil)
+	for range 1000 {
+		drain.wake()
+	}
+	if got := len(drain.pending); got != 1 {
+		t.Fatalf("pending wake-ups after a burst = %d, want 1", got)
+	}
+}

@@ -6,8 +6,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 // --- test doubles ---------------------------------------------------------
@@ -72,44 +70,6 @@ func (r *fakeRetriever) GetBatch(ctx context.Context, req *GetEventsRequest) (Re
 		}
 	}
 	return out, nil
-}
-
-// fakeJS embeds jetstream.JetStream so only Publish needs an implementation;
-// any other method call would nil-panic, which is fine — the loop only Publishes.
-type fakeJS struct {
-	jetstream.JetStream
-	mu           sync.Mutex
-	published    [][]byte
-	subjects     []string
-	optionCounts []int
-	attempts     int
-	failFirst    int
-	failAfter    int
-}
-
-func (f *fakeJS) Publish(ctx context.Context, subject string, payload []byte, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.attempts++
-	if f.failFirst > 0 {
-		f.failFirst--
-		return nil, errors.New("nats unavailable")
-	}
-	if f.failAfter > 0 && len(f.published) >= f.failAfter {
-		return nil, errors.New("nats unavailable")
-	}
-	cp := make([]byte, len(payload))
-	copy(cp, payload)
-	f.published = append(f.published, cp)
-	f.subjects = append(f.subjects, subject)
-	f.optionCounts = append(f.optionCounts, len(opts))
-	return &jetstream.PubAck{}, nil
-}
-
-func (f *fakeJS) publishedCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.published)
 }
 
 // pulseSignal wakes the loop repeatedly, simulating polling/NOTIFY ticks.

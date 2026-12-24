@@ -39,7 +39,7 @@ func TestWriteContextRPCAndRestart(t *testing.T) {
 	logger, _ := logging.ZapLogger("error")
 	saver := NewSqliteSaveEvents(map[string]*BoundaryPools{"test": pool}, logger)
 	getter := NewSqliteGetEvents(map[string]*BoundaryPools{"test": pool}, logger)
-	api := grpcapi.AdaptEventStore(orisun.NewEventStoreServer(nil, saver, getter, nil, nil, logger))
+	api := grpcapi.AdaptEventStore(orisun.NewEventStoreServer(nil, saver, getter, nil, logger))
 	observation := &grpcapi.ConsistencyObservation{
 		Query:    &grpcapi.Query{Criteria: []*grpcapi.Criterion{{Tags: []*grpcapi.Tag{{Key: "key", Value: "value"}}}}},
 		Position: &grpcapi.Position{CommitPosition: -1, PreparePosition: -1},

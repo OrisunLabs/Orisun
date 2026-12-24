@@ -540,7 +540,7 @@ func TestPostgresSavePreparedValidatesEveryQueryObservation(t *testing.T) {
 	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(err))
 
 	api := grpcapi.AdaptEventStore(orisun.NewEventStoreServer(
-		nil, saver, nil, nil, nil, logger,
+		nil, saver, nil, nil, logger,
 	))
 	rpcConsistency := []*grpcapi.ConsistencyObservation{
 		{

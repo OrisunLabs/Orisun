@@ -173,7 +173,7 @@ writes. The old server write RPC and deprecated annotations are removed.
 5. Compare events, positions, write contexts, indexes, and checkpoints with the
    recorded baseline. Test a valid CCC save and a stale observation rejection,
    then reconnect a consumer from a retained checkpoint and verify ordered replay.
-6. Confirm Core NATS and JetStream are healthy. All subscription events now come
+6. In a cluster, confirm that NATS and JetStream are healthy. All subscription events now come
    from backend reads; tune the read pools and explicit indexes for that load.
 
 ## Failure recovery and rollback

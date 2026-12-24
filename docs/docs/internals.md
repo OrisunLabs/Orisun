@@ -36,14 +36,15 @@ and checkpoints          the admin boundary
 boundary signal relay    provisioning + local
         |                 runtime installation
         v
-Core NATS hints
+commit hints
         |
         v
 backend-draining subscriptions and projectors
 ```
 
 The PostgreSQL or SQLite event log is the durable source of
-truth. Core NATS carries empty boundary hints. Every subscription event is read from the backend. Process-local registries,
+truth. Empty hints wake subscriptions: in memory on a single node, over Core NATS
+in a cluster. Every subscription event is read from the backend. Process-local registries,
 activation gates, listeners, and caches are rebuilt or repopulated state; they
 must not be required to recover durable data.
 
@@ -57,18 +58,21 @@ Several invariants shape the implementation:
 - Each subscription reads a stable committed prefix and delivers matching events
   in ascending position order through one reader.
 - Delivery is at least once. Applications persist their own successful progress;
-  subscription idle watchdogs publish NATS hints to recover missed signals.
+  subscription idle watchdogs recover missed signals.
 - Wake-up signals improve latency; backend cursors and repeated reads provide
   recovery.
 
 ## Runtime composition
 
-`server.Run` is the shared composition root. A backend initializer supplies
-narrow implementations for saving, reading, locking, admin state, projector
-checkpoints, wake-up signals, and boundary provisioning. The server then wires
-those ports into:
+`server.Run` is the shared composition root. Each entry point gives it two
+initializers. The backend initializer supplies narrow implementations for
+saving, reading, admin state, projector checkpoints, commit signals, and
+boundary provisioning. The coordination initializer supplies an
+`orisun.Coordinator`, which carries subscriber leases, commit hints, and admin
+messages between processes. The server then wires those ports into:
 
-1. embedded or caller-supplied NATS with JetStream enabled;
+1. the coordinator: in-memory for a single node, or NATS with JetStream for a
+   cluster;
 2. the transport-neutral EventStore core;
 3. the admin boundary and boundary lifecycle slices;
 4. one notification relay per locally installed boundary;
@@ -76,10 +80,31 @@ those ports into:
 6. the gRPC transport.
 
 The backend-specific binaries and embedding packages select the initializer.
-`cmd/orisun-pg` and `embedded/postgres` do not depend on SQLite, and the
-equivalent SQLite entry points remain backend-specific. The
+No PostgreSQL entry point depends on SQLite, or the reverse. The
 generated protobuf messages and gRPC adapters live under `orisun/grpcapi`;
 domain slices and storage packages exchange transport-neutral values.
+
+A coordinator never carries events or delivery progress. Only `nats/`,
+`cmd/orisun-pg-cluster`, `embedded/postgrescluster`, and the all-backends
+development binary depend on NATS. The event store core, the storage backends, and
+the server runtime depend on the interface alone, and CI enforces this.
+
+### Database claim
+
+A coordinator cannot see servers outside its own reach, so PostgreSQL itself
+refuses a second single-node server or a mix of topologies. The PostgreSQL runtime
+makes this claim itself, so every way of composing a server includes it. Before
+migrations run, it opens a dedicated connection, begins a transaction, and takes a
+transaction-level advisory lock: exclusive for a single node, shared for a cluster
+node. The transaction stays open for the life of the server. Holding the lock in a
+transaction instead of a session keeps it on one server connection behind a
+transaction-mode pooler, and a `READ COMMITTED` transaction holds no snapshot
+between statements.
+
+Subscriber leases are valid only while the claim is held. Losing the connection
+cancels them, and no new lease is granted until the claim is regained. Saves do not
+depend on the claim, because the per-boundary writer lock already orders them across
+processes.
 
 ## Boundaries are catalog-driven
 
@@ -234,8 +259,7 @@ their positions; removing the newest row from both tables would. Each event's st
 once, after its positions are assigned, preserving application JSON numbers.
 
 The event log and metadata use separate databases for each boundary. SQLite is
-a single-node backend, and startup rejects configurations that enable NATS
-clustering with SQLite.
+a single-node backend, and startup rejects clustering settings.
 
 ### Cancellation and unknown outcomes
 
@@ -317,13 +341,15 @@ and the [`CreateIndex` API](./api/eventstore#createindex).
 ## Boundary notification relays
 
 Every node starts one relay per installed boundary and relays only its own
-commits. The node that wrote the events already knows the commit finished, and
-NATS reaches every other node, so relays need no lease or shared ownership.
+commits. The node that wrote the events already knows the commit finished, and the
+coordinator reaches every subscription, so relays need no lease or shared ownership.
 
 A relay registers for its node's commit signals, emits an initial empty hint, then
-forwards coalesced signals to `ORISUN_NOTIFICATIONS___<boundary>.changed.v1`. It
+forwards coalesced signals to the coordinator. The in-memory coordinator wakes
+local subscriptions directly; the NATS coordinator publishes to
+`ORISUN_NOTIFICATIONS___<boundary>.changed.v1`. The relay
 retains pending work during context-aware, bounded publish backoff. It has no event retriever or checkpoint dependency.
-A relay never makes a successful durable write depend on NATS availability.
+A relay never makes a successful durable write depend on the coordinator.
 
 Both backends signal in process after a flush that accepted at least one
 request. PostgreSQL also signals after a failed flush, because the commit may
@@ -337,8 +363,11 @@ queue behind each other.
 ## Backend-driven subscriptions
 
 A subscription validates its boundary and query, acquires its subscriber-name
-lease, and registers a Core NATS listener before its initial read. Registration
-is flushed with a bounded deadline; failures retry listener
+lease, and registers for hints before its initial read. Registration itself wakes
+the subscription, which starts that read. The in-memory coordinator grants a name
+to a replacement only after the previous holder has stopped its handler.
+
+The NATS coordinator registers a Core NATS listener. Registration is flushed with a bounded deadline; failures retry listener
 registration with bounded backoff. Hints record no event progress. NATS restores
 listeners on reconnect. After registration and every reconnect, publish a
 boundary hint; only receiving it wakes the backend drain.
@@ -358,12 +387,13 @@ reception, the idle watchdog timer, listener cleanup, and the lease.
 
 A capacity-one channel records pending wake-ups. The reader consumes a wake-up
 before its read, so a hint arriving during a drain remains pending for another
-pass. A per-subscription idle watchdog tracks the last received hint and publishes
-an empty boundary hint after `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD`. Receiving that
-hint wakes the drain; publishing it never directly reads the backend. Initial
-setup and NATS reconnect publish the same hint to request a drain. Healthy NATS is required for
-live delivery. There is no periodic backend polling, timestamp handoff, or local
-payload matcher.
+pass. A per-subscription idle watchdog tracks the last received hint and wakes the
+drain after `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD`. Both coordinators need it: a
+PostgreSQL commit whose connection was lost signals before anyone knows whether, or
+when, that commit becomes visible. The NATS watchdog publishes an empty hint and
+wakes only on its receipt, as do initial setup and reconnect, so a cluster needs
+healthy NATS for live delivery. There is no timestamp handoff or local payload
+matcher.
 
 Handlers receive transport-neutral events synchronously and provide
 backpressure. A successful gRPC send is not an application transaction
@@ -379,14 +409,14 @@ at-least-once delivery.
 | Boundary catalog | Admin boundary event log | Replayed to recover lifecycle state |
 | Index definitions and build state | Selected backend | Boundary-scoped; physical indexes are reconciled from it |
 | Projector checkpoints and projections | Selected backend | Rebuilt or resumed from durable events |
-| Core NATS notification listener | Process memory | One pending hint; recovery comes from subscription backend reads |
+| Commit hint listener | Process memory | One pending hint; recovery comes from subscription backend reads |
 | Active-boundary gate | Process memory | Rebuilt from activation replay before requests are admitted |
 | Backend boundary registry and commit signals | Process memory | Reinstalled from the catalog on every process |
 | User lookup and other hot-path caches | Process memory | Disposable accelerators; durable admin state remains authoritative |
-| Wake-up notifications | Process channels and Core NATS | Ephemeral hints backed by a NATS idle watchdog |
+| Wake-up notifications | Process channels, and Core NATS in a cluster | Ephemeral hints backed by an idle watchdog |
 
 This separation is intentional: a process may lose every local cache and
-listener, or NATS may drop a hint, without losing the
+listener, or drop a hint, without losing the
 durable event history or advancing a checkpoint incorrectly.
 
 ## Failure semantics
@@ -400,7 +430,8 @@ durable event history or advancing a checkpoint incorrectly.
 | Known outer transaction rollback | No accepted request in that transaction persists |
 | Caller cancellation or connection loss around commit | Outcome may be unknown; retry idempotently |
 | Subscription crash before application checkpoint | Resume from the durable application checkpoint; events can be delivered again |
-| Lost wake-up | The subscription idle watchdog publishes a NATS hint; receipt resumes the backend drain while NATS is healthy |
+| Lost wake-up | The subscription idle watchdog resumes the backend drain; in a cluster, once NATS is healthy |
+| PostgreSQL database claim lost | Subscriptions end and health fails until the claim is regained; saves stay consistent |
 | Node stops between commit and hint | Events are durable; the subscription idle watchdog triggers their delivery |
 | Process-local registry or cache loss | Startup replay and backend reads rebuild disposable state |
 | Unknown or non-active boundary | Rejected before the request reaches backend storage |
@@ -414,7 +445,8 @@ durable event history or advancing a checkpoint incorrectly.
 | `boundary/` and `admin/slices/` | Event-backed catalog model and use-case slices |
 | `postgres/` | PostgreSQL storage, group commit, migrations, indexing, checkpoints, and notifications |
 | `sqlite/` | SQLite storage, group commit, per-boundary files, indexing, checkpoints, and signals |
-| `nats/` | Embedded NATS and JetStream lifecycle |
+| `local/` | In-memory coordinator for a single node |
+| `nats/` | NATS coordinator for clusters, and the embedded NATS lifecycle |
 | `orisun/grpcapi/` | Generated protobuf code and domain-to-transport adapters |
 | `cmd/` and `embedded/` | Executable and in-process composition roots |
 

@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+### Changed
+
+- Subscriber leases, commit hints, and admin messages sit behind the new
+  `orisun.Coordinator` interface, implemented by the `local` and `nats`
+  packages. The event store core, storage backends, and server runtime no longer
+  depend on NATS.
+- **Breaking for PostgreSQL clusters:** `orisun-pg` and the `pg` image are now
+  single-node and contain no NATS. Run the new `orisun-pg-cluster` binary, or the
+  `pg-cluster` image, on every cluster node with the same settings as before. It
+  also replaces `orisun-pg` for deployments that set `ORISUN_NATS_URL`. Stored data
+  is unchanged.
+- `orisun-pg` and `orisun-sqlite` coordinate in memory, open no NATS ports, and need
+  no NATS store directory. They refuse to start when `ORISUN_NATS_CLUSTER_ENABLED`
+  or `ORISUN_NATS_URL` is set. `orisun-pg-cluster` refuses to start when neither is.
+- PostgreSQL servers claim their database at startup. A second `orisun-pg`, or a mix
+  of `orisun-pg` and cluster nodes, is refused after 15 seconds. Stop the old server
+  before starting its replacement. The claim uses one extra connection with an open
+  transaction, and works through transaction-mode poolers. Older servers do not take
+  part, so stop them all before upgrading.
+- On a single node, a subscriber name is handed over only once the previous
+  subscription's handler has stopped.
+- Breaking for Go embedding: `embedded/postgres` and `embedded/sqlite` are
+  single-node and no longer have NATS options, `NATSConnection`, or `JetStream`. Use
+  the new `embedded/postgrescluster` package to share a database between processes.
+- Breaking for Go code that composes the server itself:
+  - `orisun.NewOrisunServer`, `orisun.NewEventStoreServer`, and
+    `orisun.InitializeEventStore` take a `Coordinator` in place of a lock
+    provider and a JetStream handle. Create one with `local.NewCoordinator` or
+    `nats.StartCoordinator`.
+  - `server.Run` takes a coordination initializer, and backend initializers no
+    longer receive a JetStream handle.
+  - The PostgreSQL and SQLite runtimes no longer take a JetStream handle or
+    expose `LockProvider`. `sqlite.InitializeSqliteDatabaseRuntimeWithLockProvider`
+    is removed; use `sqlite.InitializeSqliteDatabaseRuntime`.
+  - `postgres.InitializePostgresDatabaseRuntime` takes a `Topology`, claims the
+    database before running migrations, and returns an error if it is refused. Pass
+    the runtime's `Claim` in `server.Backend`, or wrap the coordinator with
+    `orisun.RequireClaim`, so that leases end if the claim is lost.
+  - `orisun.StartNotificationRelays` publishes through a `Coordinator` instead of
+    a NATS connection.
+  - `orisun.JetStreamLockProvider` and its constructor moved to the `nats`
+    package. `orisun.GetNotificationSubjectName` is now `nats.CommitHintSubject`.
+  - `OrisunServer.ConfigureSubscriptions` is removed; pass the idle threshold
+    to the coordinator.
+
 ## 0.17.0 - 2026-12-24
 
 ### Changed

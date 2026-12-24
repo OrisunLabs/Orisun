@@ -155,6 +155,32 @@ jobs:
             extension: .exe
           - os: linux
             arch: amd64
+            flavor: pg-cluster
+            package: ./cmd/orisun-pg-cluster
+            binary: orisun-pg-cluster
+          - os: linux
+            arch: arm64
+            flavor: pg-cluster
+            package: ./cmd/orisun-pg-cluster
+            binary: orisun-pg-cluster
+          - os: darwin
+            arch: amd64
+            flavor: pg-cluster
+            package: ./cmd/orisun-pg-cluster
+            binary: orisun-pg-cluster
+          - os: darwin
+            arch: arm64
+            flavor: pg-cluster
+            package: ./cmd/orisun-pg-cluster
+            binary: orisun-pg-cluster
+          - os: windows
+            arch: amd64
+            flavor: pg-cluster
+            package: ./cmd/orisun-pg-cluster
+            binary: orisun-pg-cluster
+            extension: .exe
+          - os: linux
+            arch: amd64
             flavor: sqlite
             package: ./cmd/orisun-sqlite
             binary: orisun-sqlite
@@ -270,9 +296,13 @@ jobs:
 
           ### Linux
           \`\`\`bash
-          # PostgreSQL-only binary
+          # PostgreSQL, single node
           curl -L https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-pg-linux-amd64 -o orisun-pg
           chmod +x orisun-pg
+
+          # PostgreSQL, one node of a cluster
+          curl -L https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-pg-cluster-linux-amd64 -o orisun-pg-cluster
+          chmod +x orisun-pg-cluster
 
           # SQLite-only binary
           curl -L https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-sqlite-linux-amd64 -o orisun-sqlite
@@ -282,9 +312,13 @@ jobs:
 
           ### macOS
           \`\`\`bash
-          # PostgreSQL-only binary for Apple Silicon
+          # PostgreSQL, single node, for Apple Silicon
           curl -L https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-pg-darwin-arm64 -o orisun-pg
           chmod +x orisun-pg
+
+          # PostgreSQL, one node of a cluster, for Apple Silicon
+          curl -L https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-pg-cluster-darwin-arm64 -o orisun-pg-cluster
+          chmod +x orisun-pg-cluster
 
           # SQLite-only binary for Apple Silicon
           curl -L https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-sqlite-darwin-arm64 -o orisun-sqlite
@@ -292,15 +326,16 @@ jobs:
           \`\`\`
 
           ### Windows
-          Download the PostgreSQL-only or SQLite-only binary from the assets below.
+          Download the binary for your backend and topology from the assets below.
 
           ### Docker
           \`\`\`bash
           docker pull orisunlabs/orisun:${VERSION}-pg
+          docker pull orisunlabs/orisun:${VERSION}-pg-cluster
           docker pull orisunlabs/orisun:${VERSION}-sqlite
           \`\`\`
 
-          Channel tags are also available: \`pg\` and \`sqlite\`.
+          Channel tags are also available: \`pg\`, \`pg-cluster\`, and \`sqlite\`.
           EOF
 
           echo "path=release-notes.md" >> "$GITHUB_OUTPUT"
@@ -328,6 +363,10 @@ jobs:
           - flavor: pg
             channel_tag: pg
             version_suffix: -pg
+            dockerfile: Dockerfile
+          - flavor: pg-cluster
+            channel_tag: pg-cluster
+            version_suffix: -pg-cluster
             dockerfile: Dockerfile
           - flavor: sqlite
             channel_tag: sqlite

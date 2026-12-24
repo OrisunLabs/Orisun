@@ -1342,25 +1342,20 @@ func sqlEscapeLiteral(v string) string {
 type DatabaseRuntime struct {
 	SaveEvents        eventstore.EventsSaver
 	GetEvents         eventstore.EventsRetriever
-	LockProvider      eventstore.LockProvider
 	AdminDB           common.DB
 	SignalProvider    func(string) eventstore.EventSignal
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
 }
 
-func InitializeSqliteDatabaseRuntimeWithLockProvider(
+func InitializeSqliteDatabaseRuntime(
 	ctx context.Context,
 	sqliteCfg config.SqliteConfig,
 	adminCfg config.AdminConfig,
-	lockProvider eventstore.LockProvider,
 	logger logging.Logger,
 ) (*DatabaseRuntime, error) {
 	if !sqliteCfg.InMemory && sqliteCfg.Dir == "" {
 		return nil, errors.New("sqlite dir is empty")
-	}
-	if lockProvider == nil {
-		return nil, errors.New("sqlite lock provider is nil")
 	}
 	if !sqliteCfg.InMemory {
 		if err := os.MkdirAll(sqliteCfg.Dir, 0o755); err != nil {
@@ -1408,7 +1403,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	}()
 
 	return &DatabaseRuntime{
-		SaveEvents: saver, GetEvents: getter, LockProvider: lockProvider,
+		SaveEvents: saver, GetEvents: getter,
 		AdminDB: admin, SignalProvider: notifier.Signal,
 		ProvisionBoundary: provisioner.ProvisionBoundary,
 		InstallBoundary:   provisioner.InstallBoundary,

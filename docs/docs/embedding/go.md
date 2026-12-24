@@ -22,9 +22,10 @@ see the [storage upgrade policy](../operations/upgrading-event-envelope).
 
 Backend-specific embedding packages keep deployments explicit:
 
-- `embedded/postgres` imports the PostgreSQL backend.
-- `embedded/sqlite` imports the SQLite backend.
-- Neither package needs the unused backend.
+- `embedded/postgres` runs a single node on PostgreSQL.
+- `embedded/postgrescluster` runs one node of a PostgreSQL cluster through NATS.
+- `embedded/sqlite` runs a single node on SQLite.
+- Each package imports only the backend and coordination it uses.
 
 Use embedding when Orisun should be part of your service process. Use the standalone server when you want a separate operational boundary and language-agnostic gRPC access.
 
@@ -47,31 +48,42 @@ func start(ctx context.Context) (*embeddedpg.Store, error) {
 }
 ```
 
-By default, embedded stores start embedded NATS JetStream in the same process.
-Use the store's NATS handles when your host process wants direct access without connecting to a NATS URL:
+`embedded/postgres` runs as a single node without NATS. `Start` returns an error
+if another Orisun process is using the same database, or if the configuration
+sets `Nats.Cluster.Enabled` or `Nats.URL`.
+
+## PostgreSQL Cluster Embedding
+
+Use `embedded/postgrescluster` when several processes share one database,
+including any mix of embedded stores and `orisun-pg-cluster` servers. Every
+process must reach the same NATS. To use an existing JetStream-enabled server:
 
 ```go
-nc := store.NATSConnection()
-js := store.JetStream()
-```
-
-To use an existing JetStream-enabled NATS server instead:
-
-```go
-store, err := embeddedpg.Start(
+store, err := embeddedcluster.Start(
 	ctx,
 	cfg,
 	logger,
-	embeddedpg.WithNATSURL("nats://localhost:4222"),
+	embeddedcluster.WithNATSURL("nats://localhost:4222"),
 )
 ```
 
 If your service already owns a NATS connection or JetStream handle, pass it directly:
 
 ```go
-store, err := embeddedpg.Start(ctx, cfg, logger, embeddedpg.WithNATSConnection(conn))
-store, err = embeddedpg.Start(ctx, cfg, logger, embeddedpg.WithJetStream(js))
+store, err := embeddedcluster.Start(ctx, cfg, logger, embeddedcluster.WithNATSConnection(conn))
+store, err = embeddedcluster.Start(ctx, cfg, logger, embeddedcluster.WithJetStream(js))
 ```
+
+Without an option, `Start` uses `cfg.Nats.URL`, or starts embedded NATS when
+`cfg.Nats.Cluster.Enabled` is set. The store exposes the connection it uses:
+
+```go
+nc := store.NATSConnection()
+js := store.JetStream()
+```
+
+The examples import
+`embeddedcluster "github.com/OrisunLabs/Orisun/embedded/postgrescluster"`.
 
 ## SQLite Embedding
 
@@ -87,24 +99,12 @@ import (
 func start(ctx context.Context) (*embeddedsqlite.Store, error) {
 	cfg := config.InitializeConfig()
 	cfg.Backend.Type = "sqlite"
-	cfg.Nats.Cluster.Enabled = false
 	logger := logging.InitializeDefaultLogger(cfg.Logging)
 	return embeddedsqlite.Start(ctx, cfg, logger)
 }
 ```
 
-SQLite embedding supports the same NATS options:
-
-```go
-store, err := embeddedsqlite.Start(
-	ctx,
-	cfg,
-	logger,
-	embeddedsqlite.WithNATSURL("nats://localhost:4222"),
-)
-```
-
-SQLite remains single-node only. Keep `cfg.Nats.Cluster.Enabled = false`.
+SQLite embedding is single-node only and does not use NATS.
 
 ## Embedded boundary management
 
@@ -367,4 +367,4 @@ Embedded stores expose the same high-level behavior as the server:
 
 ## Shutdown
 
-Call the store's close method during service shutdown so database pools, NATS resources, and background loops can stop cleanly. Orisun closes NATS resources it creates, but it does not close caller-owned connections or JetStream handles passed with `WithNATSConnection` or `WithJetStream`.
+Call the store's close method during service shutdown so database pools, coordination, and background loops can stop cleanly. For PostgreSQL this also releases the database for another process. A cluster store closes NATS resources it creates, but it does not close caller-owned connections or JetStream handles passed with `WithNATSConnection` or `WithJetStream`.

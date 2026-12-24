@@ -689,8 +689,8 @@ Both the CCC consistency check and read queries can now use indexes. See [Indexi
 ## 6. Project to a read model
 
 A balance read model stays current through ordered backend reads. The same
-subscription replays history and drains newly committed matches when Core NATS
-hints arrive. Start from `{0, 0}` to rebuild all history; omitting the position
+subscription replays history and drains newly committed matches as
+they arrive. Start from `{0, 0}` to rebuild all history; omitting the position
 starts with only the latest matching event:
 
 <Tabs groupId="client-lang">

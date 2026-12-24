@@ -72,5 +72,8 @@ jobs:
       - name: Build PostgreSQL-only Docker image
         run: docker build -t orisun-pg:test --build-arg FLAVOR=pg .
 
+      - name: Build PostgreSQL cluster Docker image
+        run: docker build -t orisun-pg-cluster:test --build-arg FLAVOR=pg-cluster .
+
       - name: Build SQLite-only Docker image
         run: docker build -t orisun-sqlite:test --build-arg FLAVOR=sqlite .

@@ -1,6 +1,4 @@
-//go:build !orisun_embedded
-
-package orisun
+package nats
 
 import (
 	"context"
@@ -11,6 +9,7 @@ import (
 	"time"
 
 	"github.com/OrisunLabs/Orisun/logging"
+	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
@@ -109,7 +108,7 @@ func newJetStreamLockProvider(bucket lockKeyValue, logger logging.Logger, config
 
 // AcquireLock acquires a renewable, token-fenced lease. An expired lease may be
 // replaced with a revision-guarded update.
-func (p *JetStreamLockProvider) AcquireLock(ctx context.Context, lockName string) (LockLease, error) {
+func (p *JetStreamLockProvider) AcquireLock(ctx context.Context, lockName string) (orisun.LockLease, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

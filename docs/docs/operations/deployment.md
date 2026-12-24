@@ -9,18 +9,19 @@ Orisun can run as a standalone release binary, a Docker image, or an embedded Go
 
 Use the release binary when you want Orisun supervised like any other server process. This is a good fit for systemd, Nomad, Kubernetes containers built from your own base image, VM deployments, and PaaS platforms that run a command directly.
 
-Release assets are backend-specific:
+Release assets are specific to a backend and topology:
 
 | Binary | Use when |
 | --- | --- |
-| `orisun-pg-<os>-<arch>` | The deployment only uses PostgreSQL. |
-| `orisun-sqlite-<os>-<arch>` | The deployment only uses SQLite. |
+| `orisun-pg-<os>-<arch>` | One node uses PostgreSQL. |
+| `orisun-pg-cluster-<os>-<arch>` | Several nodes share one PostgreSQL database. |
+| `orisun-sqlite-<os>-<arch>` | One node uses SQLite. |
 
 For direct binary deployment:
 
 - run the process under a supervisor that restarts it on failure
-- persist `ORISUN_NATS_STORE_DIR`
 - persist `ORISUN_SQLITE_DIR` when using SQLite
+- persist `ORISUN_NATS_STORE_DIR` when a cluster uses embedded NATS
 - inject secrets through the platform's secret manager
 - expose `ORISUN_GRPC_PORT` only to trusted clients unless TLS and auth policy are configured
 
@@ -55,7 +56,8 @@ Images are published to both Docker Hub and GitHub Container Registry. The Docke
 
 | Image | Backend |
 | --- | --- |
-| `orisunlabs/orisun:pg` | PostgreSQL |
+| `orisunlabs/orisun:pg` | PostgreSQL, single node |
+| `orisunlabs/orisun:pg-cluster` | PostgreSQL cluster |
 | `orisunlabs/orisun:sqlite` | SQLite only |
 
 The same tags are also available under `ghcr.io/orisunlabs/orisun`.
@@ -72,13 +74,11 @@ Use this profile when:
 - deployment simplicity matters
 - the event store should be embedded or edge-friendly
 
-SQLite must run with `ORISUN_NATS_CLUSTER_ENABLED=false`.
-
 Operational notes:
 
 - Persist `/var/lib/orisun` or the configured `ORISUN_SQLITE_DIR`.
 - Run exactly one active Orisun writer node.
-- Back up every `{boundary}.db` file, every `{boundary}_metadata.db` file using a consistent backup of both databases for each boundary. Persist the configured NATS store separately; notifications have no retained event history.
+- Back up every `{boundary}.db` file, every `{boundary}_metadata.db` file using a consistent backup of both databases for each boundary.
 - Treat the admin boundary files as mandatory: its event log contains the
   boundary catalog. Restoring application files without the matching admin
   boundary requires an explicit `CreateBoundary` call before those files are usable.
@@ -149,7 +149,7 @@ SQLite boundary files are readable by [DuckDB's sqlite extension](https://duckdb
 
 ## Standalone PostgreSQL
 
-Use one Orisun node with PostgreSQL when you want the event log in PostgreSQL but do not need Orisun clustering.
+Use one `orisun-pg` node when you want the event log in PostgreSQL but do not need Orisun clustering.
 
 This profile is useful when:
 
@@ -157,9 +157,29 @@ This profile is useful when:
 - the database needs independent backup and operational controls
 - you may later add more Orisun nodes
 
-Persist the configured NATS store directory. The lease bucket and the admin
-messaging stream are currently memory-backed; NATS persistence does not replace
-PostgreSQL backups or preserve application checkpoints.
+The node itself is stateless; all durable state is in PostgreSQL.
+
+### One server per database
+
+`orisun-pg` claims its database at startup and refuses to start while another
+Orisun server holds it. Cluster nodes share a claim among themselves and exclude
+`orisun-pg`. The claim covers one installation, identified by
+`ORISUN_PG_ADMIN_SCHEMA` and `ORISUN_ADMIN_BOUNDARY`, so separate installations can
+share a database.
+
+- A starting server waits up to 15 seconds for a stopping one, then exits with an
+  error. Deploy by stopping the old server first; in Kubernetes, use the
+  `Recreate` strategy.
+- The claim is an advisory lock in a transaction that stays open on one extra
+  connection. That session shows as `idle in transaction` in `pg_stat_activity`.
+  It holds no snapshot or table lock, so it does not hold back vacuum. Exclude it
+  from any job that ends idle transactions.
+- If that connection drops, subscriptions end, new ones are refused, and health
+  reports `NOT_SERVING` until the server regains the claim, which it retries every
+  500 ms. Saves stay consistent throughout, because PostgreSQL orders them.
+
+Servers older than this release do not take part in the claim. Stop all of them
+before upgrading.
 
 ## PostgreSQL Major Upgrades
 
@@ -173,7 +193,7 @@ event-store positions and do not store PostgreSQL's internal transaction IDs.
 Recommended upgrade sequence:
 
 1. Stop all Orisun nodes cleanly.
-2. Back up PostgreSQL and the NATS store directory.
+2. Back up PostgreSQL.
 3. Confirm Orisun storage is current or from `0.13.0`. Older formats require
    the [export/import procedure](./upgrading-event-envelope), not a direct startup upgrade.
 4. Upgrade PostgreSQL using your platform's normal process.
@@ -189,7 +209,15 @@ release performs. Older formats are rejected.
 
 ## Clustered PostgreSQL
 
-Clustered mode uses PostgreSQL, embedded NATS clustering, and a notification relay on every node.
+Run `orisun-pg-cluster` on every node. Nodes coordinate through NATS, which must be
+shared by every process that uses the database:
+
+- set `ORISUN_NATS_CLUSTER_ENABLED=true` to cluster the NATS server embedded in
+  each node, or
+- set `ORISUN_NATS_URL` on every node to use your own JetStream-enabled NATS.
+
+`orisun-pg-cluster` refuses to start with neither setting. The rest of this section
+describes embedded NATS clustering.
 
 Each node should share:
 
@@ -205,6 +233,9 @@ Each node should have unique:
 - `ORISUN_NATS_CLUSTER_HOST`
 - `ORISUN_NATS_SERVER_NAME`
 - `ORISUN_NATS_STORE_DIR`
+
+Every node also takes part in the [database claim](#one-server-per-database), so a
+single-node `orisun-pg` cannot join a running cluster by mistake.
 
 Core NATS routes transient hints across the cluster without notification replicas.
 JetStream remains enabled for leases and admin messaging. The runtime currently
@@ -232,6 +263,10 @@ For transaction mode:
   compatibility against its current pgx driver and your PgBouncer configuration.
 - Orisun does not use `LISTEN/NOTIFY`, so notifications need no persistent
   session.
+- Each server keeps one transaction open for its
+  [database claim](#one-server-per-database). It occupies one pooled server
+  connection, so size the pool for it, and leave `idle_transaction_timeout` at its
+  default of `0`.
 
 ## Runtime Tuning
 
@@ -251,8 +286,8 @@ Effective values are logged at startup.
 | Event `data` / `metadata` | JSON string per field | No separate field cap; the whole request must fit the message-size limit above. |
 | Subscription read batch | 100 events | Inclusive forward reads discard the cursor event; memory remains bounded per subscription. |
 | `GetEvents` page | `count` per request, valid range 1–10,000; larger counts are rejected | Page with `from_position`; see [Positions and Ordering](../concepts/positions#positions-and-paging). |
-| Notification buffering (per subscription) | NATS client defaults; one pending drain wake-up | Core NATS retains no history. Recovery reads the backend. |
-| Subscription idle watchdog | `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` (default 10s) | Positive silence threshold since the last received hint. At expiry publish a NATS hint, which triggers a backend drain. |
+| Notification buffering (per subscription) | One pending drain wake-up; clusters add NATS client defaults | Hints have no history. Recovery reads the backend. |
+| Subscription idle watchdog | `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` (default 10s) | Positive silence threshold since the last received hint. At expiry the subscription drains the backend; in a cluster, through a NATS hint. |
 
 Sizing guidance:
 
@@ -265,8 +300,8 @@ Sizing guidance:
   from storage, whether historical or newly committed; notifications have no live
   retention window.
 - Tune indexes, read pools, subscriber throughput, and the idle threshold against
-  the actual workload. A shorter idle threshold increases NATS hint and backend
-  read traffic even on quiet boundaries.
+  the actual workload. A shorter idle threshold increases backend read and, in clusters,
+  NATS traffic even on quiet boundaries.
 
 ## Security Checklist
 
@@ -278,8 +313,8 @@ Sizing guidance:
 ## Notification transport
 
 Deploy one server version across a cluster. Stop older subscriptions and publishers
-before starting this runtime. Core NATS carries transient boundary hints; subscriptions
-read ordered events from durable storage and retain their own cursors. There is no
+before starting this runtime. A cluster carries transient boundary hints over Core
+NATS, and a single node carries them in memory; subscriptions read ordered events from durable storage and retain their own cursors. There is no
 notification JetStream event stream, publisher checkpoint, or backup polling loop.
 
 Fresh storage initializes directly. The immediately preceding storage version

@@ -49,7 +49,7 @@ func TestSubscriptionOmittedPositionStartsAtLatestMatchAndContinuesForward(t *te
 			return nil, stop
 		}
 	})
-	store := &EventStore{js: dynamicBoundaryTestNATS(t, false), getEventsFn: retriever, lockProvider: newContextOnlyLockProvider(), logger: noopLogger{}}
+	store := &EventStore{coordinator: newTestCoordinator(), getEventsFn: retriever, logger: noopLogger{}}
 	err := store.SubscribeToAllEvents(t.Context(), coreeventstore.SubscribeRequest{Boundary: "orders", SubscriberName: "latest"},
 		func(_ context.Context, event coreeventstore.ReadEvent) error {
 			delivered = append(delivered, event.Position.PreparePosition)
@@ -67,6 +67,21 @@ func TestSubscriptionOmittedPositionStartsAtLatestMatchAndContinuesForward(t *te
 		}
 	}
 }
+
+// testCoordinator delivers only the registration wake-up that every
+// CommitHints implementation owes its watchers.
+type testCoordinator struct {
+	*contextOnlyLockProvider
+}
+
+func newTestCoordinator() testCoordinator { return testCoordinator{newContextOnlyLockProvider()} }
+
+func (testCoordinator) PublishCommitHint(string) error { return nil }
+func (testCoordinator) WatchCommitHints(ctx context.Context, _ string, wake func()) {
+	wake()
+	<-ctx.Done()
+}
+func (testCoordinator) PublishAdminMessage(context.Context, string, []byte) error { return nil }
 
 type contextOnlyLockProvider struct {
 	acquired chan struct{}
@@ -93,13 +108,12 @@ func (p *contextOnlyLockProvider) AcquireLock(ctx context.Context, _ string) (Lo
 }
 
 func TestSubscribeToAllEventsCancelsLockContextOnEarlyError(t *testing.T) {
-	lockProvider := newContextOnlyLockProvider()
+	coordinator := newTestCoordinator()
 	retriever := &fakeRetriever{errOnce: true}
 	store := &EventStore{
-		js:           dynamicBoundaryTestNATS(t, false),
-		getEventsFn:  retriever,
-		lockProvider: lockProvider,
-		logger:       noopLogger{},
+		coordinator: coordinator,
+		getEventsFn: retriever,
+		logger:      noopLogger{},
 	}
 	err := store.SubscribeToAllEvents(
 		context.Background(),
@@ -117,7 +131,7 @@ func TestSubscribeToAllEventsCancelsLockContextOnEarlyError(t *testing.T) {
 	}
 
 	select {
-	case <-lockProvider.released:
+	case <-coordinator.released:
 	case <-time.After(time.Second):
 		t.Fatal("lock context was not cancelled after an early subscription error")
 	}
@@ -134,10 +148,9 @@ func TestSubscribeToAllEventsDeliversNeutralEventAndPropagatesHandlerError(t *te
 		DateCreated:     time.Date(2026, time.July, 23, 10, 0, 0, 0, time.UTC),
 	})
 	store := &EventStore{
-		js:           dynamicBoundaryTestNATS(t, false),
-		getEventsFn:  retriever,
-		lockProvider: newContextOnlyLockProvider(),
-		logger:       noopLogger{},
+		coordinator: newTestCoordinator(),
+		getEventsFn: retriever,
+		logger:      noopLogger{},
 	}
 	wantErr := errors.New("projection failed")
 	var received coreeventstore.ReadEvent

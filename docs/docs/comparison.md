@@ -14,8 +14,8 @@ Two properties define Orisun's position:
 1. **Consistency is scoped by event content, not by a fixed stream.** A command preserves every complete event query it depended on together with that query's latest matching position, then saves only if all of those observations are still current. This is Orisun's [Command Context Consistency](./concepts/command-context-consistency) model.
 2. **The event store and the delivery layer are one system.** The durable log
    in PostgreSQL or SQLite is the source of truth;
-   Core NATS carries boundary hints; subscriptions deliver events from ordered
-   backend reads and recover missed hints through NATS idle watchdog messages. See
+   empty hints wake subscriptions, which deliver events from ordered backend reads
+   and recover missed hints through an idle watchdog. See
    [Delivery Guarantees](./concepts/delivery-guarantees).
 
 Most adjacent tools optimize one of consistency, throughput, simplicity, or decoupling and trade the rest. Orisun optimizes for the closed loop: read the relevant event history, make a decision, commit only if that context is still valid, then deliver the committed result from one deployable server.
@@ -55,17 +55,17 @@ Choose Orisun when consistency spans a subset of events that does not map to one
 
 Choose `LISTEN/NOTIFY` when you only need to tell listeners that data in tables you already own has changed, and durability, ordering, and replay are not required.
 
-Choose Orisun when you need a durable, ordered, replayable event log with consistency checks rather than a signal. Orisun does not use `LISTEN/NOTIFY`: wake-ups travel over Core NATS, and recovery comes from ordered backend reads and subscription idle watchdog hints while NATS is healthy. See [Delivery Guarantees](./concepts/delivery-guarantees#notifications-are-not-the-guarantee).
+Choose Orisun when you need a durable, ordered, replayable event log with consistency checks rather than a signal. Orisun does not use `LISTEN/NOTIFY`: wake-ups travel in memory on a single node and over Core NATS in a cluster, and recovery comes from ordered backend reads and subscription idle watchdogs. See [Delivery Guarantees](./concepts/delivery-guarantees#notifications-are-not-the-guarantee).
 
 ## Orisun vs NATS JetStream
 
-[JetStream](https://docs.nats.io/nats-concepts/jetstream) is NATS's durable streaming layer: persistent subjects, retention policies, consumer acknowledgements, and work queues. Orisun retains JetStream for leases and admin messaging; boundary notifications use Core NATS transient hints. JetStream alone is not an event store: it has no content-based consistency check or command-context optimistic locking.
+[JetStream](https://docs.nats.io/nats-concepts/jetstream) is NATS's durable streaming layer: persistent subjects, retention policies, consumer acknowledgements, and work queues. Orisun clusters use JetStream for leases and admin messaging, and Core NATS for transient commit hints; a single node uses neither. JetStream alone is not an event store: it has no content-based consistency check or command-context optimistic locking.
 
 Choose JetStream directly when you need durable messaging and streaming across services, and the consistency model lives in your application or another system.
 
 Choose Orisun when you want ordered event subscriptions backed by a durable
 event store and CCC in one server. Its EventStore API does not expose JetStream
-work queues, message acknowledgements, or retention controls. Orisun can also connect to an external JetStream-enabled NATS server with `ORISUN_NATS_URL`.
+work queues, message acknowledgements, or retention controls. An Orisun cluster can also connect to an external JetStream-enabled NATS server with `ORISUN_NATS_URL`.
 
 ## When to choose Orisun
 
