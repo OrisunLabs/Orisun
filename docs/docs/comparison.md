@@ -55,7 +55,7 @@ Choose Orisun when consistency spans a subset of events that does not map to one
 
 Choose `LISTEN/NOTIFY` when you only need to tell listeners that data in tables you already own has changed, and durability, ordering, and replay are not required.
 
-Choose Orisun when you need a durable, ordered, replayable event log with consistency checks rather than a signal. Orisun itself uses `LISTEN/NOTIFY` internally as a notification relay wake-up, but recovery comes from ordered backend reads and subscription idle watchdog hints while NATS is healthy. See [Delivery Guarantees](./concepts/delivery-guarantees#notifications-are-not-the-guarantee).
+Choose Orisun when you need a durable, ordered, replayable event log with consistency checks rather than a signal. Orisun does not use `LISTEN/NOTIFY`: wake-ups travel over Core NATS, and recovery comes from ordered backend reads and subscription idle watchdog hints while NATS is healthy. See [Delivery Guarantees](./concepts/delivery-guarantees#notifications-are-not-the-guarantee).
 
 ## Orisun vs NATS JetStream
 

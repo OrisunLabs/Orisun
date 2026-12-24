@@ -101,7 +101,7 @@ func TestPostgresGroupCommit_Unconditional(t *testing.T) {
 
 	rows, err := db.QueryContext(
 		t.Context(),
-		`SELECT data->>'__eventType', transaction_id, global_id, pg_xact_id
+		`SELECT event_type, transaction_id, global_id, xmin::TEXT::BIGINT
 		 FROM public.test_boundary_orisun_es_event
 		 WHERE data->>'aggregate' = 'unconditional-context'
 		 ORDER BY global_id`,
@@ -249,7 +249,7 @@ func TestPostgresGroupCommit_UnconditionalMultipleEventsPerRequest(t *testing.T)
 
 	rows, err := db.QueryContext(
 		t.Context(),
-		`SELECT transaction_id, global_id, pg_xact_id, data->>'__eventType'
+		`SELECT transaction_id, global_id, xmin::TEXT::BIGINT, event_type
 		 FROM public.test_boundary_orisun_es_event
 		 WHERE data->>'aggregate' = $1
 		 ORDER BY global_id`,
@@ -428,9 +428,9 @@ func TestPostgresGroupCommit_InBatchWriteInvalidatesLaterCCCCheck(t *testing.T) 
 	var transactionCount int
 	err = db.QueryRowContext(
 		t.Context(),
-		`SELECT COUNT(DISTINCT pg_xact_id)
+		`SELECT COUNT(DISTINCT xmin::TEXT)
 		 FROM public.test_boundary_orisun_es_event
-		 WHERE data->>'__eventType' IN ('First', 'Second', 'Independent')`,
+		 WHERE event_type IN ('First', 'Second', 'Independent')`,
 	).Scan(&transactionCount)
 	require.NoError(t, err)
 	require.Equal(t, 1, transactionCount, "successful requests in the flush must share one database transaction")
@@ -814,7 +814,7 @@ func TestPostgresGroupCommit_TwoSaversContendOnSameContexts(t *testing.T) {
 		        COUNT(DISTINCT data->>'stream_id'),
 		        MAX(global_id)
 		 FROM public.test_boundary_orisun_es_event
-		 WHERE data->>'__eventType' = 'Contention'`,
+		 WHERE event_type = 'Contention'`,
 	).Scan(&persistedCount, &distinctContextCount, &maxGlobalID))
 	require.Equal(t, int64(contextCount), persistedCount)
 	require.Equal(t, int64(contextCount), distinctContextCount)
@@ -1035,9 +1035,9 @@ func TestPostgresGroupCommit_IndependentCCC(t *testing.T) {
 	var persisted, transactions int
 	require.NoError(t, db.QueryRowContext(
 		t.Context(),
-		`SELECT COUNT(*), COUNT(DISTINCT pg_xact_id)
+		`SELECT COUNT(*), COUNT(DISTINCT xmin::TEXT)
 		 FROM public.test_boundary_orisun_es_event
-		 WHERE data->>'__eventType' = 'IndependentV2'`,
+		 WHERE event_type = 'IndependentV2'`,
 	).Scan(&persisted, &transactions))
 	require.Equal(t, 3, persisted, "the stale request must not persist")
 	require.Equal(t, 1, transactions, "accepted requests must share one database transaction")
@@ -1076,7 +1076,7 @@ func TestPostgresGroupCommit_TypedSnapshotHistory(t *testing.T) {
 		"test_boundary": {Boundary: "test_boundary", Schema: "public"},
 	})
 	t.Cleanup(saver.close)
-	_, err = db.Exec(`CREATE INDEX typed_snapshot_guard ON public.test_boundary_orisun_es_event ((data->>'aggregate'), transaction_id DESC, global_id DESC) WHERE data->>'__eventType' = 'Guard'`)
+	_, err = db.Exec(`CREATE INDEX typed_snapshot_guard ON public.test_boundary_orisun_es_event ((data->>'aggregate'), global_id DESC) WHERE event_type = 'Guard'`)
 	require.NoError(t, err)
 	const key = "customer's context"
 	tx, gid, err := saver.Save(t.Context(), []orisun.EventWithMapTags{
@@ -1266,4 +1266,49 @@ func TestPostgresGroupCommit_CriterionProjectionMatchesPersistedReads(t *testing
 			require.Equal(t, sequential[0].globalID, batched[i].globalID)
 		}
 	}
+}
+
+func TestPostgresGroupCommit_NotifiesAfterAcceptedOrUnknownOutcomes(t *testing.T) {
+	container, err := setupTestContainer(t)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, container.container.Terminate(context.Background())) }()
+	db, err := setupTestDatabase(t, container)
+	require.NoError(t, err)
+	defer db.Close()
+	logger, err := logging.ZapLogger("error")
+	require.NoError(t, err)
+	saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{
+		"test_boundary": {Boundary: "test_boundary", Schema: "public"},
+	})
+	defer saver.close()
+	saver.notifier = orisun.NewCommitNotifier(0)
+	signal := saver.notifier.Signal("test_boundary")
+	defer signal.Stop()
+	// Save returns only after its flush has notified, so no wait is needed.
+	notified := func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		return signal.Wait(ctx) == nil
+	}
+	save := func(checks []orisun.ConsistencyCheck) error {
+		prepared, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{postgresGroupCommitEvent(t, "Notified", "a")})
+		require.NoError(t, err)
+		_, _, err = saver.SavePrepared(t.Context(), prepared, "test_boundary", checks)
+		return err
+	}
+
+	require.NoError(t, save(nil))
+	require.True(t, notified(), "an accepted save must notify")
+
+	stale := []orisun.ConsistencyCheck{{
+		Criteria: []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: "aggregate", Value: "a"}}}},
+		Position: orisun.NotExistsPosition(),
+	}}
+	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(save(stale)))
+	require.False(t, notified(), "a flush that wrote nothing must not notify")
+
+	// The connection fails, so the saver cannot know whether it committed.
+	require.NoError(t, db.Close())
+	require.Error(t, save(nil))
+	require.True(t, notified(), "an unknown outcome must notify")
 }

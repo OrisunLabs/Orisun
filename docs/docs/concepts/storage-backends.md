@@ -15,7 +15,7 @@ with `ORISUN_BACKEND` or by using a backend-specific binary or Docker image.
 
 ## PostgreSQL
 
-PostgreSQL is the clustered backend. Multiple Orisun nodes can share one database. Notification relays coordinate through renewable JetStream leases so one active relay owns a boundary at a time. Writes also take a short per-boundary advisory lock while drawing public positions and committing, which preserves commit-ordered positions across concurrent writers.
+PostgreSQL is the clustered backend. Multiple Orisun nodes can share one database. Each node publishes NATS wake-up hints for its own commits, so nodes that share a database must also share a NATS cluster to wake each other's subscriptions promptly. Writes also take a short per-boundary advisory lock while drawing public positions and committing, which preserves commit-ordered positions across concurrent writers.
 
 PostgreSQL stores:
 
@@ -31,10 +31,7 @@ The write lock is per boundary, not global. It is intentional: Command Context C
 
 ### PostgreSQL position metadata
 
-PostgreSQL mode stores two ordering-related values:
-
-- `transaction_id`: Orisun's logical commit position, durable across PostgreSQL major upgrades and restore workflows.
-- `pg_xact_id`: PostgreSQL's internal transaction ID, used only as a current-cluster visibility marker so ascending subscription reads do not skip older open transactions.
+`transaction_id` is Orisun's logical commit position. It is durable across PostgreSQL major upgrades and restore workflows, and is independent of PostgreSQL's internal transaction IDs, which Orisun does not store.
 
 Do not use PostgreSQL internal transaction IDs as application cursors. Older
 storage formats before `0.13.0` are rejected. See [Positions and Ordering](./positions).

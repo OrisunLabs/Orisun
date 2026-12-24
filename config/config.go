@@ -143,7 +143,6 @@ type PostgresDBConfig struct {
 	AdminMaxIdleConns    int
 	AdminConnMaxIdleTime time.Duration
 	AdminConnMaxLifetime time.Duration
-	ListenEnabled        bool
 	GroupCommit          PostgresGroupCommitConfig
 }
 

@@ -1,4 +1,4 @@
-package sqlite
+package orisun
 
 import (
 	"context"
@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-func TestSqliteEventNotifierWakeDelayCoalescesNotifications(t *testing.T) {
-	notifier := NewSqliteEventNotifierWithWakeDelay(50 * time.Millisecond)
+func TestCommitNotifierWakeDelayCoalescesNotifications(t *testing.T) {
+	notifier := NewCommitNotifier(50 * time.Millisecond)
 	signal := notifier.Signal("test")
 	defer signal.Stop()
 

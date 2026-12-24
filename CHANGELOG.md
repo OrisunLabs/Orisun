@@ -2,6 +2,65 @@
 
 ## Unreleased
 
+### Changed
+
+- PostgreSQL compiles CCC consistency queries in each caller before queueing,
+  instead of inside the serialized write function.
+- PostgreSQL installs a write function per boundary,
+  `<boundary>_orisun_write_events`, with its tables bound as constants, so the
+  bulk insert's plan is cached per session instead of being parsed and planned
+  on every flush while the writer lock is held. Boundary initialization
+  reinstalls it on every startup; startup drops the shared
+  `insert_event_requests_v2` and `insert_event_requests_v3` functions.
+  `orisun_event_document`, which builds in-flush CCC candidate documents, is
+  now declared `STABLE` so PostgreSQL inlines it instead of planning its body
+  for every request.
+- PostgreSQL stores the event envelope in typed columns and keeps only
+  application fields in `data`, removing the second copy of metadata from every
+  row. Criteria, index definitions, and reads on reserved `__*` fields are
+  unchanged. Startup upgrades schema versions 4 and 5 to version 6 by copying
+  each boundary's event table; see the storage upgrade policy for disk, lock,
+  and rollback requirements. The copy discards the legacy `__eventId` key that
+  events written before 0.16.0 still carry, and refuses to start while a
+  managed index reads `__eventId`. The rewritten table no longer has the
+  `idx_global_order_covering` index, which duplicated the key of
+  the position index, or a foreign key to the write table;
+  both only added work to every insert.
+- PostgreSQL no longer stores `pg_xact_id` or filters ascending reads by it.
+  Positions are drawn under a per-boundary lock held until commit, which
+  already makes every read a stable committed prefix. Long-running transactions
+  elsewhere in the database cluster no longer delay subscriptions. The version
+  6 upgrade drops the column.
+- PostgreSQL orders reads and indexes by `global_id` alone, which is position
+  order. The version 6 upgrade removes `idx_event_order_visibility_covering` in
+  favour of the primary key, and rebuilds the event-type and managed indexes
+  without `transaction_id`. Unmanaged indexes ending in
+  `transaction_id, global_id` should be recreated ending in `global_id DESC`.
+  The upgrade refuses to start if stored events are out of position order.
+- PostgreSQL allocates `global_id` after the highest position in the event and
+  write tables, under the boundary lock, and drops the per-boundary sequence, so
+  rolled-back flushes no longer leave gaps and a restored sequence can no longer
+  disagree with its table. The version 6 upgrade carries the sequence's value
+  forward so no issued position is reused.
+- PostgreSQL no longer uses `LISTEN/NOTIFY`. `pg_notify` takes a server-wide
+  lock through commit, so busy boundaries queued behind each other despite
+  their separate writer locks. Each node now publishes a NATS hint for its own
+  commits, for both backends, and relays no longer hold a boundary lease. A node
+  that stops between commit and hint delays delivery until the subscription
+  idle threshold; no events are lost. Processes that share a database must also
+  share NATS to wake each other promptly.
+- **Breaking:** removed `ORISUN_PG_LISTEN_ENABLED`, which is now ignored, and
+  the Go APIs behind it: `config.PostgresDBConfig.ListenEnabled`,
+  `postgres.PGNotifyListener`, `DatabaseRuntime.Listener` (use
+  `SignalProvider`), and `server.Backend.Start`/`Close`.
+  `sqlite.SqliteEventNotifier` is now `orisun.CommitNotifier`, and
+  `orisun.StartNotificationRelays` no longer takes a lock provider.
+- Query tags with invalid UTF-8 are rejected with `INVALID_ARGUMENT`. They could
+  never match stored JSON. gRPC clients already could not send them.
+- PostgreSQL now rejects direct prepared saves whose data sets reserved root
+  fields, matching API ingress and SQLite. They were previously overwritten
+  silently.
+
 ## 0.16.0 - 2026-12-16
 
 ### Breaking Changes

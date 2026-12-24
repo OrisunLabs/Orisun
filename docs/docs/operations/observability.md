@@ -44,7 +44,7 @@ server plus the EventStore and Admin service statuses to `NOT_SERVING`.
 Readiness returns to `SERVING` automatically when both probes recover.
 
 Health does not yet evaluate individual boundary lifecycle failures, subscription
-lag, or notification relay ownership; monitor those signals separately.
+lag, or notification publish failures; monitor those signals separately.
 
 Kubernetes can use its native gRPC probe:
 
@@ -118,7 +118,6 @@ Operationally useful log lines include:
 - effective `GOMAXPROCS`, `GOMEMLIMIT`, and `GOGC` at startup,
 - admin boundary bootstrap and catalog replay,
 - boundary provisioning failures and independent retry attempts,
-- notification relay boundary-lease contention in clustered deployments,
 - subscription/projector checkpoint progress, backend read failures, and notification publish errors.
 
 Use `DEBUG` to trace authentication, subscription setup, and per-call detail; keep `INFO` or higher in production.

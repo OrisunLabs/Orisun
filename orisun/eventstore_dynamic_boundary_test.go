@@ -71,20 +71,13 @@ func TestEventStoreRejectsRequestsUntilBoundaryIsActive(t *testing.T) {
 }
 
 func TestNotificationManagerStartsBoundaryOnce(t *testing.T) {
-	js := dynamicBoundaryTestJetStream(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	lockProvider := &blockingBoundaryLockProvider{entered: make(chan struct{})}
-	manager := &BoundaryNotificationManager{
-		ctx:          ctx,
-		lockProvider: lockProvider,
-		conn:         js.Conn(),
-		signalProvider: func(string) EventSignal {
-			return &controlledNotificationSignal{pending: make(chan struct{}, 1)}
-		},
-		logger:  noopLogger{},
-		running: make(map[string]struct{}),
-	}
+	publisher := &fakeNotificationPublisher{}
+	var signals atomic.Int32
+	manager := StartNotificationRelays(t.Context(), publisher, func(string) EventSignal {
+		signals.Add(1)
+		return &controlledNotificationSignal{pending: make(chan struct{}, 1)}
+	}, noopLogger{})
+	defer manager.Stop()
 
 	if err := manager.StartBoundary("sales"); err != nil {
 		t.Fatalf("first StartBoundary() error = %v", err)
@@ -92,14 +85,8 @@ func TestNotificationManagerStartsBoundaryOnce(t *testing.T) {
 	if err := manager.StartBoundary("sales"); err != nil {
 		t.Fatalf("idempotent StartBoundary() error = %v", err)
 	}
-	select {
-	case <-lockProvider.entered:
-	case <-time.After(time.Second):
-		t.Fatal("publisher did not attempt to acquire its lock")
-	}
-	time.Sleep(20 * time.Millisecond)
-	if got := lockProvider.calls.Load(); got != 1 {
-		t.Fatalf("lock acquisition calls = %d, want 1", got)
+	if got := signals.Load(); got != 1 {
+		t.Fatalf("signal registrations = %d, want 1", got)
 	}
 }
 
@@ -115,24 +102,6 @@ func (s *countingBoundarySaver) SavePrepared(
 ) (string, int64, error) {
 	s.calls.Add(1)
 	return "1", 1, nil
-}
-
-type blockingBoundaryLockProvider struct {
-	calls   atomic.Int32
-	entered chan struct{}
-}
-
-func (p *blockingBoundaryLockProvider) Lock(ctx context.Context, name string) error {
-	_, err := p.AcquireLock(ctx, name)
-	return err
-}
-
-func (p *blockingBoundaryLockProvider) AcquireLock(ctx context.Context, _ string) (LockLease, error) {
-	if p.calls.Add(1) == 1 {
-		close(p.entered)
-	}
-	<-ctx.Done()
-	return nil, ctx.Err()
 }
 
 type unusedBoundaryRetriever struct{}
@@ -151,6 +120,15 @@ func dynamicBoundaryTestJetStream(t *testing.T) jetstream.JetStream {
 
 func dynamicBoundaryTestNATS(t *testing.T, enableJetStream bool) jetstream.JetStream {
 	t.Helper()
+	js, err := jetstream.New(connectTestNATS(t, startTestNATS(t, enableJetStream)))
+	if err != nil {
+		t.Fatalf("create JetStream context: %v", err)
+	}
+	return js
+}
+
+func startTestNATS(t *testing.T, enableJetStream bool) *natsserver.Server {
+	t.Helper()
 	server, err := natsserver.NewServer(&natsserver.Options{
 		ServerName: "orisun-dynamic-boundary-test",
 		Port:       -1,
@@ -165,18 +143,16 @@ func dynamicBoundaryTestNATS(t *testing.T, enableJetStream bool) jetstream.JetSt
 		server.Shutdown()
 		t.Fatal("NATS server did not become ready")
 	}
+	t.Cleanup(server.Shutdown)
+	return server
+}
+
+func connectTestNATS(t *testing.T, server *natsserver.Server) *natsgo.Conn {
+	t.Helper()
 	connection, err := natsgo.Connect("", natsgo.InProcessServer(server))
 	if err != nil {
-		server.Shutdown()
 		t.Fatalf("connect to NATS: %v", err)
 	}
-	t.Cleanup(func() {
-		connection.Close()
-		server.Shutdown()
-	})
-	js, err := jetstream.New(connection)
-	if err != nil {
-		t.Fatalf("create JetStream context: %v", err)
-	}
-	return js
+	t.Cleanup(connection.Close)
+	return connection
 }

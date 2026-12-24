@@ -23,9 +23,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-const insertEventRequestsWithConsistency = `
-SELECT * FROM %s.insert_event_requests_v2($1::text, $2::text, $3::jsonb)
-`
+// insertEventRequestsSQL calls the boundary's own write function, installed by
+// initialize_boundary_tables with its tables bound as constants.
+func insertEventRequestsSQL(schema, boundary string) string {
+	return "SELECT * FROM " + pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(boundary+"_orisun_write_events") +
+		"($1::jsonb, $2::INT, $3::INT[], $4::INT[], $5::INT[], $6::BIGINT[], $7::BIGINT[], $8::text, $9::jsonb, $10::jsonb, $11::text)"
+}
 
 const selectMatchingEvents = `
 SELECT * FROM %s.get_matching_events_v5($1::text, $2::text, $3::jsonb, $4::jsonb, $5, $6::INT)
@@ -42,6 +45,7 @@ type PostgresSaveEvents struct {
 	logger        logging.Logger
 	registry      *BoundaryRegistry
 	gc            *groupcommit.Coordinator[preparedPostgresSave, postgresSaveResult]
+	notifier      *eventstore.CommitNotifier
 	testFlushHook func(int)
 }
 
@@ -955,7 +959,7 @@ type DatabaseRuntime struct {
 	GetEvents         eventstore.EventsRetriever
 	LockProvider      eventstore.LockProvider
 	AdminDB           common.DB
-	Listener          *PGNotifyListener
+	SignalProvider    func(string) eventstore.EventSignal
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
 }
@@ -1043,21 +1047,6 @@ func InitializePostgresDatabaseRuntime(
 
 	postgesBoundarySchemaMappings := postgresDBConfig.BootstrapSchemaMapping(adminConfig.Boundary)
 	adminSchema := postgesBoundarySchemaMappings[adminConfig.Boundary]
-	// Create PG LISTEN/NOTIFY listener if enabled.
-	var pgListener *PGNotifyListener
-	if postgresDBConfig.ListenEnabled {
-		var listenErr error
-		pgListener, listenErr = NewPGNotifyListener(ctx, connStr, postgesBoundarySchemaMappings, logger)
-		if listenErr != nil {
-			logger.Warnf("PG LISTEN disabled (connection failed): %v — subscriptions rely on idle notifications", listenErr)
-			pgListener = nil
-		} else {
-			logger.Info("PG LISTEN/NOTIFY listener created")
-		}
-	} else {
-		logger.Info("PG LISTEN disabled by configuration — subscriptions rely on idle notifications")
-	}
-
 	// First, create all unique schemas
 	uniqueSchemas := make(map[string]struct{})
 	for _, mapping := range postgesBoundarySchemaMappings {
@@ -1098,6 +1087,8 @@ func InitializePostgresDatabaseRuntime(
 	if err != nil {
 		logger.Fatalf("Invalid PostgreSQL group commit configuration: %v", err)
 	}
+	notifier := eventstore.NewCommitNotifier(0)
+	saveEvents.notifier = notifier
 	getEvents := NewPostgresGetEventsWithRegistry(readDB, logger, boundaryRegistry)
 	lockProvider, err := eventstore.NewJetStreamLockProvider(ctx, js, logger)
 	if err != nil {
@@ -1114,26 +1105,14 @@ func InitializePostgresDatabaseRuntime(
 	)
 
 	provisioner := NewPostgresBoundaryProvisioner(writeDB, boundaryRegistry)
-	installBoundary := provisioner.InstallBoundary
-	if pgListener != nil {
-		installBoundary = func(installCtx context.Context, definition boundarymodel.Definition) error {
-			if err := provisioner.InstallBoundary(installCtx, definition); err != nil {
-				return err
-			}
-			if err := pgListener.EnsureBoundary(installCtx, definition.Name); err != nil {
-				return fmt.Errorf("register PostgreSQL notifications for boundary %s: %w", definition.Name, err)
-			}
-			return nil
-		}
-	}
 
 	return &DatabaseRuntime{
 		SaveEvents:        saveEvents,
 		GetEvents:         getEvents,
 		LockProvider:      lockProvider,
 		AdminDB:           adminDB,
-		Listener:          pgListener,
+		SignalProvider:    notifier.Signal,
 		ProvisionBoundary: provisioner.ProvisionBoundary,
-		InstallBoundary:   installBoundary,
+		InstallBoundary:   provisioner.InstallBoundary,
 	}
 }

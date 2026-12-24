@@ -97,16 +97,21 @@ func (s *PostgresSaveEvents) executeFlush(ctx context.Context, boundary string, 
 	}
 	start := time.Now()
 	outcomes, err := s.executeBatch(ctx, boundary, prepared)
+	accepted := 0
+	for _, outcome := range outcomes {
+		if outcome.err == nil {
+			accepted++
+		}
+	}
+	// A failed flush may still have committed: only its reply was lost. An
+	// extra notification is harmless, a missing one delays subscribers.
+	if err != nil || accepted > 0 {
+		s.notifier.Notify(boundary)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if s.logger.IsDebugEnabled() {
-		accepted := 0
-		for _, outcome := range outcomes {
-			if outcome.err == nil {
-				accepted++
-			}
-		}
 		s.logger.Debugf("postgres group commit: boundary=%s requests=%d accepted=%d rejected=%d duration=%s", boundary, len(prepared), accepted, len(prepared)-accepted, time.Since(start))
 	}
 	return outcomes, nil

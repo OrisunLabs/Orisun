@@ -565,7 +565,7 @@ func TestGroupCommit_NotifierFiresAfterBatchedCommit(t *testing.T) {
 	saver, bp, cleanup := newGCTestSaver(t)
 	defer cleanup()
 	// Hour-long tick interval: Wait below only returns via an actual Notify.
-	notifier := NewSqliteEventNotifier()
+	notifier := eventstore.NewCommitNotifier(0)
 	saver.notifier = notifier
 	signal := notifier.Signal(gcBoundary)
 	defer signal.Stop()

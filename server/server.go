@@ -84,9 +84,6 @@ type Backend struct {
 	ProvisionBoundary boundaryprovisioning.ProvisionBoundary
 	InstallBoundary   boundaryprovisioning.InstallBoundary
 	BootstrapBoundary *boundarymodel.Definition
-
-	Start func(context.Context)
-	Close func(context.Context)
 }
 
 type BackendInitializer func(context.Context, c.AppConfig, jetstream.JetStream, l.Logger) (Backend, error)
@@ -129,16 +126,6 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 	if err != nil {
 		AppLogger.Fatalf("Failed to initialize backend: %v", err)
 	}
-	if backend.Close != nil {
-		defer func() {
-			closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer closeCancel()
-			backend.Close(closeCtx)
-		}()
-	}
-	if backend.Start != nil {
-		backend.Start(ctx)
-	}
 
 	// Initialize EventStore
 	eventStore := orisun.InitializeEventStore(
@@ -155,8 +142,7 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		AppLogger.Fatalf("Failed to enable boundary activation gate: %v", err)
 	}
 
-	signalProvider := backend.SignalProvider
-	notificationManager := orisun.StartNotificationRelays(ctx, backend.LockProvider, js.Conn(), signalProvider, AppLogger)
+	notificationManager := orisun.StartNotificationRelays(ctx, js.Conn(), backend.SignalProvider, AppLogger)
 	defer func() {
 		cancel()
 		notificationManager.Stop()

@@ -77,12 +77,6 @@ func (benchFakeJetStream) Publish(context.Context, string, []byte, ...jetstream.
 	return &jetstream.PubAck{}, nil
 }
 
-type benchNoopLockProvider struct{}
-
-func (benchNoopLockProvider) AcquireLock(ctx context.Context, _ string) (orisun.LockLease, error) {
-	return testContextLease{ctx: ctx}, nil
-}
-
 func BenchmarkSqlite_GroupCommitBatchSize(b *testing.B) {
 	for _, batchSize := range []int{1, 128, 512, 1024} {
 		for _, conc := range []int{1, 16, 100, 1024} {
@@ -638,7 +632,7 @@ func startBenchmarkNotificationRelay(b *testing.B, ctx context.Context, signalPr
 	b.Helper()
 	logger, err := logging.ZapLogger("warn")
 	require.NoError(b, err)
-	manager := orisun.StartNotificationRelays(ctx, benchNoopLockProvider{}, benchNotificationPublisher{}, signalProvider, logger)
+	manager := orisun.StartNotificationRelays(ctx, benchNotificationPublisher{}, signalProvider, logger)
 	require.NoError(b, manager.StartBoundary(benchBoundary))
 	return manager
 }
@@ -650,7 +644,7 @@ func BenchmarkSqlite_GRPCTransportWithNotificationRelayBurst10000(b *testing.B) 
 				for i := 0; i < b.N; i++ {
 					b.StopTimer()
 					saver, getter, _, teardown := setupBenchmarkPools(b)
-					notifier := NewSqliteEventNotifierWithWakeDelay(wakeDelay)
+					notifier := orisun.NewCommitNotifier(wakeDelay)
 					saver.notifier = notifier
 					pubCtx, cancelRelay := context.WithCancel(context.Background())
 					manager := startBenchmarkNotificationRelay(b, pubCtx, notifier.Signal)

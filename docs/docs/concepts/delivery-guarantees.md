@@ -11,17 +11,16 @@ empty boundary wake-up hints; it carries no application event data or metadata.
 
 | Guarantee | How Orisun enforces it |
 | --- | --- |
-| Stable committed prefix | PostgreSQL preserves its ascending visibility barrier; SQLite serializes commits through one writer per boundary. |
+| Stable committed prefix | PostgreSQL assigns positions under a per-boundary lock held until commit; SQLite serializes commits through one writer per boundary. |
 | Recovery from missed hints | Each subscription publishes a NATS hint after its idle threshold; receiving that hint resumes backend reads after the last successfully delivered position. Healthy NATS is required. |
 | Ordered delivery | One reader per subscription delivers matching events in ascending `(commit_position, prepare_position)` order and validates each complete batch before delivery. |
 | Bounded memory | One pending wake-up and one bounded backend batch per subscription; handlers run sequentially and provide backpressure. |
-| Relay ownership | A boundary lease coordinates signal forwarding. Duplicate hints are harmless and never advance an event cursor. |
+| Commit hints | Every node publishes a hint for its own commits. Duplicate hints are harmless and never advance an event cursor. |
 
 ## Notifications are not the guarantee
 
-PostgreSQL `LISTEN/NOTIFY` and SQLite post-commit wake-ups
-tell a relay that a boundary may have new events. The relay forwards
-an empty hint on `ORISUN_NOTIFICATIONS___<boundary>.changed.v1`.
+After a commit, the node that wrote it signals its own in-process relay that the
+boundary may have new events. The relay publishes an empty hint on `ORISUN_NOTIFICATIONS___<boundary>.changed.v1`.
 
 Subscriptions establish a Core NATS listener and flush its registration before
 their initial read. Failed registration is retried with bounded backoff. NATS

@@ -19,12 +19,13 @@ func GetNotificationSubjectName(boundary string) string {
 
 type notificationPublisher interface{ Publish(string, []byte) error }
 
-// BoundaryNotificationManager forwards backend signals. It deliberately has
-// no event retriever or publisher-checkpoint dependency.
+// BoundaryNotificationManager forwards this process's commit signals to NATS,
+// which reaches subscriptions on every node. Every process relays only its own
+// commits, so relays need no coordination. The manager deliberately has no
+// event retriever or publisher-checkpoint dependency.
 type BoundaryNotificationManager struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
-	lockProvider   LockProvider
 	conn           notificationPublisher
 	signalProvider func(string) EventSignal
 	logger         logging.Logger
@@ -34,13 +35,13 @@ type BoundaryNotificationManager struct {
 	wg             sync.WaitGroup
 }
 
-func StartNotificationRelays(ctx context.Context, lockProvider LockProvider, conn notificationPublisher, signalProvider func(string) EventSignal, logger logging.Logger) *BoundaryNotificationManager {
+func StartNotificationRelays(ctx context.Context, conn notificationPublisher, signalProvider func(string) EventSignal, logger logging.Logger) *BoundaryNotificationManager {
 	relayCtx, cancel := context.WithCancel(ctx)
-	return &BoundaryNotificationManager{ctx: relayCtx, cancel: cancel, lockProvider: lockProvider, conn: conn, signalProvider: signalProvider, logger: logger, running: make(map[string]struct{})}
+	return &BoundaryNotificationManager{ctx: relayCtx, cancel: cancel, conn: conn, signalProvider: signalProvider, logger: logger, running: make(map[string]struct{})}
 }
 
 func (m *BoundaryNotificationManager) StartBoundary(boundary string) error {
-	if m == nil || m.ctx == nil || m.lockProvider == nil || m.conn == nil || m.logger == nil {
+	if m == nil || m.ctx == nil || m.conn == nil || m.signalProvider == nil || m.logger == nil {
 		return fmt.Errorf("boundary notification manager is not configured")
 	}
 	if err := boundarymodel.ValidateName(boundary); err != nil {
@@ -54,19 +55,22 @@ func (m *BoundaryNotificationManager) StartBoundary(boundary string) error {
 	if _, exists := m.running[boundary]; exists {
 		return nil
 	}
-	// Without backend notifications, subscription idle watchdogs supply hints.
-	if m.signalProvider == nil {
-		return nil
+	// Register before returning so every later commit on this process signals.
+	signal := m.signalProvider(boundary)
+	if signal == nil {
+		return fmt.Errorf("nil notification signal for %s", boundary)
 	}
 	m.running[boundary] = struct{}{}
 	m.wg.Add(1)
-	go func() { defer m.wg.Done(); m.runBoundary(boundary) }()
+	go func() {
+		defer m.wg.Done()
+		_ = relayBoundaryNotifications(m.ctx, m.conn, boundary, signal, m.logger)
+	}()
 	return nil
 }
 
-// Stop cancels relays and waits for their signals and leases to be released.
+// Stop cancels relays and waits for their signals to be released.
 func (m *BoundaryNotificationManager) Stop() {
-	// Cancel before waiting for relay ownership and signal cleanup.
 	m.cancel()
 	m.mu.Lock()
 	m.stopped = true
@@ -74,39 +78,14 @@ func (m *BoundaryNotificationManager) Stop() {
 	m.wg.Wait()
 }
 
-func (m *BoundaryNotificationManager) runBoundary(boundary string) {
-	backoff := Backoff{Base: 100 * time.Millisecond, Max: 5 * time.Second}
-	for m.ctx.Err() == nil {
-		lease, err := m.lockProvider.AcquireLock(m.ctx, boundary)
-		if err == nil {
-			signal := m.signalProvider(boundary)
-			if signal == nil {
-				err = fmt.Errorf("nil notification signal for %s", boundary)
-			} else {
-				err = relayBoundaryNotifications(lease.Context(), m.conn, boundary, signal, lease, m.logger)
-			}
-			lease.Release()
-		}
-		if m.ctx.Err() != nil {
-			return
-		}
-		m.logger.Warnf("Boundary notification relay stopped for %s: %v", boundary, err)
-		if err := backoff.Wait(m.ctx); err != nil {
-			return
-		}
-	}
-}
-
-func relayBoundaryNotifications(ctx context.Context, conn notificationPublisher, boundary string, signal EventSignal, lease LockLease, logger logging.Logger) error {
+// relayBoundaryNotifications runs until its context ends.
+func relayBoundaryNotifications(ctx context.Context, conn notificationPublisher, boundary string, signal EventSignal, logger logging.Logger) error {
 	defer signal.Stop()
 	backoff := Backoff{Base: 100 * time.Millisecond, Max: 2 * time.Second}
 	for {
-		// Publish once immediately on ownership, then once per coalesced signal.
+		// Publish once immediately on startup, then once per coalesced signal.
 		// Retain pending work across publish failures without touching storage.
 		for {
-			if err := lease.Check(ctx); err != nil {
-				return err
-			}
 			err := conn.Publish(GetNotificationSubjectName(boundary), nil)
 			if err == nil {
 				backoff.Reset()

@@ -38,7 +38,6 @@ func main() {
 	// Initialize database connection
 	config.Postgres.User = "postgres"
 	config.Postgres.Password = "password@1"
-	config.Postgres.ListenEnabled = false
 	store, err := embeddedpg.Start(ctx, config, logger, embeddedpg.WithJetStream(jetStream))
 	if err != nil {
 		logger.Fatalf("Failed to start embedded Orisun: %v", err)

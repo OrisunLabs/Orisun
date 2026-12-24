@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"errors"
+	"fmt"
 	"sync"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,7 +38,7 @@ func TestNotificationRelayPublishesEmptyVersionedHintsAndCoalescesSignals(t *tes
 	js := &fakeNotificationPublisher{}
 	result := make(chan error, 1)
 	go func() {
-		result <- relayBoundaryNotifications(ctx, js, "orders", signal, contextLockLease{ctx: ctx}, noopLogger{})
+		result <- relayBoundaryNotifications(ctx, js, "orders", signal, noopLogger{})
 	}()
 	require.Eventually(t, func() bool { return js.publishedCount() == 1 }, time.Second, time.Millisecond)
 	// Queue a coalesced burst while the relay is idle.
@@ -60,7 +62,7 @@ func TestNotificationRelayRetainsPendingHintAcrossPublishFailures(t *testing.T) 
 	js := &fakeNotificationPublisher{failFirst: 2}
 	result := make(chan error, 1)
 	go func() {
-		result <- relayBoundaryNotifications(ctx, js, "orders", signal, contextLockLease{ctx: ctx}, noopLogger{})
+		result <- relayBoundaryNotifications(ctx, js, "orders", signal, noopLogger{})
 	}()
 	require.Eventually(t, func() bool { return js.publishedCount() == 1 }, 2*time.Second, time.Millisecond)
 	cancel()
@@ -78,7 +80,7 @@ func TestNotificationRelayCancellationDuringPublishBackoff(t *testing.T) {
 	js := &fakeNotificationPublisher{failFirst: 100}
 	result := make(chan error, 1)
 	go func() {
-		result <- relayBoundaryNotifications(ctx, js, "orders", signal, contextLockLease{ctx: ctx}, noopLogger{})
+		result <- relayBoundaryNotifications(ctx, js, "orders", signal, noopLogger{})
 	}()
 	require.Eventually(t, func() bool { js.mu.Lock(); defer js.mu.Unlock(); return js.attempts > 0 }, time.Second, time.Millisecond)
 	cancel()
@@ -118,10 +120,50 @@ func (p *fakeNotificationPublisher) publishedCount() int {
 
 func TestNotificationManagerStopReleasesSignal(t *testing.T) {
 	signal := &controlledNotificationSignal{pending: make(chan struct{}, 1)}
-	manager := StartNotificationRelays(t.Context(), newContextOnlyLockProvider(), &fakeNotificationPublisher{}, func(string) EventSignal { return signal }, noopLogger{})
+	manager := StartNotificationRelays(t.Context(), &fakeNotificationPublisher{}, func(string) EventSignal { return signal }, noopLogger{})
 	require.NoError(t, manager.StartBoundary("orders"))
 	require.Eventually(t, func() bool { return manager.conn.(*fakeNotificationPublisher).publishedCount() > 0 }, time.Second, time.Millisecond)
 	manager.Stop()
 	require.True(t, signal.stopped.Load())
 	require.Error(t, manager.StartBoundary("orders"))
+}
+
+// Every process relays its own commits. A subscription must be woken by a
+// commit on any of them, without the relays coordinating ownership.
+func TestNotificationRelaysOnEveryNodeWakeRemoteSubscriptions(t *testing.T) {
+	server := startTestNATS(t, false)
+	subscriber := connectTestNATS(t, server)
+	hints := make(chan struct{}, 16)
+	listener, err := subscriber.Subscribe(GetNotificationSubjectName("orders"), func(*natsgo.Msg) { hints <- struct{}{} })
+	require.NoError(t, err)
+	defer listener.Unsubscribe()
+	require.NoError(t, subscriber.Flush())
+	waitForHint := func(reason string) {
+		t.Helper()
+		select {
+		case <-hints:
+		case <-time.After(2 * time.Second):
+			t.Fatal(reason)
+		}
+	}
+
+	var nodes []*CommitNotifier
+	for range 2 {
+		notifier := NewCommitNotifier(0)
+		manager := StartNotificationRelays(t.Context(), connectTestNATS(t, server), notifier.Signal, noopLogger{})
+		defer manager.Stop()
+		require.NoError(t, manager.StartBoundary("orders"))
+		waitForHint("relay did not publish its startup hint")
+		nodes = append(nodes, notifier)
+	}
+	for i, node := range nodes {
+		node.Notify("orders")
+		waitForHint(fmt.Sprintf("commit on node %d was not relayed", i))
+	}
+	require.Empty(t, hints, "one commit must not be relayed by other nodes")
+}
+
+func TestNotificationManagerRequiresCommitSignals(t *testing.T) {
+	require.Error(t, StartNotificationRelays(t.Context(), &fakeNotificationPublisher{}, nil, noopLogger{}).StartBoundary("orders"))
+	require.Error(t, StartNotificationRelays(t.Context(), &fakeNotificationPublisher{}, func(string) EventSignal { return nil }, noopLogger{}).StartBoundary("orders"))
 }

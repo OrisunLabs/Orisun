@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/goccy/go-json"
@@ -42,6 +43,11 @@ func ValidateTag(key, value, operator string) error {
 	}
 	if strings.ContainsRune(key, 0) || strings.ContainsRune(value, 0) {
 		return statuscode.New(statuscode.InvalidArgument, "tag key and value cannot contain NUL")
+	}
+	// Event data is UTF-8 JSON, so such a tag could never match. Backends also
+	// render tags into shared SQL, where it would fail unrelated requests.
+	if !utf8.ValidString(key) || !utf8.ValidString(value) {
+		return statuscode.New(statuscode.InvalidArgument, "tag key and value must be valid UTF-8")
 	}
 	if _, err := CanonicalTagOperator(operator); err != nil {
 		return statuscode.New(statuscode.InvalidArgument, err.Error())

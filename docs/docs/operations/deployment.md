@@ -168,8 +168,7 @@ For Orisun's event-envelope storage upgrade, use the separate
 addresses PostgreSQL server upgrades.
 
 Current Orisun releases store public `commit_position` values as logical
-event-store positions. PostgreSQL's internal transaction ID is retained only as
-disposable `pg_xact_id` visibility metadata.
+event-store positions and do not store PostgreSQL's internal transaction IDs.
 
 Recommended upgrade sequence:
 
@@ -182,14 +181,15 @@ Recommended upgrade sequence:
    initialize.
 6. Confirm notification relays and projectors are healthy, then start the rest of the Orisun nodes.
 
-Current releases clear stale `pg_xact_id` values when a restored database or
-new cluster has restarted its transaction-ID range. PostgreSQL transaction IDs
-therefore do not need to be preserved for Orisun correctness. The immediately preceding storage version upgrades automatically without rewriting
-event documents, positions, or projector checkpoints. Older formats are rejected.
+PostgreSQL transaction IDs do not need to be preserved for Orisun correctness. The supported
+preceding storage versions upgrade automatically at startup, preserving positions
+and projector checkpoints; see the
+[storage upgrade policy](./upgrading-event-envelope) for the event rewrite this
+release performs. Older formats are rejected.
 
 ## Clustered PostgreSQL
 
-Clustered mode uses PostgreSQL, embedded NATS clustering, and one active notification relay per boundary.
+Clustered mode uses PostgreSQL, embedded NATS clustering, and a notification relay on every node.
 
 Each node should share:
 
@@ -215,9 +215,9 @@ on a clustered deployment for availability.
 
 Expected notification relay behavior:
 
-- One node holds the boundary relay lease and forwards backend signals as hints.
-- Other nodes may log lock contention for that boundary.
-- If the owner exits, another node acquires the lease and emits an initial hint. Subscription idle watchdogs publish hints if no notifications arrive; healthy NATS is required.
+- Each node publishes a hint for its own commits, and NATS carries it to every node.
+- If a node exits between a commit and its hint, subscription idle watchdogs trigger delivery after the idle threshold; healthy NATS is required.
+- Processes that share a database but use separate NATS servers do not wake each other. They see each other's events only after the idle threshold.
 
 ## PgBouncer
 
@@ -230,10 +230,8 @@ For transaction mode:
 - PgBouncer 1.21+ should be configured with compatible prepared-statement handling.
 - Orisun does not expose a query-protocol switch through configuration. Validate
   compatibility against its current pgx driver and your PgBouncer configuration.
-- `LISTEN/NOTIFY` needs a persistent session. Route the listener through a
-  session-mode endpoint, or set `ORISUN_PG_LISTEN_ENABLED=false` and accept
-  subscription idle-watchdog latency. Orisun uses the same configured endpoint
-  for its listener and database pools.
+- Orisun does not use `LISTEN/NOTIFY`, so notifications need no persistent
+  session.
 
 ## Runtime Tuning
 
