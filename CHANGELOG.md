@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.17.0 - 2026-12-24
+
 ### Changed
 
 - PostgreSQL compiles CCC consistency queries in each caller before queueing,
