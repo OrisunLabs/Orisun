@@ -61,10 +61,10 @@ func latestCriteriaQueries(criteria []orisun.ReadCriterion) ([]string, error) {
 	}
 	var queries []string
 	for _, lookup := range minimalCriteria(lookups) {
-		queries = append(queries, "SELECT transaction_id, global_id FROM orisun_es_event WHERE "+lookup.where+" ORDER BY transaction_id DESC, global_id DESC LIMIT 1")
+		queries = append(queries, "SELECT transaction_id, global_id FROM orisun_es_event WHERE "+lookup.where+" ORDER BY global_id DESC LIMIT 1")
 	}
 	if len(queries) == 0 {
-		queries = append(queries, "SELECT transaction_id, global_id FROM orisun_es_event ORDER BY transaction_id DESC, global_id DESC LIMIT 1")
+		queries = append(queries, "SELECT transaction_id, global_id FROM orisun_es_event ORDER BY global_id DESC LIMIT 1")
 	}
 	return queries, nil
 }

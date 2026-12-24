@@ -299,6 +299,22 @@ type SqliteSaveEvents struct {
 // eventReadColumns is the projection scanReadEventRow decodes.
 const eventReadColumns = "transaction_id, global_id, event_type, data, metadata, date_created, " + eventWriteIDExpr
 
+// These translate a position (?1 commit, ?2 prepare) into a global_id bound that
+// the table and every index can seek. A cursor is normally the position of a
+// stored event, which is itself the bound. Otherwise, because transaction_id
+// never decreases along global_id and is never below it, no event at or before
+// commit T lies above global_id T, and the first event at or after T follows the
+// last one below T. The row comparison keeps exact semantics for such positions.
+const (
+	fromPositionAscSQL = `global_id > COALESCE(
+ (SELECT global_id - 1 FROM orisun_es_event WHERE global_id = ?2 AND transaction_id = ?1),
+ (SELECT global_id FROM orisun_es_event WHERE global_id < ?1 AND transaction_id < ?1 ORDER BY global_id DESC LIMIT 1),
+ -1) AND (transaction_id, global_id) >= (?1, ?2)`
+	fromPositionDescSQL = `global_id <= COALESCE(
+ (SELECT global_id FROM orisun_es_event WHERE global_id = ?2 AND transaction_id = ?1),
+ ?1) AND (transaction_id, global_id) <= (?1, ?2)`
+)
+
 const insertEventSQL = "INSERT INTO orisun_es_event (global_id, transaction_id, write_id, event_type, date_created, metadata, data) VALUES (?, ?, ?, ?, ?, ?, ?)"
 
 // NewSqliteSaveEvents constructs the saver with the package-default
@@ -463,16 +479,13 @@ func (s *SqliteGetEvents) GetBatch(ctx context.Context, req *eventstore.GetEvent
 		}
 	}
 
-	op := ">"
-	dirSQL := "ASC"
+	dirSQL, positionSQL := "ASC", fromPositionAscSQL
 	if req.Direction == eventstore.Direction_DESC {
-		op = "<"
-		dirSQL = "DESC"
+		dirSQL, positionSQL = "DESC", fromPositionDescSQL
 	}
 
 	if req.FromPosition != nil {
-		whereParts = append(whereParts,
-			fmt.Sprintf("(transaction_id, global_id) %s= (?, ?)", op))
+		whereParts = append(whereParts, positionSQL)
 		args = append(args, req.FromPosition.CommitPosition, req.FromPosition.PreparePosition)
 	}
 
@@ -490,8 +503,8 @@ func (s *SqliteGetEvents) GetBatch(ctx context.Context, req *eventstore.GetEvent
 	}
 
 	q := fmt.Sprintf(
-		"SELECT "+eventReadColumns+" FROM orisun_es_event WHERE %s ORDER BY transaction_id %s, global_id %s LIMIT %d",
-		whereSQL, dirSQL, dirSQL, count,
+		"SELECT "+eventReadColumns+" FROM orisun_es_event WHERE %s ORDER BY global_id %s LIMIT %d",
+		whereSQL, dirSQL, count,
 	)
 
 	// Transient: criteria literals and LIMIT are inlined, so the SQL text has
@@ -560,7 +573,7 @@ func (s *SqliteGetEvents) GetLatestByCriteria(ctx context.Context, query eventst
 			return eventstore.LatestByCriteriaBatch{}, statuscode.Errorf(statuscode.InvalidArgument, "invalid criteria: %v", buildErr)
 		}
 		q := "SELECT " + eventReadColumns + " FROM orisun_es_event WHERE " + where +
-			" ORDER BY transaction_id DESC, global_id DESC LIMIT 1"
+			" ORDER BY global_id DESC LIMIT 1"
 
 		// Transient: criteria literals are inlined (see buildCriteriaSQL).
 		if err := sqlitex.ExecuteTransient(conn, q, &sqlitex.ExecOptions{
@@ -1017,8 +1030,8 @@ func (a *SqliteAdminDB) SaveEventCount(ctx context.Context, count int, boundary 
 		})
 }
 
-// buildSQLiteBoundaryIndexDDL renders the physical SQLite index. Position
-// columns follow the user-declared JSON expressions so a TEXT equality lookup
+// buildSQLiteBoundaryIndexDDL renders the physical SQLite index. SQLite ends
+// every entry with the rowid, which is global_id, so a TEXT equality lookup
 // on the full criterion shape can read its latest event directly from the index,
 // without sorting every historical match.
 func buildSQLiteBoundaryIndexDDL(
@@ -1037,7 +1050,7 @@ func buildSQLiteBoundaryIndexDDL(
 		combinator = eventstore.IndexCombinatorAND
 	}
 
-	exprs := make([]string, 0, len(fields)+2)
+	exprs := make([]string, 0, len(fields))
 	normalizedFields := make([]eventstore.BoundaryIndexField, len(fields))
 	for i, f := range fields {
 		valueType := normalizeIndexValueType(f.ValueType)
@@ -1057,7 +1070,6 @@ func buildSQLiteBoundaryIndexDDL(
 			exprs = append(exprs, sqliteJSONScalarTextExpr(f.JsonKey))
 		}
 	}
-	exprs = append(exprs, "transaction_id", "global_id")
 
 	var whereClause string
 	if len(conditions) > 0 {

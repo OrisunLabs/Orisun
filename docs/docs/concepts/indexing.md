@@ -409,8 +409,9 @@ continue during creation. Orisun verifies `pg_index.indisvalid` before reporting
 an index as `READY`. If a concurrent build fails or a retry finds an invalid
 physical index, Orisun drops that invalid index and leaves the logical
 definition `BUILDING` so the operation can be retried cleanly. PostgreSQL
-appends `global_id DESC` and SQLite appends `transaction_id DESC, global_id DESC`
-after the declared fields in API-managed indexes; both give position order. SQLite uses JSON expression indexes. An equality lookup
+appends `global_id DESC` after the declared fields in API-managed indexes. SQLite
+needs no added column, because every index entry already ends in the rowid, which
+is `global_id`. Both give position order. SQLite uses JSON expression indexes. An equality lookup
 on the full declared `TEXT` field shape can
 therefore find its latest matching event without sorting the context's complete
 history.

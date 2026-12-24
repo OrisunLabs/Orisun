@@ -224,13 +224,13 @@ Each CCC observation is an OR of AND criteria. Redundant criteria are removed
 (`A OR (A AND B)` is equivalent to `A`). Each remaining criterion uses its own
 literal, ordered `LIMIT 1` lookup, allowing a matching partial or expression
 index to find the latest event without sorting the combined matching history.
-The maximum full `(transaction_id, global_id)` position across those lookups is
+The highest position across those lookups is
 compared with the observation's expected position.
 
-The transaction reads the highest stored `global_id` once and continues from it,
-advancing its local cursor only after a request's savepoint succeeds. There is no
-stored sequence: the events themselves are the allocation state, so event rows
-must never be physically removed. Each event's stored envelope is constructed
+The transaction reads the highest position in the event and write tables once and
+continues from it, advancing its local cursor only after a request's savepoint
+succeeds. There is no stored sequence. Removing event rows alone does not free
+their positions; removing the newest row from both tables would. Each event's stored envelope is constructed
 once, after its positions are assigned, preserving application JSON numbers.
 
 The event log and metadata use separate databases for each boundary. SQLite is
@@ -255,7 +255,7 @@ not a portable database sequence.
 | Backend | Position construction |
 | --- | --- |
 | PostgreSQL | Each flush continues `global_id` from the highest position in its event and write tables while holding the boundary lock. Each accepted request receives a logical `transaction_id` one above its last `global_id`, even when several requests share one physical group-commit transaction. |
-| SQLite | Each flush continues `global_id` from the highest stored value while the single writer holds the transaction. Each accepted request receives its own logical `transaction_id`. |
+| SQLite | Each flush continues `global_id` from the highest position in its event and write tables while the single writer holds the transaction. Each accepted request receives a logical `transaction_id` equal to its last `global_id`. |
 
 ### Why PostgreSQL reads are stable
 
@@ -271,8 +271,9 @@ event rows alone does not free their positions. Removing the newest row from bot
 tables would.
 
 `transaction_id` never decreases along `global_id`, so ordering by `global_id`
-alone is full position order. PostgreSQL therefore reads the log through the
-primary key and ends every other index in `global_id` alone. A read position is
+alone is full position order, on both backends. Both therefore read the log
+through the primary key. PostgreSQL ends every other index in `global_id` alone;
+SQLite does so implicitly, because `global_id` is the rowid. A read position is
 translated to a `global_id` bound, with the full pair comparison retained as a
 filter so that positions matching no stored event behave the same.
 

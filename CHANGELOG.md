@@ -55,6 +55,16 @@
   `SignalProvider`), and `server.Backend.Start`/`Close`.
   `sqlite.SqliteEventNotifier` is now `orisun.CommitNotifier`, and
   `orisun.StartNotificationRelays` no longer takes a lock provider.
+- SQLite orders reads and indexes by `global_id` alone. It is the rowid, which
+  every index entry already ends in, so the position index is gone and the
+  event-type and managed indexes store only their own fields. Storage upgrades
+  automatically from event versions 6 to 10 to version 11; versions 9 and 10
+  rebuild indexes without copying events. Unmanaged indexes ending in
+  `transaction_id, global_id` should be recreated without those columns. The
+  upgrade refuses to start if stored events are out of position order. Earlier
+  binaries reject version 11.
+- SQLite allocates positions after the highest one in the event and write tables,
+  so removing event rows by hand no longer frees their positions.
 - Query tags with invalid UTF-8 are rejected with `INVALID_ARGUMENT`. They could
   never match stored JSON. gRPC clients already could not send them.
 - PostgreSQL now rejects direct prepared saves whose data sets reserved root
