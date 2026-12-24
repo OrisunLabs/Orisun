@@ -15,19 +15,25 @@ needed for this upgrade.
 | Backend | Previous release | Current storage marker |
 | --- | --- | --- |
 | PostgreSQL | v0.13.0: per-boundary schema version `4`; v0.14.0 to v0.16.0: version `5`. | Schema version `6`; moves envelope fields into typed columns, discards the legacy `__eventId` key and the internal `pg_xact_id` column and `global_id` sequence, and removes the obsolete publisher checkpoint table when upgrading from version `4`. |
-| SQLite | v0.13.0: event version `6`, metadata version `1`; v0.14.0: event version `7`, metadata version `2`; v0.14.1 to v0.14.3: event version `8`; v0.15.0: event version `9`; v0.16.0: event version `10`. | Event version `10`, metadata version `2`; moves envelope fields into typed columns, drops the `event_id` column, and removes the obsolete publisher checkpoint table when upgrading metadata version `1`. |
+| SQLite | v0.13.0: event version `6`, metadata version `1`; v0.14.0: event version `7`, metadata version `2`; v0.14.1 to v0.14.3: event version `8`; v0.15.0: event version `9`; v0.16.0: event version `10`. | Event version `11`, metadata version `2`; moves envelope fields into typed columns, drops the `event_id` column, rebuilds indexes without stored positions, and removes the obsolete publisher checkpoint table when upgrading metadata version `1`. |
 
 PostgreSQL upgrades commit with boundary initialization. SQLite upgrades commit
 inside a savepoint.
 Interrupted transactions leave the previous markers intact, so startup can retry.
 PostgreSQL schema versions `4` and `5` upgrade atomically to `6`; SQLite event
-versions `6`, `7`, and `8` upgrade atomically to `9`. Both upgrades rewrite every
+versions `6`, `7`, and `8` upgrade atomically to `11`. Both upgrades rewrite every
 event: envelope fields move to typed columns, and `data` keeps only application
 fields. Positions, write contexts, application values, and metadata are
 preserved, and criteria on reserved fields select the same events. All indexes
 are rebuilt, with managed indexes regenerated from their stored definitions.
-SQLite event version `9` then upgrades to `10` as described in
-[Event ID removal](#event-id-removal).
+
+SQLite event versions `9` and `10` upgrade to `11` without copying events. Version
+`9` first drops its `event_id` column as described in
+[Event ID removal](#event-id-removal). Both then drop the separate position index
+and rebuild the event-type and managed indexes, which no longer store positions.
+Unmanaged SQLite indexes are left as they are, but one ending in
+`transaction_id, global_id` no longer avoids a sort; recreate it with only its own
+fields.
 
 PostgreSQL copies each boundary's event table in position order inside that
 boundary's initialization transaction, holding an exclusive lock on the table,
@@ -54,7 +60,8 @@ and builds its indexes after the copy. Plan for:
   it first and recreate it against the new columns.
 
 SQLite upgrade time grows linearly with boundary size and runs before the server
-accepts traffic. As a guide, 5 million events of roughly 1 KB each (a 3.4 GB
+accepts traffic. The figures below are for the full rewrite from versions `6` to
+`8`; versions `9` and `10` need less. As a guide, 5 million events of roughly 1 KB each (a 3.4 GB
 event database) took about two minutes on an Apple M1 Pro SSD. Measure a copy of
 your largest boundary before planning the maintenance window.
 
@@ -73,12 +80,13 @@ Disk and memory during the SQLite upgrade:
   previous size; run `VACUUM` offline to reclaim the space.
 
 The upgrade refuses to run, changing nothing, if an event holds an unknown
-top-level `__*` field or a write ID that disagrees with its position. Both
+top-level `__*` field or a write ID that disagrees with its position, or if stored
+events are out of position order. Both
 backends refuse a managed index that reads `__eventId`, and PostgreSQL also
 refuses an index not managed by Orisun whose definition references reserved
 `__*` fields; drop such an index first and recreate it on the envelope columns
 afterwards. Earlier binaries reject PostgreSQL schema version `6` and SQLite
-event versions `9` and `10`, so rollback requires restoring the pre-upgrade
+event versions `9` to `11`, so rollback requires restoring the pre-upgrade
 backup.
 
 The runtime uses only the current format; it does not resume unfinished old
@@ -108,7 +116,7 @@ Clients send `event_type`, `data`, and `metadata`; reads return `event_type`,
 - `__eventId` is no longer an envelope field and is not a supported criteria or
   index key. Remove it from queries, subscription filters, and index definitions.
 
-SQLite boundary files upgrade automatically from event version `9` to `10`,
+SQLite boundary files at event version `9` upgrade automatically,
 dropping the `event_id` column. A managed index built on `__eventId` must be
 dropped with `DropIndex` before upgrading; otherwise the upgrade refuses to
 start and changes nothing.

@@ -937,14 +937,8 @@ func TestCreateDropBoundaryIndex_ValidationParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("take read conn: %v", err)
 		}
-		var ddl, plan strings.Builder
-		err = sqlitex.Execute(conn,
-			"SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'cat_prio_idx'",
-			&sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error {
-				ddl.WriteString(stmt.ColumnText(0))
-				return nil
-			}})
-		if err == nil {
+		var plan strings.Builder
+		{
 			where, buildErr := buildCriteriaSQL([]map[string]any{
 				{"category": "orders", "priority": "high"},
 			})
@@ -953,7 +947,7 @@ func TestCreateDropBoundaryIndex_ValidationParity(t *testing.T) {
 			} else {
 				err = sqlitex.ExecuteTransient(conn,
 					"EXPLAIN QUERY PLAN SELECT transaction_id, global_id FROM orisun_es_event WHERE "+where+
-						" ORDER BY transaction_id DESC, global_id DESC LIMIT 1",
+						" ORDER BY global_id DESC LIMIT 1",
 					&sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error {
 						plan.WriteString(stmt.ColumnText(3))
 						plan.WriteByte('\n')
@@ -964,9 +958,6 @@ func TestCreateDropBoundaryIndex_ValidationParity(t *testing.T) {
 		pools["test"].Read.Put(conn)
 		if err != nil {
 			t.Fatalf("inspect composite index: %v", err)
-		}
-		if !sqliteIndexOrdersByPosition(ddl.String()) {
-			t.Fatalf("index does not end in position order: %s", ddl.String())
 		}
 		if !strings.Contains(plan.String(), "cat_prio_idx") || strings.Contains(plan.String(), "USE TEMP B-TREE") {
 			t.Fatalf("latest lookup does not use index ordering:\n%s", plan.String())

@@ -1,6 +1,8 @@
 package sqlite
 
 import (
+	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -194,25 +196,106 @@ func TestEnvelopeCriteriaKeepFieldSemantics(t *testing.T) {
 	require.Equal(t, "1:1", first[0].WriteId)
 }
 
-// Position reads rely on the rowid trailing the index in both directions.
+// Position reads seek the table by rowid, and filtered reads seek an index whose
+// entries already end in the rowid. Neither may sort or walk skipped history.
 func TestPositionOrderReadsUseIndex(t *testing.T) {
 	_, pool, cleanup := newGCTestSaver(t)
 	defer cleanup()
-	conn, err := pool.Read.Take(t.Context())
+	conn, err := pool.Write.Take(t.Context())
 	require.NoError(t, err)
-	defer pool.Read.Put(conn)
-	for _, query := range []string{
-		"SELECT global_id FROM orisun_es_event ORDER BY transaction_id ASC, global_id ASC LIMIT 1",
-		"SELECT global_id FROM orisun_es_event ORDER BY transaction_id DESC, global_id DESC LIMIT 1",
-		"SELECT global_id FROM orisun_es_event WHERE (transaction_id, global_id) >= (5, 2) ORDER BY transaction_id ASC, global_id ASC LIMIT 1",
-		"SELECT global_id FROM orisun_es_event WHERE (transaction_id, global_id) <= (5, 2) ORDER BY transaction_id DESC, global_id DESC LIMIT 1",
-	} {
-		var plan strings.Builder
-		require.NoError(t, sqlitex.ExecuteTransient(conn, "EXPLAIN QUERY PLAN "+query, &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error {
-			plan.WriteString(stmt.ColumnText(3))
-			return nil
-		}}))
-		require.Contains(t, plan.String(), "idx_event_position", query)
-		require.NotContains(t, plan.String(), "TEMP B-TREE", query)
+	defer pool.Write.Put(conn)
+	ddl, _, err := buildSQLiteBoundaryIndexDDL("scope", []orisun.BoundaryIndexField{{JsonKey: "scope", ValueType: "text"}}, nil, "")
+	require.NoError(t, err)
+	require.NoError(t, sqlitex.ExecuteTransient(conn, ddl, nil))
+	criterion := func(key string) string {
+		where, err := buildCriteriaSQL([]map[string]any{{key: "x"}})
+		require.NoError(t, err)
+		return where
 	}
+	for where, want := range map[string]string{
+		"1":                      "SEARCH orisun_es_event USING INTEGER PRIMARY KEY (rowid",
+		criterion("scope"):       "USING INDEX scope_idx (<expr>=? AND rowid",
+		criterion("__eventType"): "USING INDEX idx_event_type_order (event_type=? AND rowid",
+	} {
+		for direction, position := range map[string]string{"ASC": fromPositionAscSQL, "DESC": fromPositionDescSQL} {
+			query := "SELECT " + eventReadColumns + " FROM orisun_es_event WHERE " + where + " AND " + position + " ORDER BY global_id " + direction + " LIMIT 1"
+			plan := ""
+			require.NoError(t, sqlitex.ExecuteTransient(conn, "EXPLAIN QUERY PLAN "+query, &sqlitex.ExecOptions{Args: []any{5, 2}, ResultFunc: func(stmt *sqlite.Stmt) error {
+				plan += stmt.ColumnText(3) + "\n"
+				return nil
+			}}))
+			require.Contains(t, plan, want, query)
+			require.NotContains(t, plan, "TEMP B-TREE", query)
+			require.NotContains(t, plan, "SCAN orisun_es_event", query)
+		}
+	}
+}
+
+func TestReadsHonorEveryPositionInBothDirections(t *testing.T) {
+	saver, pool, cleanup := newGCTestSaver(t)
+	defer cleanup()
+	conn, err := pool.Write.Take(t.Context())
+	require.NoError(t, err)
+	// Older releases numbered commits one above the save's last event.
+	require.NoError(t, sqlitex.ExecuteScript(conn, `INSERT INTO orisun_es_event(global_id, transaction_id, event_type, date_created, metadata, data) VALUES
+ (0, 1, 'Saved', '2026-10-08T00:00:00Z', '{}', '{}'), (1, 3, 'Saved', '2026-10-08T00:00:00Z', '{}', '{}'), (2, 3, 'Saved', '2026-10-08T00:00:00Z', '{}', '{}')`, nil))
+	pool.Write.Put(conn)
+	positions := [][2]int64{{1, 0}, {3, 1}, {3, 2}}
+	for _, size := range []int{1, 3, 1, 4, 2} {
+		batch := make(orisun.PreparedEventBatch, size)
+		for i := range batch {
+			batch[i] = orisun.PreparedEvent{EventType: "Saved", DataJSON: "{}", MetadataJSON: "{}"}
+		}
+		_, last, err := saver.SavePrepared(t.Context(), batch, gcBoundary, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, len(positions)+size-1, last)
+		for id := last - int64(size) + 1; id <= last; id++ {
+			positions = append(positions, [2]int64{last, id})
+		}
+	}
+	getter := NewSqliteGetEvents(map[string]*BoundaryPools{gcBoundary: pool}, saver.logger)
+	after := func(a, b [2]int64) bool { return a[0] > b[0] || a[0] == b[0] && a[1] > b[1] }
+	bounds := []int64{math.MinInt64, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, math.MaxInt64}
+	for _, commit := range bounds {
+		for _, prepare := range bounds {
+			from := [2]int64{commit, prepare}
+			for _, direction := range []orisun.Direction{orisun.Direction_ASC, orisun.Direction_DESC} {
+				for _, query := range []*orisun.Query{nil, {Criteria: []*orisun.Criterion{{Tags: []*orisun.Tag{{Key: "__eventType", Value: "Saved"}}}}}} {
+					want := [][2]int64{}
+					for _, p := range positions {
+						if direction == orisun.Direction_ASC && !after(from, p) {
+							want = append(want, p)
+						}
+						if direction == orisun.Direction_DESC && !after(p, from) {
+							want = slices.Insert(want, 0, p)
+						}
+					}
+					events, err := getter.GetBatch(t.Context(), &orisun.GetEventsRequest{Boundary: gcBoundary, Direction: direction, Count: 100, Query: query, FromPosition: &orisun.Position{CommitPosition: commit, PreparePosition: prepare}})
+					require.NoError(t, err)
+					got := [][2]int64{}
+					for _, event := range events {
+						got = append(got, [2]int64{event.CommitPosition, event.PreparePosition})
+					}
+					require.Equal(t, want, got, "%v from %v", direction, from)
+				}
+			}
+		}
+	}
+}
+
+// Removing event rows by hand must not free positions readers already passed.
+func TestAllocationContinuesAfterRemovedEvents(t *testing.T) {
+	saver, pool, cleanup := newGCTestSaver(t)
+	defer cleanup()
+	batch := orisun.PreparedEventBatch{{EventType: "Saved", DataJSON: "{}", MetadataJSON: "{}"}, {EventType: "Saved", DataJSON: "{}", MetadataJSON: "{}"}}
+	_, last, err := saver.SavePrepared(t.Context(), batch, gcBoundary, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, last)
+	conn, err := pool.Write.Take(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, sqlitex.ExecuteTransient(conn, "DELETE FROM orisun_es_event", nil))
+	pool.Write.Put(conn)
+	_, last, err = saver.SavePrepared(t.Context(), batch, gcBoundary, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, last)
 }

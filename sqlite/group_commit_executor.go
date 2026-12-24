@@ -66,9 +66,8 @@ func (s *SqliteSaveEvents) executeTransaction(
 	}
 	defer endFn(&flushErr)
 
-	// global_id is the rowid and events are never deleted, so the log's tail is
-	// the sequence: no counter row to rewrite on every commit. The lookup seeks
-	// the last rowid; rolled-back requests leave no rows and so allocate nothing.
+	// The stored positions are the sequence: no counter row to rewrite on every
+	// commit. Rolled-back requests leave no rows and so allocate nothing.
 	nextID, err := nextGlobalID(conn)
 	if err != nil {
 		return nil, err
@@ -91,9 +90,17 @@ func (s *SqliteSaveEvents) executeTransaction(
 	return outcomes, nil
 }
 
+// nextGlobalIDSQL continues after the highest position ever recorded. Each write
+// row keeps its save's last position, so removing event rows alone cannot make a
+// position that readers already passed available again. Both lookups seek the
+// last rowid.
+const nextGlobalIDSQL = `SELECT MAX(
+ COALESCE((SELECT MAX(global_id) FROM orisun_es_event), 0),
+ COALESCE((SELECT MAX(write_id) FROM orisun_es_write), 0)) + 1`
+
 func nextGlobalID(conn *sqlite.Conn) (int64, error) {
 	var nextID int64
-	err := sqlitex.Execute(conn, "SELECT COALESCE(MAX(global_id), 0) + 1 FROM orisun_es_event", &sqlitex.ExecOptions{
+	err := sqlitex.Execute(conn, nextGlobalIDSQL, &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error { nextID = stmt.ColumnInt64(0); return nil },
 	})
 	return nextID, err

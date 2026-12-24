@@ -20,7 +20,7 @@ func BenchmarkSqlite_GroupCommitConflicts(b *testing.B) {
 			pool, _ := saver.registry.eventPool(benchBoundary)
 			conn, err := pool.Write.Take(b.Context())
 			require.NoError(b, err)
-			require.NoError(b, sqlitex.Execute(conn, "CREATE INDEX benchmark_scope ON orisun_es_event("+sqliteJSONScalarTextExpr("scope")+", transaction_id DESC, global_id DESC)", nil))
+			require.NoError(b, sqlitex.Execute(conn, "CREATE INDEX benchmark_scope ON orisun_es_event("+sqliteJSONScalarTextExpr("scope")+")", nil))
 			pool.Write.Put(conn)
 			b.ResetTimer()
 			for n := 0; n < b.N; n++ {

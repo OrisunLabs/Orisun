@@ -4,16 +4,19 @@ import (
 	"fmt"
 	"strings"
 
+	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
-// Event per-boundary tables: event log, id sequence counter, and index metadata.
-const eventSchemaVersion = 10
+// Event per-boundary tables: event log, write contexts, and index metadata.
+const eventSchemaVersion = 11
 const metadataSchemaVersion = 2
 
 // eventTableDDL keeps the envelope in typed columns and application JSON in
-// data. global_id aliases the rowid, so the log is clustered by position.
+// data. global_id aliases the rowid, so the log is clustered by position: one
+// writer allocates it in commit order, and transaction_id, the last global_id of
+// its save, never decreases along it.
 func eventTableDDL(name string) string {
 	return `CREATE TABLE ` + name + ` (
  global_id INTEGER PRIMARY KEY,
@@ -27,18 +30,12 @@ func eventTableDDL(name string) string {
 `
 }
 
-// The rowid is the index's implicit last column: scanned either way, this
-// yields (transaction_id, global_id) order in both directions.
-const eventPositionIndexDDL = "CREATE INDEX idx_event_position ON orisun_es_event(transaction_id);"
-
-var eventIndexesDDL = eventPositionIndexDDL + eventTypeOrderIndexDDL
-
 var eventDDL = `
 CREATE TABLE orisun_es_write (
  write_id INTEGER PRIMARY KEY,
  consistency TEXT NOT NULL CHECK (json_valid(consistency) AND json_type(consistency) = 'array')
 );
-` + eventTableDDL("orisun_es_event") + eventIndexesDDL + `
+` + eventTableDDL("orisun_es_event") + eventTypeOrderIndexDDL + `
 
 CREATE TABLE IF NOT EXISTS orisun_boundary_index_metadata (
     name         TEXT PRIMARY KEY,
@@ -52,7 +49,9 @@ CREATE TABLE IF NOT EXISTS orisun_boundary_index_metadata (
 
 // The built-in index must use the same scalar representation as reads and CCC.
 // SQLite expression indexes require structural equality with the query expression.
-var eventTypeOrderIndexDDL = "CREATE INDEX idx_event_type_order ON orisun_es_event(" + sqliteJSONScalarTextExpr("__eventType") + ", transaction_id, global_id);"
+// The rowid, global_id, is every index's implicit last column, so entries with
+// equal keys are already in position order and can be scanned in both directions.
+var eventTypeOrderIndexDDL = "CREATE INDEX idx_event_type_order ON orisun_es_event(" + sqliteJSONScalarTextExpr("__eventType") + ");"
 
 // Metadata tables are stored in a separate SQLite file so projector/admin
 // writes do not contend with the per-boundary event-log writer.
@@ -94,7 +93,7 @@ func applyMigrations(conn *sqlite.Conn) (err error) {
 	if err != nil {
 		return err
 	}
-	if envelopeSplitPending(version) {
+	if eventUpgradePending(version) {
 		restore, err := spillTempStoreToFile(conn)
 		if err != nil {
 			return err
@@ -108,11 +107,11 @@ func applyMigrations(conn *sqlite.Conn) (err error) {
 	return initializeSchema(conn, eventDDL, eventSchemaVersion)
 }
 
-func envelopeSplitPending(version int) bool {
-	return version >= 6 && version <= 8
+func eventUpgradePending(version int) bool {
+	return version >= 6 && version < eventSchemaVersion
 }
 
-// spillTempStoreToFile keeps the envelope split's index-build sorts on disk.
+// spillTempStoreToFile keeps an event upgrade's index-build sorts on disk.
 // Under temp_store=MEMORY they grow with the event count (about 1.2 GB at 5M events).
 // Changing temp_store discards the connection's temporary database, so it is
 // switched before the upgrade savepoint opens and restored after it closes.
@@ -147,14 +146,8 @@ func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) 
 	if version == supported {
 		return nil
 	}
-	if supported == eventSchemaVersion && envelopeSplitPending(version) {
-		if err := splitEventEnvelope(conn); err != nil {
-			return fmt.Errorf("upgrade event storage: %w", err)
-		}
-		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
-	}
-	if supported == eventSchemaVersion && version == 9 {
-		if err := dropEventIDColumn(conn); err != nil {
+	if supported == eventSchemaVersion && eventUpgradePending(version) {
+		if err := upgradeEventStorage(conn, version); err != nil {
 			return fmt.Errorf("upgrade event storage: %w", err)
 		}
 		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
@@ -181,10 +174,58 @@ func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) 
 	return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
 }
 
+func upgradeEventStorage(conn *sqlite.Conn, version int) error {
+	if version <= 8 {
+		return splitEventEnvelope(conn)
+	}
+	if version == 9 {
+		if err := dropEventIDColumn(conn); err != nil {
+			return err
+		}
+	}
+	return orderIndexesByRowid(conn)
+}
+
+// orderIndexesByRowid replaces the indexes Orisun owns with ones that rely on
+// the rowid for position order. Other indexes and all events stay as they are.
+func orderIndexesByRowid(conn *sqlite.Conn) error {
+	if err := requirePositionOrder(conn); err != nil {
+		return err
+	}
+	managed, err := managedBoundaryIndexes(conn)
+	if err != nil {
+		return err
+	}
+	var ddl strings.Builder
+	ddl.WriteString("DROP INDEX IF EXISTS idx_event_position; DROP INDEX IF EXISTS idx_event_type_order;" + eventTypeOrderIndexDDL)
+	for _, index := range managed {
+		create, _, err := buildSQLiteBoundaryIndexDDL(index.Name, index.Fields, index.Conditions, index.Combinator)
+		if err != nil {
+			return err
+		}
+		ddl.WriteString("DROP INDEX IF EXISTS " + quoteIdent(index.Name+"_idx") + ";" + create + ";")
+	}
+	return sqlitex.ExecuteScript(conn, ddl.String(), nil)
+}
+
+// requirePositionOrder checks that global_id order alone is position order, for
+// stored events and for the next one to be allocated.
+func requirePositionOrder(conn *sqlite.Conn) error {
+	next, err := nextGlobalID(conn)
+	if err != nil {
+		return err
+	}
+	return requireNoRows(conn, "events out of position order", fmt.Sprintf(`SELECT COUNT(*) FROM (
+ SELECT global_id, transaction_id, lag(transaction_id) OVER (ORDER BY global_id) AS preceding FROM orisun_es_event
+) WHERE global_id < 0 OR transaction_id < global_id OR transaction_id < preceding OR transaction_id > %d`, next))
+}
+
 // splitEventEnvelope rewrites canonical documents into envelope columns plus
 // application data. Application bytes, positions, and write contexts survive;
-// the position counter is dropped because the clustered log's tail replaces it.
-// the table swap rebuilds every index because each one depends on the old table.
+// the position counter is dropped because the stored positions replace it. If it
+// is ahead of all of them, an empty write row reserves what it handed out, so no
+// position is ever issued twice.
+// The table swap rebuilds every index because each one depends on the old table.
 func splitEventEnvelope(conn *sqlite.Conn) error {
 	indexes, err := eventIndexesToRestore(conn)
 	if err != nil {
@@ -210,7 +251,16 @@ FROM orisun_es_event ORDER BY global_id;
 		"SELECT COUNT(*) FROM "+temporary+", json_each("+temporary+".data) WHERE substr(json_each.key, 1, 2) = '__'"); err != nil {
 		return err
 	}
-	return sqlitex.ExecuteScript(conn, "DROP TABLE orisun_es_event; DROP TABLE IF EXISTS orisun_es_seq; ALTER TABLE "+temporary+" RENAME TO orisun_es_event;"+eventIndexesDDL+strings.Join(indexes, ";"), nil)
+	if err := sqlitex.ExecuteScript(conn, "DROP TABLE orisun_es_event; ALTER TABLE "+temporary+` RENAME TO orisun_es_event;
+INSERT INTO orisun_es_write (write_id, consistency)
+SELECT next_id - 1, '[]' FROM orisun_es_seq WHERE next_id > (`+nextGlobalIDSQL+`);
+DROP TABLE orisun_es_seq;`, nil); err != nil {
+		return err
+	}
+	if err := requirePositionOrder(conn); err != nil {
+		return err
+	}
+	return sqlitex.ExecuteScript(conn, eventTypeOrderIndexDDL+strings.Join(indexes, ";"), nil)
 }
 
 // dropEventIDColumn removes the event_id envelope column: events are
@@ -229,30 +279,36 @@ func dropEventIDColumn(conn *sqlite.Conn) error {
 func eventIndexesToRestore(conn *sqlite.Conn) ([]string, error) {
 	var indexes []string
 	managed := map[string]bool{"idx_global_order_covering": true, "idx_event_type_order": true}
-	err := sqlitex.ExecuteTransient(conn, "SELECT name, fields, conditions, combinator FROM orisun_boundary_index_metadata", &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error {
-		index, err := sqliteBoundaryIndexFromRow(stmt.ColumnText(0), stmt.ColumnText(1), stmt.ColumnText(2), stmt.ColumnText(3))
-		if err != nil {
-			return err
-		}
+	definitions, err := managedBoundaryIndexes(conn)
+	if err != nil {
+		return nil, err
+	}
+	for _, index := range definitions {
 		if index.ReadsRemovedEventID() {
-			return fmt.Errorf("index %q reads __eventId, which is no longer stored; drop it before upgrading", index.Name)
+			return nil, fmt.Errorf("index %q reads __eventId, which is no longer stored; drop it before upgrading", index.Name)
 		}
 		ddl, _, err := buildSQLiteBoundaryIndexDDL(index.Name, index.Fields, index.Conditions, index.Combinator)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		managed[index.Name+"_idx"] = true
 		indexes = append(indexes, ddl)
-		return nil
-	}})
-	if err != nil {
-		return nil, err
 	}
 	err = sqlitex.ExecuteTransient(conn, "SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'orisun_es_event' AND sql IS NOT NULL", &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error {
 		if !managed[stmt.ColumnText(0)] {
 			indexes = append(indexes, stmt.ColumnText(1))
 		}
 		return nil
+	}})
+	return indexes, err
+}
+
+func managedBoundaryIndexes(conn *sqlite.Conn) ([]eventstore.BoundaryIndex, error) {
+	var indexes []eventstore.BoundaryIndex
+	err := sqlitex.ExecuteTransient(conn, "SELECT name, fields, conditions, combinator FROM orisun_boundary_index_metadata ORDER BY name", &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error {
+		index, err := sqliteBoundaryIndexFromRow(stmt.ColumnText(0), stmt.ColumnText(1), stmt.ColumnText(2), stmt.ColumnText(3))
+		indexes = append(indexes, index)
+		return err
 	}})
 	return indexes, err
 }

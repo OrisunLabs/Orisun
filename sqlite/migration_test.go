@@ -201,18 +201,18 @@ func TestStorageUpgradeSplitsEnvelopeFromDocuments(t *testing.T) {
 			if strings.Join(got, "\n") != strings.Join(want, "\n") {
 				t.Fatalf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
-			// The counter row is gone; allocation resumes after the last committed event.
+			// The counter row is gone; allocation still resumes where it stood.
 			if got := queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE name = 'orisun_es_seq'"); len(got) != 0 {
 				t.Fatal("position counter table remained")
 			}
-			if next, err := nextGlobalID(conn); err != nil || next != 11 {
-				t.Fatalf("next global id = %d, %v; want 11", next, err)
+			if next, err := nextGlobalID(conn); err != nil || next != 100 {
+				t.Fatalf("next global id = %d, %v; want 100", next, err)
 			}
 			if got := queryStrings(t, conn, "SELECT consistency FROM orisun_es_write WHERE write_id=10"); got[0] != "[]" {
 				t.Fatalf("context changed: %v", got)
 			}
 			indexes := strings.Join(queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='orisun_es_event' ORDER BY name"), ",")
-			if indexes != "created_accounts_idx,custom_account,idx_event_position,idx_event_type_order,managed_account_idx" {
+			if indexes != "created_accounts_idx,custom_account,idx_event_type_order,managed_account_idx" {
 				t.Fatalf("indexes: %s", indexes)
 			}
 			// A managed index on an envelope key must match its freshly built form.
@@ -302,6 +302,12 @@ func TestMetadataUpgradesV013(t *testing.T) {
 	}
 }
 
+// v10EventIndexesDDL is how versions 9 and 10 indexed the log.
+const v10EventIndexesDDL = `
+CREATE INDEX idx_event_position ON orisun_es_event(transaction_id);
+CREATE INDEX idx_event_type_order ON orisun_es_event(event_type, transaction_id, global_id);
+`
+
 // v9EventDDL is the v0.15.0 split schema (event version 9), which still kept a
 // caller-supplied event_id column.
 var v9EventDDL = `
@@ -319,7 +325,7 @@ CREATE TABLE orisun_es_event (
  metadata TEXT CHECK (metadata IS NULL OR json_valid(metadata)),
  data TEXT NOT NULL CHECK (json_valid(data) AND json_type(data) = 'object')
 );
-` + eventIndexesDDL + `
+` + v10EventIndexesDDL + `
 CREATE TABLE orisun_boundary_index_metadata (
     name         TEXT PRIMARY KEY,
     fields       TEXT NOT NULL CHECK (json_valid(fields)),
@@ -361,7 +367,7 @@ func TestStorageUpgradeDropsEventIDColumn(t *testing.T) {
 		t.Fatalf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	indexes := strings.Join(queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='orisun_es_event' ORDER BY name"), ",")
-	if indexes != "custom_account,idx_event_position,idx_event_type_order" {
+	if indexes != "custom_account,idx_event_type_order" {
 		t.Fatalf("indexes: %s", indexes)
 	}
 	if next, err := nextGlobalID(conn); err != nil || next != 11 {
@@ -404,5 +410,71 @@ func TestStorageUpgradeRefusesManagedEventIDIndexBeforeSplit(t *testing.T) {
 	}
 	if got := queryStrings(t, conn, "SELECT data FROM orisun_es_event"); len(got) != 1 || got[0] != document {
 		t.Fatalf("document changed: %v", got)
+	}
+}
+
+// v10Fixture is v0.16.0 storage: v9 without the event_id column.
+func v10Fixture(t *testing.T, extra string) *sqlite.Conn {
+	t.Helper()
+	conn := openMigrationTestConn(t, filepath.Join(t.TempDir(), "v10.db"))
+	execScript(t, conn, v9EventDDL+"ALTER TABLE orisun_es_event DROP COLUMN event_id;"+extra+"PRAGMA user_version=10;")
+	return conn
+}
+
+func TestStorageUpgradeRebuildsOwnedIndexesByRowid(t *testing.T) {
+	conn := v10Fixture(t, `
+ INSERT INTO orisun_boundary_index_metadata(name,fields) VALUES('account','[{"JsonKey":"account","ValueType":"text"}]');
+ CREATE INDEX account_idx ON orisun_es_event(json_extract(data, '$.account'), transaction_id, global_id);
+ CREATE INDEX custom ON orisun_es_event(date_created, transaction_id);`)
+	rows := "SELECT json_array(global_id, transaction_id, write_id, event_type, date_created, metadata) || data FROM orisun_es_event ORDER BY global_id"
+	before := queryStrings(t, conn, rows)
+	for range 2 {
+		if err := applyMigrations(conn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := connSchemaVersion(t, conn); got != eventSchemaVersion {
+		t.Fatalf("version = %d", got)
+	}
+	if got := queryStrings(t, conn, rows); strings.Join(got, "\n") != strings.Join(before, "\n") {
+		t.Fatalf("events changed: %v", got)
+	}
+	ddl, _, err := buildSQLiteBoundaryIndexDDL("account", []eventstore.BoundaryIndexField{{JsonKey: "account", ValueType: "text"}}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyBoundaryIndexDefinition(conn, "account", ddl); err != nil {
+		t.Fatal(err)
+	}
+	got := queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='orisun_es_event' ORDER BY name")
+	if strings.Join(got, ",") != "account_idx,custom,idx_event_type_order" {
+		t.Fatalf("indexes: %v", got)
+	}
+	owned := queryStrings(t, conn, "SELECT sql FROM sqlite_schema WHERE name IN ('account_idx', 'idx_event_type_order')")
+	if strings.Contains(strings.Join(owned, ";"), "transaction_id") {
+		t.Fatalf("owned indexes still store positions: %v", owned)
+	}
+}
+
+func TestStorageUpgradeRefusesEventsOutOfPositionOrder(t *testing.T) {
+	for name, positions := range map[string]string{
+		"commit decreases":         "(11, 5)",
+		"commit below its event":   "(11, 10)",
+		"commit decreases later":   "(11, 20), (12, 12)",
+		"commit beyond next event": "(11, 13)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows := strings.NewReplacer("(", "(", ")", ", 'T', 'now', '{}')").Replace(positions)
+			conn := v10Fixture(t, "INSERT INTO orisun_es_event(global_id, transaction_id, event_type, date_created, data) VALUES "+rows+";")
+			if err := applyMigrations(conn); err == nil || !strings.Contains(err.Error(), "out of position order") {
+				t.Fatalf("upgrade error = %v", err)
+			}
+			if got := connSchemaVersion(t, conn); got != 10 {
+				t.Fatalf("version changed to %d", got)
+			}
+			if got := queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE name='idx_event_position'"); len(got) != 1 {
+				t.Fatal("refused upgrade changed indexes")
+			}
+		})
 	}
 }
