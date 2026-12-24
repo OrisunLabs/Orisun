@@ -968,17 +968,6 @@ func BenchmarkSaveEvents_DirectDatabase10KBatch(b *testing.B) {
 	db.SetMaxIdleConns(20)
 	db.SetConnMaxLifetime(time.Hour)
 
-	// Wait for database to be ready
-	for i := range 30 {
-		if err := db.Ping(); err == nil {
-			break
-		}
-		time.Sleep(time.Second)
-		if i == 29 {
-			b.Fatalf("Database not ready after 30 seconds")
-		}
-	}
-
 	// Run database migrations
 	if err := postgres.RunDbScripts(db, "benchmark_test", "public", false, ctx); err != nil {
 		b.Fatalf("Failed to migrate public schema: %v", err)
