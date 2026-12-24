@@ -40,19 +40,22 @@ func initializeCoordination(ctx context.Context, config c.AppConfig, logger l.Lo
 		return local.NewCoordinator(config.SubscriptionIdleThreshold)
 	}
 	if config.UsesNATS() {
-		return pg.StartGuardedCoordination(ctx, config.Postgres, config.Admin, pg.Cluster, logger, func(ctx context.Context) (pg.Coordination, error) {
-			return natsruntime.StartCoordinator(ctx, config.Nats, config.SubscriptionIdleThreshold, logger)
-		})
+		return natsruntime.StartCoordinator(ctx, config.Nats, config.SubscriptionIdleThreshold, logger)
 	}
-	return pg.StartGuardedCoordination(ctx, config.Postgres, config.Admin, pg.SingleNode, logger, func(context.Context) (pg.Coordination, error) {
-		return local.NewCoordinator(config.SubscriptionIdleThreshold)
-	})
+	return local.NewCoordinator(config.SubscriptionIdleThreshold)
 }
 
 func initializeBackend(ctx context.Context, config c.AppConfig, logger l.Logger) (server.Backend, error) {
 	switch config.BackendType() {
 	case "postgres":
-		runtime := pg.InitializePostgresDatabaseRuntime(ctx, config.Postgres, config.Admin, logger)
+		topology := pg.SingleNode
+		if config.UsesNATS() {
+			topology = pg.Cluster
+		}
+		runtime, err := pg.InitializePostgresDatabaseRuntime(ctx, config.Postgres, config.Admin, topology, logger)
+		if err != nil {
+			return server.Backend{}, err
+		}
 		adminBoundary := pg.AdminBoundaryDefinition(config.Postgres, config.Admin)
 		return server.Backend{
 			SaveEvents:        runtime.SaveEvents,
@@ -62,6 +65,7 @@ func initializeBackend(ctx context.Context, config c.AppConfig, logger l.Logger)
 			ProvisionBoundary: runtime.ProvisionBoundary,
 			InstallBoundary:   runtime.InstallBoundary,
 			BootstrapBoundary: &adminBoundary,
+			Claim:             runtime.Claim,
 		}, nil
 	case "sqlite":
 		runtime, err := sqlitebackend.InitializeSqliteDatabaseRuntime(

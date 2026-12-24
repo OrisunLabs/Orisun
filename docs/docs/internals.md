@@ -92,8 +92,9 @@ the server runtime depend on the interface alone, and CI enforces this.
 ### Database claim
 
 A coordinator cannot see servers outside its own reach, so PostgreSQL itself
-refuses a second single-node server or a mix of topologies. Before migrations run,
-each server opens a dedicated connection, begins a transaction, and takes a
+refuses a second single-node server or a mix of topologies. The PostgreSQL runtime
+makes this claim itself, so every way of composing a server includes it. Before
+migrations run, it opens a dedicated connection, begins a transaction, and takes a
 transaction-level advisory lock: exclusive for a single node, shared for a cluster
 node. The transaction stays open for the life of the server. Holding the lock in a
 transaction instead of a session keeps it on one server connection behind a

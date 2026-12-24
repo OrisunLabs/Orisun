@@ -35,14 +35,15 @@ func main() {
 	server.Run(context.Background(), config, appLogger, initializeCoordination, initializeBackend)
 }
 
-func initializeCoordination(ctx context.Context, config c.AppConfig, logger l.Logger) (server.Coordination, error) {
-	return pg.StartGuardedCoordination(ctx, config.Postgres, config.Admin, pg.SingleNode, logger, func(context.Context) (pg.Coordination, error) {
-		return local.NewCoordinator(config.SubscriptionIdleThreshold)
-	})
+func initializeCoordination(_ context.Context, config c.AppConfig, _ l.Logger) (server.Coordination, error) {
+	return local.NewCoordinator(config.SubscriptionIdleThreshold)
 }
 
 func initializeBackend(ctx context.Context, config c.AppConfig, logger l.Logger) (server.Backend, error) {
-	runtime := pg.InitializePostgresDatabaseRuntime(ctx, config.Postgres, config.Admin, logger)
+	runtime, err := pg.InitializePostgresDatabaseRuntime(ctx, config.Postgres, config.Admin, pg.SingleNode, logger)
+	if err != nil {
+		return server.Backend{}, err
+	}
 	adminBoundary := pg.AdminBoundaryDefinition(config.Postgres, config.Admin)
 	return server.Backend{
 		SaveEvents:        runtime.SaveEvents,
@@ -52,5 +53,6 @@ func initializeBackend(ctx context.Context, config c.AppConfig, logger l.Logger)
 		ProvisionBoundary: runtime.ProvisionBoundary,
 		InstallBoundary:   runtime.InstallBoundary,
 		BootstrapBoundary: &adminBoundary,
+		Claim:             runtime.Claim,
 	}, nil
 }

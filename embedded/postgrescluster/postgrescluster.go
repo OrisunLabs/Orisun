@@ -58,7 +58,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		}
 	}
 	var coordinator *natsruntime.Coordinator
-	store, err := embeddedpostgres.Start(ctx, config, pg.Cluster, logger, func(ctx context.Context) (pg.Coordination, error) {
+	store, err := embeddedpostgres.Start(ctx, config, pg.Cluster, logger, func(ctx context.Context) (embedding.Coordination, error) {
 		var err error
 		coordinator, err = natsruntime.StartCoordinator(ctx, config.Nats, config.SubscriptionIdleThreshold, logger, startOpts.natsOptions...)
 		return coordinator, err

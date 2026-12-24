@@ -17,14 +17,15 @@ func Start(
 	config c.AppConfig,
 	topology pg.Topology,
 	logger l.Logger,
-	startCoordination func(context.Context) (pg.Coordination, error),
+	startCoordination func(context.Context) (embedding.Coordination, error),
 ) (*embedding.Store, error) {
 	return embedding.Start(ctx, config, logger,
-		func(ctx context.Context) (embedding.Coordination, error) {
-			return pg.StartGuardedCoordination(ctx, config.Postgres, config.Admin, topology, logger, startCoordination)
-		},
+		startCoordination,
 		func(ctx context.Context) (embedding.Backend, error) {
-			runtime := pg.InitializePostgresDatabaseRuntime(ctx, config.Postgres, config.Admin, logger)
+			runtime, err := pg.InitializePostgresDatabaseRuntime(ctx, config.Postgres, config.Admin, topology, logger)
+			if err != nil {
+				return embedding.Backend{}, err
+			}
 			return embedding.Backend{
 				SaveEvents:        runtime.SaveEvents,
 				GetEvents:         runtime.GetEvents,
@@ -34,6 +35,7 @@ func Start(
 				InstallBoundary:   runtime.InstallBoundary,
 				AdminBoundary:     pg.AdminBoundaryDefinition(config.Postgres, config.Admin),
 				Source:            "embedded_postgres",
+				Claim:             runtime.Claim,
 			}, nil
 		},
 	)

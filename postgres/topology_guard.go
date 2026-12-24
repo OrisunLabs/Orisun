@@ -10,7 +10,6 @@ import (
 
 	"github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/logging"
-	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -24,30 +23,20 @@ const (
 	Cluster
 )
 
-// Coordination is a running coordinator.
-type Coordination interface {
-	eventstore.Coordinator
-	HealthCheck(context.Context) error
-	Close()
-}
-
-// StartGuardedCoordination claims the database for a topology, then starts its
-// coordinator. Coordinators cannot see servers outside their own reach, so the
-// database itself must refuse a second single-node server, or a mix of
-// single-node and cluster servers.
+// claimDatabase claims the database for a topology. Coordinators cannot see
+// servers outside their own reach, so the database itself must refuse a second
+// single-node server, or a mix of single-node and cluster servers.
 //
-// If the claim is lost, subscriptions end, new ones are refused, and
-// HealthCheck fails until it is held again. Saves need no claim: the
-// per-boundary writer lock orders them across all processes.
-func StartGuardedCoordination(
+// If the claim is lost, the guard keeps trying to regain it. Saves need no
+// claim: the per-boundary writer lock orders them across all processes.
+func claimDatabase(
 	ctx context.Context,
 	postgresConfig config.PostgresDBConfig,
 	adminConfig config.AdminConfig,
 	topology Topology,
 	logger logging.Logger,
-	start func(context.Context) (Coordination, error),
-) (Coordination, error) {
-	guard, err := startTopologyGuard(ctx, topologyGuardConfig{
+) (*topologyGuard, error) {
+	return startTopologyGuard(ctx, topologyGuardConfig{
 		connString:    connectionString(postgresConfig),
 		key:           topologyLockKey(postgresConfig.AdminSchema, adminConfig.Boundary),
 		topology:      topology,
@@ -55,58 +44,6 @@ func StartGuardedCoordination(
 		retryInterval: 500 * time.Millisecond,
 		pingInterval:  5 * time.Second,
 	}, logger)
-	if err != nil {
-		return nil, err
-	}
-	coordination, err := start(ctx)
-	if err != nil {
-		guard.close()
-		return nil, err
-	}
-	return &guardedCoordination{Coordination: coordination, guard: guard}, nil
-}
-
-type guardedCoordination struct {
-	Coordination
-	guard *topologyGuard
-}
-
-func (g *guardedCoordination) AcquireLock(ctx context.Context, lockName string) (eventstore.LockLease, error) {
-	claim, err := g.guard.claim()
-	if err != nil {
-		return nil, err
-	}
-	leaseCtx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(claim, cancel)
-	lease, err := g.Coordination.AcquireLock(leaseCtx, lockName)
-	if err != nil {
-		stop()
-		cancel()
-		return nil, err
-	}
-	return &guardedLease{LockLease: lease, end: func() { stop(); cancel() }}, nil
-}
-
-func (g *guardedCoordination) HealthCheck(ctx context.Context) error {
-	if _, err := g.guard.claim(); err != nil {
-		return err
-	}
-	return g.Coordination.HealthCheck(ctx)
-}
-
-func (g *guardedCoordination) Close() {
-	g.Coordination.Close()
-	g.guard.close()
-}
-
-type guardedLease struct {
-	eventstore.LockLease
-	end func()
-}
-
-func (l *guardedLease) Release() {
-	l.LockLease.Release()
-	l.end()
 }
 
 var errClaimedElsewhere = errors.New(
@@ -166,13 +103,14 @@ func startTopologyGuard(ctx context.Context, cfg topologyGuardConfig, logger log
 	}
 }
 
-func (g *topologyGuard) close() {
+// Close implements orisun.StorageClaim.
+func (g *topologyGuard) Close() {
 	g.cancel()
 	<-g.done
 }
 
-// claim returns a context that ends when the claim is lost.
-func (g *topologyGuard) claim() (context.Context, error) {
+// Held implements orisun.StorageClaim.
+func (g *topologyGuard) Held() (context.Context, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.held == nil {

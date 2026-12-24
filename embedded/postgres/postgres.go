@@ -21,7 +21,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger) (*Store, er
 	if err := config.RequireSingleNode("embedded/postgres", "use embedded/postgrescluster for a cluster"); err != nil {
 		return nil, err
 	}
-	store, err := embeddedpostgres.Start(ctx, config, pg.SingleNode, logger, func(context.Context) (pg.Coordination, error) {
+	store, err := embeddedpostgres.Start(ctx, config, pg.SingleNode, logger, func(context.Context) (embedding.Coordination, error) {
 		return local.NewCoordinator(config.SubscriptionIdleThreshold)
 	})
 	if err != nil {

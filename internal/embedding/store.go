@@ -34,6 +34,8 @@ type Backend struct {
 	AdminBoundary     boundarymodel.Definition
 	// Source labels the boundary commands that this store issues.
 	Source string
+	// Claim is nil when no other process can use the storage.
+	Claim orisun.StorageClaim
 }
 
 type Store struct {
@@ -46,11 +48,10 @@ type Store struct {
 	boundaryEvents  *eventstoreadapter.Adapter
 	cancel          context.CancelFunc
 	boundaryWorkers *errgroup.Group
-	coordinator     Coordination
+	coordination    Coordination
+	claim           orisun.StorageClaim
 }
 
-// Start runs coordination first, because it may have to claim the storage
-// before the backend changes it.
 func Start(
 	ctx context.Context,
 	config c.AppConfig,
@@ -67,15 +68,23 @@ func Start(
 		}
 	}()
 
-	coordinator, err := startCoordination(runCtx)
+	coordination, err := startCoordination(runCtx)
 	if err != nil {
 		return nil, err
 	}
-	cleanup = func() { cancel(); coordinator.Close() }
+	cleanup = func() { cancel(); coordination.Close() }
 	backend, err := startBackend(runCtx)
 	if err != nil {
 		return nil, err
 	}
+	stopCoordination := func() {
+		coordination.Close()
+		if backend.Claim != nil {
+			backend.Claim.Close()
+		}
+	}
+	cleanup = func() { cancel(); stopCoordination() }
+	coordinator := orisun.RequireClaim(coordination, backend.Claim)
 	store, err := orisun.NewOrisunServer(backend.SaveEvents, backend.GetEvents, coordinator, logger)
 	if err != nil {
 		return nil, err
@@ -89,7 +98,7 @@ func Start(
 	boundaryEvents := eventstoreadapter.New(backend.SaveEvents, backend.GetEvents, store.SubscribeToEvents)
 
 	notificationManager := orisun.StartNotificationRelays(runCtx, coordinator, backend.SignalProvider, logger)
-	cleanup = func() { cancel(); notificationManager.Stop(); coordinator.Close() }
+	cleanup = func() { cancel(); notificationManager.Stop(); stopCoordination() }
 	if err := notificationManager.StartBoundary(config.Admin.Boundary); err != nil {
 		return nil, err
 	}
@@ -163,7 +172,8 @@ func Start(
 		source:          backend.Source,
 		notifications:   notificationManager,
 		boundaryWorkers: boundaryWorkers,
-		coordinator:     coordinator,
+		coordination:    coordination,
+		claim:           backend.Claim,
 	}, nil
 }
 
@@ -233,7 +243,7 @@ func (s *Store) GetBoundaryIndex(ctx context.Context, boundary, name string) (*o
 }
 
 // Close stops the store. It returns once no handler is running for the store's
-// own workers and its coordination has been released.
+// own workers and other processes may claim its storage.
 func (s *Store) Close() {
 	if s == nil {
 		return
@@ -247,7 +257,10 @@ func (s *Store) Close() {
 	if s.boundaryWorkers != nil {
 		_ = s.boundaryWorkers.Wait()
 	}
-	if s.coordinator != nil {
-		s.coordinator.Close()
+	if s.coordination != nil {
+		s.coordination.Close()
+	}
+	if s.claim != nil {
+		s.claim.Close()
 	}
 }

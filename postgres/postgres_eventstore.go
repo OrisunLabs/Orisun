@@ -960,14 +960,25 @@ type DatabaseRuntime struct {
 	SignalProvider    func(string) eventstore.EventSignal
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
+	// Claim is this process's claim on the database. Pass the coordinator
+	// through orisun.RequireClaim so that leases end if the claim is lost.
+	Claim eventstore.StorageClaim
 }
 
+// InitializePostgresDatabaseRuntime claims the database for topology before it
+// changes anything, and fails if servers that topology excludes are using it.
+// The runtime stops and gives up the claim when ctx ends.
 func InitializePostgresDatabaseRuntime(
 	ctx context.Context,
 	postgresDBConfig config.PostgresDBConfig,
 	adminConfig config.AdminConfig,
+	topology Topology,
 	logger logging.Logger,
-) *DatabaseRuntime {
+) (*DatabaseRuntime, error) {
+	claim, err := claimDatabase(ctx, postgresDBConfig, adminConfig, topology, logger)
+	if err != nil {
+		return nil, err
+	}
 	connStr := connectionString(postgresDBConfig)
 
 	// Create write database pool (optimized for write operations)
@@ -1096,5 +1107,6 @@ func InitializePostgresDatabaseRuntime(
 		SignalProvider:    notifier.Signal,
 		ProvisionBoundary: provisioner.ProvisionBoundary,
 		InstallBoundary:   provisioner.InstallBoundary,
-	}
+		Claim:             claim,
+	}, nil
 }

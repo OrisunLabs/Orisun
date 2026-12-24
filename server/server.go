@@ -52,6 +52,8 @@ type Backend struct {
 	ProvisionBoundary boundaryprovisioning.ProvisionBoundary
 	InstallBoundary   boundaryprovisioning.InstallBoundary
 	BootstrapBoundary *boundarymodel.Definition
+	// Claim is nil when no other process can use the storage.
+	Claim orisun.StorageClaim
 }
 
 type BackendInitializer func(context.Context, c.AppConfig, l.Logger) (Backend, error)
@@ -101,6 +103,10 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 	if err != nil {
 		AppLogger.Fatalf("Failed to initialize backend: %v", err)
 	}
+	if backend.Claim != nil {
+		defer backend.Claim.Close()
+	}
+	coordinator := orisun.RequireClaim(coordination, backend.Claim)
 
 	// Initialize EventStore
 	eventStore := orisun.InitializeEventStore(
@@ -109,14 +115,14 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		backend.SaveEvents,
 		backend.GetEvents,
 		backend.AdminDB,
-		coordination,
+		coordinator,
 		AppLogger,
 	)
 	if err := eventStore.EnableBoundaryActivationGate(config.Admin.Boundary); err != nil {
 		AppLogger.Fatalf("Failed to enable boundary activation gate: %v", err)
 	}
 
-	notificationManager := orisun.StartNotificationRelays(ctx, coordination, backend.SignalProvider, AppLogger)
+	notificationManager := orisun.StartNotificationRelays(ctx, coordinator, backend.SignalProvider, AppLogger)
 	defer func() {
 		cancel()
 		notificationManager.Stop()
@@ -226,7 +232,7 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		if err != nil {
 			return err
 		}
-		return coordination.PublishAdminMessage(ctx, req.Subject, data)
+		return coordinator.PublishAdminMessage(ctx, req.Subject, data)
 	}
 
 	getUserCount := func(ctx context.Context) (user_count.UserCountReadModel, error) {
@@ -329,7 +335,14 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		backend.AdminDB,
 		backend.SaveEvents,
 		backend.GetEvents,
-		coordination.HealthCheck,
+		func(ctx context.Context) error {
+			if backend.Claim != nil {
+				if _, err := backend.Claim.Held(); err != nil {
+					return err
+				}
+			}
+			return coordination.HealthCheck(ctx)
+		},
 		AppLogger,
 	)
 }

@@ -6,8 +6,8 @@
 
 - Subscriber leases, commit hints, and admin messages sit behind the new
   `orisun.Coordinator` interface, implemented by the `local` and `nats`
-  packages. The event
-  store core, storage backends, and server runtime no longer depend on NATS.
+  packages. The event store core, storage backends, and server runtime no longer
+  depend on NATS.
 - **Breaking for PostgreSQL clusters:** `orisun-pg` and the `pg` image are now
   single-node and contain no NATS. Run the new `orisun-pg-cluster` binary, or the
   `pg-cluster` image, on every cluster node with the same settings as before. It
@@ -36,6 +36,10 @@
   - The PostgreSQL and SQLite runtimes no longer take a JetStream handle or
     expose `LockProvider`. `sqlite.InitializeSqliteDatabaseRuntimeWithLockProvider`
     is removed; use `sqlite.InitializeSqliteDatabaseRuntime`.
+  - `postgres.InitializePostgresDatabaseRuntime` takes a `Topology`, claims the
+    database before running migrations, and returns an error if it is refused. Pass
+    the runtime's `Claim` in `server.Backend`, or wrap the coordinator with
+    `orisun.RequireClaim`, so that leases end if the claim is lost.
   - `orisun.StartNotificationRelays` publishes through a `Coordinator` instead of
     a NATS connection.
   - `orisun.JetStreamLockProvider` and its constructor moved to the `nats`

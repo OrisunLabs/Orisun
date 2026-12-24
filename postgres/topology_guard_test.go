@@ -9,6 +9,7 @@ import (
 	"github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/local"
 	"github.com/OrisunLabs/Orisun/logging"
+	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,7 +34,7 @@ func TestTopologyGuard(t *testing.T) {
 		t.Helper()
 		guard, err := startTopologyGuard(t.Context(), cfg, logger)
 		require.NoError(t, err)
-		t.Cleanup(guard.close)
+		t.Cleanup(guard.Close)
 		return guard
 	}
 	refused := func(t *testing.T, cfg topologyGuardConfig) {
@@ -55,9 +56,40 @@ func TestTopologyGuard(t *testing.T) {
 		refused(t, guardConfig("b", SingleNode))
 	})
 
+	t.Run("runtime claims the database before changing it", func(t *testing.T) {
+		runtimeConfig := database
+		runtimeConfig.AdminSchema = "guarded_runtime"
+		runtimeConfig.GroupCommit = config.PostgresGroupCommitConfig{
+			MaxBatchRequests: 8, MaxBatchEvents: 8, MaxPending: 8, FlushTimeout: 10 * time.Second,
+		}
+		initialize := func(ctx context.Context, topology Topology) (*DatabaseRuntime, error) {
+			return InitializePostgresDatabaseRuntime(ctx, runtimeConfig, config.AdminConfig{Boundary: "admin"}, topology, logger)
+		}
+		other := start(t, guardConfig("guarded_runtime", Cluster))
+		waitCtx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		_, err := initialize(waitCtx, SingleNode)
+		require.Error(t, err)
+		var schemaExists bool
+		require.NoError(t, db.QueryRow("SELECT to_regnamespace('guarded_runtime') IS NOT NULL").Scan(&schemaExists))
+		require.False(t, schemaExists, "a refused server must not run migrations")
+
+		other.Close()
+		runtimeCtx, stop := context.WithCancel(t.Context())
+		defer stop()
+		runtime, err := initialize(runtimeCtx, SingleNode)
+		require.NoError(t, err)
+		_, err = runtime.Claim.Held()
+		require.NoError(t, err)
+		refused(t, guardConfig("guarded_runtime", Cluster))
+		stop()
+		runtime.Claim.Close()
+		start(t, guardConfig("guarded_runtime", SingleNode))
+	})
+
 	t.Run("start waits for a stopping server", func(t *testing.T) {
 		old := start(t, guardConfig("c", SingleNode))
-		time.AfterFunc(200*time.Millisecond, old.close)
+		time.AfterFunc(200*time.Millisecond, old.Close)
 		cfg := guardConfig("c", SingleNode)
 		cfg.startupWait = 10 * time.Second
 		start(t, cfg)
@@ -70,7 +102,7 @@ func TestTopologyGuard(t *testing.T) {
 		cfg := guardConfig("d", SingleNode)
 		cfg.pingInterval = time.Hour
 		guard := start(t, cfg)
-		claim, err := guard.claim()
+		claim, err := guard.Held()
 		require.NoError(t, err)
 		time.Sleep(600 * time.Millisecond)
 		require.NoError(t, claim.Err())
@@ -87,11 +119,10 @@ func TestTopologyGuard(t *testing.T) {
 		guard := start(t, cfg)
 		coordinator, err := local.NewCoordinator(time.Hour)
 		require.NoError(t, err)
-		guarded := &guardedCoordination{Coordination: coordinator, guard: guard}
+		guarded := orisun.RequireClaim(coordinator, guard)
 		lease, err := guarded.AcquireLock(t.Context(), "subscriber")
 		require.NoError(t, err)
 		require.NoError(t, lease.Check(t.Context()))
-		require.NoError(t, guarded.HealthCheck(t.Context()))
 
 		terminateGuard(t, db, cfg.key)
 		select {
@@ -101,7 +132,7 @@ func TestTopologyGuard(t *testing.T) {
 		}
 		require.Error(t, lease.Check(t.Context()))
 		lease.Release()
-		require.Eventually(t, func() bool { return guarded.HealthCheck(t.Context()) == nil }, 5*time.Second, 10*time.Millisecond)
+		require.Eventually(t, func() bool { _, err := guard.Held(); return err == nil }, 5*time.Second, 10*time.Millisecond)
 		renewed, err := guarded.AcquireLock(t.Context(), "subscriber")
 		require.NoError(t, err)
 		renewed.Release()
@@ -126,13 +157,13 @@ func TestTopologyGuard(t *testing.T) {
 		}, 5*time.Second, 10*time.Millisecond)
 		terminateGuard(t, db, cfg.key)
 		require.NoError(t, <-claimed)
-		require.Eventually(t, func() bool { _, err := guard.claim(); return err != nil }, 5*time.Second, 10*time.Millisecond)
+		require.Eventually(t, func() bool { _, err := guard.Held(); return err != nil }, 5*time.Second, 10*time.Millisecond)
 		time.Sleep(2 * cfg.retryInterval)
-		_, err = guard.claim()
+		_, err = guard.Held()
 		require.Error(t, err)
 		_, err = rival.ExecContext(t.Context(), "SELECT pg_advisory_unlock($1)", cfg.key)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool { _, err := guard.claim(); return err == nil }, 5*time.Second, 10*time.Millisecond)
+		require.Eventually(t, func() bool { _, err := guard.Held(); return err == nil }, 5*time.Second, 10*time.Millisecond)
 	})
 }
 
