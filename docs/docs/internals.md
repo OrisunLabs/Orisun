@@ -217,7 +217,7 @@ inside a savepoint:
 - an accepted request remains visible to later CCC checks in queue order;
 - a CCC or validation failure rolls back only that request and consumes no
   positions; and
-- a failure to begin, update the sequence, or commit the outer transaction
+- a failure to begin, read the end of the log, or commit the outer transaction
   fails the whole flush.
 
 Each CCC observation is an OR of AND criteria. Redundant criteria are removed
@@ -227,9 +227,10 @@ index to find the latest event without sorting the combined matching history.
 The maximum full `(transaction_id, global_id)` position across those lookups is
 compared with the observation's expected position.
 
-The transaction reads the sequence once and advances its local cursor only
-after a request's savepoint succeeds. It persists the final sequence once,
-atomically with all accepted writes. Each event's stored envelope is constructed
+The transaction reads the highest stored `global_id` once and continues from it,
+advancing its local cursor only after a request's savepoint succeeds. There is no
+stored sequence: the events themselves are the allocation state, so event rows
+must never be physically removed. Each event's stored envelope is constructed
 once, after its positions are assigned, preserving application JSON numbers.
 
 The event log and metadata use separate databases for each boundary. SQLite is
@@ -253,8 +254,8 @@ not a portable database sequence.
 
 | Backend | Position construction |
 | --- | --- |
-| PostgreSQL | Each flush continues `global_id` from the highest stored value while holding the boundary lock. Each accepted request receives a logical `transaction_id` one above its last `global_id`, even when several requests share one physical group-commit transaction. |
-| SQLite | Boundary-local counters assign the logical transaction and event order while the single writer holds the transaction. |
+| PostgreSQL | Each flush continues `global_id` from the highest position in its event and write tables while holding the boundary lock. Each accepted request receives a logical `transaction_id` one above its last `global_id`, even when several requests share one physical group-commit transaction. |
+| SQLite | Each flush continues `global_id` from the highest stored value while the single writer holds the transaction. Each accepted request receives its own logical `transaction_id`. |
 
 ### Why PostgreSQL reads are stable
 
@@ -264,7 +265,10 @@ commit visible to new snapshots before it releases that transaction's locks, so
 the next writer cannot draw a position until the previous commit is visible.
 Position order is therefore commit order, and every snapshot contains a
 complete prefix of the boundary. A rolled-back flush allocates nothing, and no
-event ever appears later at a position a reader has passed.
+event ever appears later at a position a reader has passed. Allocation continues
+after the highest position in either the event or the write table, so removing
+event rows alone does not free their positions. Removing the newest row from both
+tables would.
 
 `transaction_id` never decreases along `global_id`, so ordering by `global_id`
 alone is full position order. PostgreSQL therefore reads the log through the

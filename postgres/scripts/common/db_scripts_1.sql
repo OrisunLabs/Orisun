@@ -369,8 +369,9 @@ BEGIN
     -- readers rely on this alone to never advance past an unseen event.
     PERFORM pg_advisory_xact_lock(hashtext({{lock_name}}));
 
-    -- Event rows are never removed, so the log's tail is the allocation state.
-    -- Removing the last row would reuse a position readers already passed.
+    -- Continue after the highest position ever recorded. Each write row keeps
+    -- its save's last position, so removing event rows alone cannot make a
+    -- position that readers already passed available again.
     -- Plan this per flush: a plan cached while the table was tiny could keep
     -- scanning it sequentially as it grows.
     EXECUTE {{tail_query}} INTO inserted_gid;
@@ -536,7 +537,8 @@ BEGIN
     definition := replace(definition, '{{write_table}}', format('%I.%I', schema_name, boundary_name || '_orisun_es_write'));
     definition := replace(definition, '{{event_table}}', format('%I.%I', schema_name, boundary_name || '_orisun_es_event'));
     definition := replace(definition, '{{tail_query}}', quote_literal(format(
-        'SELECT COALESCE(MAX(global_id), -1) FROM %I.%I', schema_name, boundary_name || '_orisun_es_event')));
+        'SELECT GREATEST((SELECT MAX(global_id) FROM %1$I.%2$I), (SELECT MAX(write_id) FROM %1$I.%3$I), -1)',
+        schema_name, boundary_name || '_orisun_es_event', boundary_name || '_orisun_es_write')));
     definition := replace(definition, '{{lock_name}}', quote_literal(schema_name || '.' || boundary_name || '::position_draw'));
     EXECUTE definition;
 END;

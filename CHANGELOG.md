@@ -37,9 +37,11 @@
   without `transaction_id`. Unmanaged indexes ending in
   `transaction_id, global_id` should be recreated ending in `global_id DESC`.
   The upgrade refuses to start if stored events are out of position order.
-- PostgreSQL allocates `global_id` from the end of the log under the boundary
-  lock and drops the per-boundary sequence, so rolled-back flushes no longer
-  leave gaps and a restored sequence can no longer disagree with its table.
+- PostgreSQL allocates `global_id` after the highest position in the event and
+  write tables, under the boundary lock, and drops the per-boundary sequence, so
+  rolled-back flushes no longer leave gaps and a restored sequence can no longer
+  disagree with its table. The version 6 upgrade carries the sequence's value
+  forward so no issued position is reused.
 - PostgreSQL no longer uses `LISTEN/NOTIFY`. `pg_notify` takes a server-wide
   lock through commit, so busy boundaries queued behind each other despite
   their separate writer locks. Each node now publishes a NATS hint for its own
@@ -53,6 +55,8 @@
   `SignalProvider`), and `server.Backend.Start`/`Close`.
   `sqlite.SqliteEventNotifier` is now `orisun.CommitNotifier`, and
   `orisun.StartNotificationRelays` no longer takes a lock provider.
+- Query tags with invalid UTF-8 are rejected with `INVALID_ARGUMENT`. They could
+  never match stored JSON. gRPC clients already could not send them.
 - PostgreSQL now rejects direct prepared saves whose data sets reserved root
   fields, matching API ingress and SQLite. They were previously overwritten
   silently.

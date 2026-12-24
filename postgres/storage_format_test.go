@@ -187,7 +187,7 @@ func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
 			defer saver.close()
 			_, lastID, err := saver.Save(t.Context(), []orisun.EventWithMapTags{{EventType: "AfterUpgrade", Data: map[string]any{"account": "a"}}}, boundary, nil)
 			require.NoError(t, err)
-			require.Equal(t, int64(11), lastID) // continues from the log's tail
+			require.Equal(t, int64(100), lastID) // continues from the retired sequence
 		})
 	}
 }
@@ -255,6 +255,91 @@ func TestBoundaryStorageUpgradeRefusesUnrepresentableDocuments(t *testing.T) {
 			var version int
 			require.NoError(t, db.QueryRow("SELECT version FROM public."+boundary+"_orisun_schema_version").Scan(&version))
 			require.Equal(t, 5, version)
+		})
+	}
+}
+
+// PostgreSQL truncates identifiers to 63 bytes, including built-in index names.
+func TestBoundaryStorageUpgradesLongBoundaryNames(t *testing.T) {
+	container, err := setupTestContainer(t)
+	require.NoError(t, err)
+	defer container.container.Terminate(context.Background())
+	db, err := setupTestDatabase(t, container)
+	require.NoError(t, err)
+	defer db.Close()
+	for _, length := range []int{28, 30, 43, 44} {
+		t.Run(fmt.Sprint(length), func(t *testing.T) {
+			boundary := "customer_account_notifications_for_all_regions_x"[:length]
+			legacyBoundaryFixture(t, db, boundary, 5, legacyEvents)
+			// The index API refuses physical names over 63 bytes.
+			_, err := db.Exec("DROP INDEX public." + boundary + "_created_accounts_idx; DELETE FROM public." + boundary + "_orisun_boundary_index_metadata WHERE name = 'created_accounts'")
+			require.NoError(t, err)
+			require.NoError(t, RunDbScripts(db, boundary, "public", false, t.Context()))
+			var retired int
+			require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM pg_indexes WHERE tablename = left($1, 63) AND (indexdef LIKE '%pg_xact_id%' OR indexdef LIKE '%transaction_id%' AND indexname NOT LIKE '%custom%')", boundary+"_orisun_es_event").Scan(&retired))
+			require.Zero(t, retired)
+		})
+	}
+}
+
+// A failed concurrent build leaves an invalid index that may never build. It
+// must not block the upgrade; its definition stays available for a retry.
+func TestBoundaryStorageUpgradeSkipsInvalidIndexes(t *testing.T) {
+	container, err := setupTestContainer(t)
+	require.NoError(t, err)
+	defer container.container.Terminate(context.Background())
+	db, err := setupTestDatabase(t, container)
+	require.NoError(t, err)
+	defer db.Close()
+	legacyBoundaryFixture(t, db, "invalid_index", 5, legacyEvents)
+	_, err = db.Exec(`INSERT INTO public.invalid_index_orisun_boundary_index_metadata (name, fields, state) VALUES ('amount', '[{"JsonKey":"account","ValueType":"numeric"}]', 'building')`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE INDEX CONCURRENTLY invalid_index_amount_idx ON public.invalid_index_orisun_es_event (((data->>'account')::numeric), transaction_id DESC, global_id DESC)`)
+	require.Error(t, err)
+
+	require.NoError(t, RunDbScripts(db, "invalid_index", "public", false, t.Context()))
+	var exists bool
+	require.NoError(t, db.QueryRow("SELECT to_regclass('public.invalid_index_amount_idx') IS NOT NULL").Scan(&exists))
+	require.False(t, exists)
+	var state string
+	require.NoError(t, db.QueryRow("SELECT state FROM public.invalid_index_orisun_boundary_index_metadata WHERE name = 'amount'").Scan(&state))
+	require.Equal(t, "building", state)
+}
+
+// Positions that were ever handed out must never be handed out again, even if
+// the rows holding them were removed by hand before the upgrade.
+func TestBoundaryStorageUpgradeNeverReusesPositions(t *testing.T) {
+	container, err := setupTestContainer(t)
+	require.NoError(t, err)
+	defer container.container.Terminate(context.Background())
+	db, err := setupTestDatabase(t, container)
+	require.NoError(t, err)
+	defer db.Close()
+	logger, err := logging.ZapLogger("error")
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		setup string
+		next  int64
+	}{
+		"write rows remain":   {"INSERT INTO public.B_orisun_es_write VALUES (11, '[]'), (12, '[]'); SELECT setval('public.B_orisun_es_event_global_id_seq', 12, true)", 13},
+		"only sequence ahead": {"SELECT setval('public.B_orisun_es_event_global_id_seq', 40, true)", 41},
+		"sequence at tail":    {"SELECT setval('public.B_orisun_es_event_global_id_seq', 10, true)", 11},
+	} {
+		t.Run(name, func(t *testing.T) {
+			boundary := "reuse_" + strings.ReplaceAll(name, " ", "_")
+			legacyBoundaryFixture(t, db, boundary, 5, legacyEvents)
+			_, err := db.Exec(strings.ReplaceAll(tc.setup, "B_", boundary+"_"))
+			require.NoError(t, err)
+			for range 2 {
+				require.NoError(t, RunDbScripts(db, boundary, "public", false, t.Context()))
+			}
+			saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{boundary: {Boundary: boundary, Schema: "public"}})
+			defer saver.close()
+			for want := tc.next; want < tc.next+2; want++ {
+				_, got, err := saver.Save(t.Context(), []orisun.EventWithMapTags{{EventType: "Next", Data: `{}`, Metadata: `{}`}}, boundary, nil)
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
 		})
 	}
 }

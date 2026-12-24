@@ -33,6 +33,8 @@ PostgreSQL copies each boundary's event table in position order inside that
 boundary's initialization transaction, holding an exclusive lock on the table,
 and builds its indexes after the copy. Plan for:
 
+- Positions continue after the last one the previous release issued, even if
+  newer event rows were removed by hand.
 - Free disk space of about twice the event table and its indexes. The old and
   new tables coexist until commit, and the new table is written to the WAL;
   size archiving and replication slots for that volume. The old table's space
@@ -45,7 +47,8 @@ and builds its indexes after the copy. Plan for:
 - Objects attached to the event table itself. Unmanaged indexes are recreated
   from their definitions. Reads now order by `global_id` alone, so an unmanaged
   index ending in `transaction_id, global_id` no longer avoids a sort; recreate
-  it ending in `global_id DESC`. Privileges granted directly on the table and triggers
+  it ending in `global_id DESC`. Invalid indexes left by a failed concurrent build
+  are not carried over; retry a managed one with `CreateIndex`. Privileges granted directly on the table and triggers
   on it are not carried over; reapply them afterwards. A view or other object
   that depends on the table makes the upgrade fail without changing data; drop
   it first and recreate it against the new columns.

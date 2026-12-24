@@ -71,7 +71,7 @@ var legacyEnvelopeKeys = []string{"__eventId", "__eventType", "__commitPosition"
 // application data, discarding the retired pg_xact_id marker. It validates
 // before changing anything, copies events in position order into a fresh table,
 // and rebuilds indexes after the copy.
-// Write contexts and checkpoints are untouched.
+// Existing write contexts and checkpoints are untouched.
 func splitEventEnvelope(ctx context.Context, tx *sql.Tx, schema, boundary string) error {
 	qualify := func(name string) string { return pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(name) }
 	eventName := boundary + "_orisun_es_event"
@@ -115,7 +115,16 @@ FROM `+previous+` ORDER BY global_id`); err != nil {
 		return err
 	}
 	// The retired global_id sequence is owned by the previous table and goes
-	// with it; the write function allocates from the log's tail.
+	// with it. If it is ahead of every stored position, reserve what it handed
+	// out with an empty write row, so no position is ever issued twice.
+	write := qualify(boundary + "_orisun_es_write")
+	if _, err := tx.ExecContext(ctx, `INSERT INTO `+write+` (write_id, consistency)
+SELECT drawn.position, '[]'
+FROM (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END AS position
+      FROM `+qualify(boundary+"_orisun_es_event_global_id_seq")+`) AS drawn
+WHERE drawn.position > GREATEST((SELECT MAX(global_id) FROM `+event+`), (SELECT MAX(write_id) FROM `+write+`), -1)`); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "DROP TABLE "+previous); err != nil {
 		return err
 	}
@@ -186,6 +195,12 @@ LIMIT 1`).Scan(&globalID)
 	return err
 }
 
+// truncatePostgresIdentifier returns the name PostgreSQL stores in its catalog.
+// Boundary names are ASCII, so cutting bytes cannot split a character.
+func truncatePostgresIdentifier(name string) string {
+	return name[:min(len(name), 63)]
+}
+
 type legacyManagedIndex struct {
 	name       string
 	fields     []eventstore.BoundaryIndexField
@@ -195,11 +210,13 @@ type legacyManagedIndex struct {
 
 // legacyEventIndexes returns the managed indexes physically present on the
 // event table and the definitions of any other secondary index. Built-in
-// indexes are recreated by initialization and are excluded.
+// indexes are recreated by initialization and are excluded. So are invalid
+// leftovers of failed concurrent builds: they never served reads and may not
+// build, and a managed one can be retried from its stored definition.
 func legacyEventIndexes(ctx context.Context, tx *sql.Tx, schema, boundary, event string) ([]legacyManagedIndex, []string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT c.relname, pg_get_indexdef(i.indexrelid)
 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-WHERE i.indrelid = $1::regclass AND NOT i.indisprimary
+WHERE i.indrelid = $1::regclass AND NOT i.indisprimary AND i.indisvalid
 ORDER BY c.relname`, event)
 	if err != nil {
 		return nil, nil, err
@@ -217,7 +234,7 @@ ORDER BY c.relname`, event)
 		return nil, nil, err
 	}
 	for _, suffix := range []string{"_idx_event_type_order", "_idx_event_order_visibility_covering", "_idx_global_order_covering"} {
-		delete(physical, boundary+suffix)
+		delete(physical, truncatePostgresIdentifier(boundary+suffix))
 	}
 
 	metadata := pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(boundary+"_orisun_boundary_index_metadata")
