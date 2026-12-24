@@ -65,6 +65,10 @@
   binaries reject version 11.
 - SQLite allocates positions after the highest one in the event and write tables,
   so removing event rows by hand no longer frees their positions.
+- PostgreSQL saves with many events now take time proportional to their size. The
+  write function re-read the whole request for every event, so an 8,000-event
+  save held the boundary's writer lock for seconds, and larger ones could exceed
+  the flush timeout.
 - Query tags with invalid UTF-8 are rejected with `INVALID_ARGUMENT`. They could
   never match stored JSON. gRPC clients already could not send them.
 - PostgreSQL now rejects direct prepared saves whose data sets reserved root
