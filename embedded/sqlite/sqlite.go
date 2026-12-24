@@ -113,7 +113,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	boundaryEvents := eventstoreadapter.New(runtime.SaveEvents, runtime.GetEvents, store.SubscribeToEvents)
 
 	notificationManager := orisun.StartNotificationRelays(
-		runCtx, runtime.LockProvider, js.Conn(), runtime.SignalProvider, logger,
+		runCtx, js.Conn(), runtime.SignalProvider, logger,
 	)
 	if err := notificationManager.StartBoundary(config.Admin.Boundary); err != nil {
 		cancel()

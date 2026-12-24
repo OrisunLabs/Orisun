@@ -512,7 +512,6 @@ BEGIN
                 SELECT requests -> accepted.request_index -> 'events' -> accepted.event_index AS event_item
             ) AS accepted_requests
             ORDER BY accepted.global_id;
-        PERFORM pg_notify({{channel}}, last_inserted_gid::TEXT);
     END IF;
 
     -- Expose ordered outcomes only after persistence succeeds.
@@ -539,7 +538,6 @@ BEGIN
     definition := replace(definition, '{{tail_query}}', quote_literal(format(
         'SELECT COALESCE(MAX(global_id), -1) FROM %I.%I', schema_name, boundary_name || '_orisun_es_event')));
     definition := replace(definition, '{{lock_name}}', quote_literal(schema_name || '.' || boundary_name || '::position_draw'));
-    definition := replace(definition, '{{channel}}', quote_literal('orisun_events_' || md5(boundary_name)));
     EXECUTE definition;
 END;
 $install$;

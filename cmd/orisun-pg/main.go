@@ -5,7 +5,6 @@ import (
 	"fmt"
 	logger "log"
 	"runtime"
-	"time"
 
 	c "github.com/OrisunLabs/Orisun/config"
 	l "github.com/OrisunLabs/Orisun/logging"
@@ -36,35 +35,14 @@ func main() {
 func initializeBackend(ctx context.Context, config c.AppConfig, js jetstream.JetStream, logger l.Logger) (server.Backend, error) {
 	runtime := pg.InitializePostgresDatabaseRuntime(ctx, config.Postgres, config.Admin, js, logger)
 	adminBoundary := pg.AdminBoundaryDefinition(config.Postgres, config.Admin)
-	backend := server.Backend{
+	return server.Backend{
 		SaveEvents:        runtime.SaveEvents,
 		GetEvents:         runtime.GetEvents,
 		LockProvider:      runtime.LockProvider,
 		AdminDB:           runtime.AdminDB,
+		SignalProvider:    runtime.SignalProvider,
 		ProvisionBoundary: runtime.ProvisionBoundary,
 		InstallBoundary:   runtime.InstallBoundary,
 		BootstrapBoundary: &adminBoundary,
-	}
-	if runtime.Listener == nil {
-		return backend, nil
-	}
-
-	var stopListener context.CancelFunc
-	backend.Start = func(parent context.Context) {
-		listenerCtx, cancel := context.WithCancel(parent)
-		stopListener = cancel
-		go runtime.Listener.Start(listenerCtx)
-	}
-	backend.Close = func(ctx context.Context) {
-		if stopListener != nil {
-			stopListener()
-		}
-		waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
-		defer waitCancel()
-		runtime.Listener.Close(waitCtx)
-	}
-	backend.SignalProvider = func(boundary string) orisun.EventSignal {
-		return runtime.Listener.Signal(boundary)
-	}
-	return backend, nil
+	}, nil
 }

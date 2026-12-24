@@ -1267,3 +1267,48 @@ func TestPostgresGroupCommit_CriterionProjectionMatchesPersistedReads(t *testing
 		}
 	}
 }
+
+func TestPostgresGroupCommit_NotifiesAfterAcceptedOrUnknownOutcomes(t *testing.T) {
+	container, err := setupTestContainer(t)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, container.container.Terminate(context.Background())) }()
+	db, err := setupTestDatabase(t, container)
+	require.NoError(t, err)
+	defer db.Close()
+	logger, err := logging.ZapLogger("error")
+	require.NoError(t, err)
+	saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{
+		"test_boundary": {Boundary: "test_boundary", Schema: "public"},
+	})
+	defer saver.close()
+	saver.notifier = orisun.NewCommitNotifier(0)
+	signal := saver.notifier.Signal("test_boundary")
+	defer signal.Stop()
+	// Save returns only after its flush has notified, so no wait is needed.
+	notified := func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		return signal.Wait(ctx) == nil
+	}
+	save := func(checks []orisun.ConsistencyCheck) error {
+		prepared, err := orisun.PrepareEventsForSave([]orisun.EventWithMapTags{postgresGroupCommitEvent(t, "Notified", "a")})
+		require.NoError(t, err)
+		_, _, err = saver.SavePrepared(t.Context(), prepared, "test_boundary", checks)
+		return err
+	}
+
+	require.NoError(t, save(nil))
+	require.True(t, notified(), "an accepted save must notify")
+
+	stale := []orisun.ConsistencyCheck{{
+		Criteria: []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: "aggregate", Value: "a"}}}},
+		Position: orisun.NotExistsPosition(),
+	}}
+	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(save(stale)))
+	require.False(t, notified(), "a flush that wrote nothing must not notify")
+
+	// The connection fails, so the saver cannot know whether it committed.
+	require.NoError(t, db.Close())
+	require.Error(t, save(nil))
+	require.True(t, notified(), "an unknown outcome must notify")
+}

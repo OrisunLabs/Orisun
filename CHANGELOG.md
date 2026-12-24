@@ -40,6 +40,19 @@
 - PostgreSQL allocates `global_id` from the end of the log under the boundary
   lock and drops the per-boundary sequence, so rolled-back flushes no longer
   leave gaps and a restored sequence can no longer disagree with its table.
+- PostgreSQL no longer uses `LISTEN/NOTIFY`. `pg_notify` takes a server-wide
+  lock through commit, so busy boundaries queued behind each other despite
+  their separate writer locks. Each node now publishes a NATS hint for its own
+  commits, for both backends, and relays no longer hold a boundary lease. A node
+  that stops between commit and hint delays delivery until the subscription
+  idle threshold; no events are lost. Processes that share a database must also
+  share NATS to wake each other promptly.
+- **Breaking:** removed `ORISUN_PG_LISTEN_ENABLED`, which is now ignored, and
+  the Go APIs behind it: `config.PostgresDBConfig.ListenEnabled`,
+  `postgres.PGNotifyListener`, `DatabaseRuntime.Listener` (use
+  `SignalProvider`), and `server.Backend.Start`/`Close`.
+  `sqlite.SqliteEventNotifier` is now `orisun.CommitNotifier`, and
+  `orisun.StartNotificationRelays` no longer takes a lock provider.
 - PostgreSQL now rejects direct prepared saves whose data sets reserved root
   fields, matching API ingress and SQLite. They were previously overwritten
   silently.

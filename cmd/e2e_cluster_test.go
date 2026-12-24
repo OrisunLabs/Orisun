@@ -320,6 +320,49 @@ func TestE2E_ClusteredDeployment(t *testing.T) {
 	t.Run("EventConsistencyAcrossNodes", func(t *testing.T) {
 		testEventConsistencyAcrossNodes(t, suite)
 	})
+
+	t.Run("CommitsOnAnyNodeWakeRemoteSubscriptions", func(t *testing.T) {
+		testCommitsOnAnyNodeWakeRemoteSubscriptions(t, suite)
+	})
+}
+
+// Each node relays its own commits, so a subscription on one node must hear
+// about writes made through every node well inside the 10s idle threshold.
+func testCommitsOnAnyNodeWakeRemoteSubscriptions(t *testing.T, suite *ClusterTestSuite) {
+	ctx, cancel := context.WithTimeout(createAuthenticatedContext("admin", "changeit"), 60*time.Second)
+	defer cancel()
+	const boundary, eventType = "orisun_test_2", "CrossNodeWake"
+	stream, err := suite.nodes[0].client.CatchUpSubscribeToEvents(ctx, &pb.CatchUpSubscribeToEventStoreRequest{
+		Boundary:       boundary,
+		SubscriberName: "cross-node-wake",
+		Query:          &pb.Query{Criteria: []*pb.Criterion{{Tags: []*pb.Tag{{Key: "__eventType", Value: eventType}}}}},
+	})
+	require.NoError(t, err)
+	received := make(chan *pb.Event, len(suite.nodes))
+	go func() {
+		for {
+			event, err := stream.Recv()
+			if err != nil {
+				return
+			}
+			received <- event
+		}
+	}()
+	time.Sleep(2 * time.Second) // Finish the empty catch-up read first.
+
+	for i, node := range suite.nodes {
+		written, err := node.client.SaveEventsV2(ctx, &pb.SaveEventsV2Request{
+			Boundary: boundary,
+			Events:   []*pb.EventToSave{{EventType: eventType, Data: `{}`, Metadata: `{}`}},
+		})
+		require.NoError(t, err)
+		select {
+		case event := <-received:
+			require.Equal(t, written.GetWriteId(), event.GetWriteId())
+		case <-time.After(3 * time.Second):
+			t.Fatalf("commit on node %d did not wake the subscription on node 0", i)
+		}
+	}
 }
 
 func testBasicClusterFunctionality(t *testing.T, suite *ClusterTestSuite) {

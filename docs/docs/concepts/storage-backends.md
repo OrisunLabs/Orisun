@@ -15,7 +15,7 @@ with `ORISUN_BACKEND` or by using a backend-specific binary or Docker image.
 
 ## PostgreSQL
 
-PostgreSQL is the clustered backend. Multiple Orisun nodes can share one database. Notification relays coordinate through renewable JetStream leases so one active relay owns a boundary at a time. Writes also take a short per-boundary advisory lock while drawing public positions and committing, which preserves commit-ordered positions across concurrent writers.
+PostgreSQL is the clustered backend. Multiple Orisun nodes can share one database. Each node publishes NATS wake-up hints for its own commits, so nodes that share a database must also share a NATS cluster to wake each other's subscriptions promptly. Writes also take a short per-boundary advisory lock while drawing public positions and committing, which preserves commit-ordered positions across concurrent writers.
 
 PostgreSQL stores:
 

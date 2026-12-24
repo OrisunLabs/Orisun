@@ -1,51 +1,51 @@
-package sqlite
+package orisun
 
 import (
 	"context"
 	"sync"
 	"time"
-
-	eventstore "github.com/OrisunLabs/Orisun/orisun"
 )
 
-type SqliteEventNotifier struct {
+// CommitNotifier tells this process's notification relays that a boundary may
+// have new events. Backends call Notify after a commit, or after one whose
+// outcome is unknown. Notifications coalesce, carry no progress, and are not
+// durable; subscription idle watchdogs recover any that are lost.
+type CommitNotifier struct {
 	wakeDelay time.Duration
 	mu        sync.Mutex
-	signals   map[string]map[*sqliteEventSignal]struct{}
+	signals   map[string]map[*commitSignal]struct{}
 	timers    map[string]*time.Timer
 }
 
-func NewSqliteEventNotifier() *SqliteEventNotifier {
-	return NewSqliteEventNotifierWithWakeDelay(0)
-}
-
-func NewSqliteEventNotifierWithWakeDelay(wakeDelay time.Duration) *SqliteEventNotifier {
+// NewCommitNotifier returns a notifier that waits up to wakeDelay to coalesce
+// notifications. Zero wakes relays immediately.
+func NewCommitNotifier(wakeDelay time.Duration) *CommitNotifier {
 	if wakeDelay < 0 {
 		wakeDelay = 0
 	}
-	return &SqliteEventNotifier{
+	return &CommitNotifier{
 		wakeDelay: wakeDelay,
-		signals:   make(map[string]map[*sqliteEventSignal]struct{}),
+		signals:   make(map[string]map[*commitSignal]struct{}),
 		timers:    make(map[string]*time.Timer),
 	}
 }
 
-func (n *SqliteEventNotifier) Signal(boundary string) eventstore.EventSignal {
-	signal := &sqliteEventSignal{
+func (n *CommitNotifier) Signal(boundary string) EventSignal {
+	signal := &commitSignal{
 		notifier: n,
 		boundary: boundary,
 		ch:       make(chan struct{}, 1),
 	}
 	n.mu.Lock()
 	if n.signals[boundary] == nil {
-		n.signals[boundary] = make(map[*sqliteEventSignal]struct{})
+		n.signals[boundary] = make(map[*commitSignal]struct{})
 	}
 	n.signals[boundary][signal] = struct{}{}
 	n.mu.Unlock()
 	return signal
 }
 
-func (n *SqliteEventNotifier) Notify(boundary string) {
+func (n *CommitNotifier) Notify(boundary string) {
 	if n == nil {
 		return
 	}
@@ -69,7 +69,7 @@ func (n *SqliteEventNotifier) Notify(boundary string) {
 	n.notifyLocked(boundary)
 }
 
-func (n *SqliteEventNotifier) notifyLocked(boundary string) {
+func (n *CommitNotifier) notifyLocked(boundary string) {
 	for signal := range n.signals[boundary] {
 		select {
 		case signal.ch <- struct{}{}:
@@ -78,7 +78,7 @@ func (n *SqliteEventNotifier) notifyLocked(boundary string) {
 	}
 }
 
-func (n *SqliteEventNotifier) unregister(signal *sqliteEventSignal) {
+func (n *CommitNotifier) unregister(signal *commitSignal) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	signals := n.signals[signal.boundary]
@@ -92,14 +92,14 @@ func (n *SqliteEventNotifier) unregister(signal *sqliteEventSignal) {
 	}
 }
 
-type sqliteEventSignal struct {
-	notifier *SqliteEventNotifier
+type commitSignal struct {
+	notifier *CommitNotifier
 	boundary string
 	ch       chan struct{}
 	stopOnce sync.Once
 }
 
-func (s *sqliteEventSignal) Wait(ctx context.Context) error {
+func (s *commitSignal) Wait(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -108,7 +108,7 @@ func (s *sqliteEventSignal) Wait(ctx context.Context) error {
 	}
 }
 
-func (s *sqliteEventSignal) Stop() {
+func (s *commitSignal) Stop() {
 	s.stopOnce.Do(func() {
 		s.notifier.unregister(s)
 	})

@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"fmt"
-	"time"
 
 	boundarycatalog "github.com/OrisunLabs/Orisun/admin/slices/boundary_catalog"
 	boundaryprovisioning "github.com/OrisunLabs/Orisun/admin/slices/boundary_provisioning"
@@ -30,7 +29,6 @@ type Store struct {
 	cancel          context.CancelFunc
 	boundaryWorkers *errgroup.Group
 	natsRuntime     *natsruntime.Runtime
-	closePG         func(context.Context)
 }
 
 type StartOption func(*startOptions)
@@ -77,7 +75,6 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	getEvents := database.GetEvents
 	lockProvider := database.LockProvider
 	adminDB := database.AdminDB
-	pgListener := database.Listener
 
 	store, err := orisun.NewOrisunServer(runCtx, saveEvents, getEvents, lockProvider, js, logger)
 	if err != nil {
@@ -102,27 +99,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	}
 	boundaryEvents := eventstoreadapter.New(saveEvents, getEvents, store.SubscribeToEvents)
 
-	var signalProvider func(string) orisun.EventSignal
-	var stopListener context.CancelFunc
-	var closePG func(context.Context)
-	if pgListener != nil {
-		listenerCtx, stop := context.WithCancel(runCtx)
-		stopListener = stop
-		go pgListener.Start(listenerCtx)
-		signalProvider = func(boundary string) orisun.EventSignal {
-			return pgListener.Signal(boundary)
-		}
-		closePG = func(ctx context.Context) {
-			if stopListener != nil {
-				stopListener()
-			}
-			waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
-			defer waitCancel()
-			pgListener.Close(waitCtx)
-		}
-	}
-
-	notificationManager := orisun.StartNotificationRelays(runCtx, lockProvider, js.Conn(), signalProvider, logger)
+	notificationManager := orisun.StartNotificationRelays(runCtx, js.Conn(), database.SignalProvider, logger)
 	if err := notificationManager.StartBoundary(config.Admin.Boundary); err != nil {
 		cancel()
 		notificationManager.Stop()
@@ -162,9 +139,6 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		cancel()
 		notificationManager.Stop()
 		natsRuntime.Close()
-		if closePG != nil {
-			closePG(context.WithoutCancel(ctx))
-		}
 		return nil, fmt.Errorf("bootstrap admin boundary catalog: %w", err)
 	}
 	logger.Infof("Admin boundary catalog bootstrap completed: created=%t", createdAdmin)
@@ -186,9 +160,6 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		cancel()
 		notificationManager.Stop()
 		natsRuntime.Close()
-		if closePG != nil {
-			closePG(context.WithoutCancel(ctx))
-		}
 		return nil, fmt.Errorf("replay boundary catalog into embedded PostgreSQL runtime: %w", err)
 	}
 	boundaryWorkers, boundaryCtx := errgroup.WithContext(runCtx)
@@ -210,7 +181,6 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		notifications:   notificationManager,
 		boundaryWorkers: boundaryWorkers,
 		natsRuntime:     natsRuntime,
-		closePG:         closePG,
 	}, nil
 }
 
@@ -305,9 +275,6 @@ func (s *Store) Close(ctx context.Context) {
 	}
 	if s.boundaryWorkers != nil {
 		_ = s.boundaryWorkers.Wait()
-	}
-	if s.closePG != nil {
-		s.closePG(ctx)
 	}
 	if s.natsRuntime != nil {
 		s.natsRuntime.Close()

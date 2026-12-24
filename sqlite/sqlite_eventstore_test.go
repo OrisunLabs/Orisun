@@ -1293,7 +1293,7 @@ func TestSaveNotifiesSqliteEventSignalAfterCommit(t *testing.T) {
 	defer cleanup()
 	logger, _ := logging.ZapLogger("error")
 
-	notifier := NewSqliteEventNotifier()
+	notifier := eventstore.NewCommitNotifier(0)
 	saver := NewSqliteSaveEvents(pools, logger)
 	defer saver.close()
 	saver.notifier = notifier

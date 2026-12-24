@@ -71,7 +71,7 @@ those ports into:
 1. embedded or caller-supplied NATS with JetStream enabled;
 2. the transport-neutral EventStore core;
 3. the admin boundary and boundary lifecycle slices;
-4. one notification relay contender per locally installed boundary;
+4. one notification relay per locally installed boundary;
 5. internal projectors and catch-up subscriptions; and
 6. the gRPC transport.
 
@@ -100,7 +100,7 @@ runtime resource. Creation deliberately separates those two concerns.
    `BoundaryProvisioningFailed`.
 5. Every process also owns a uniquely named runtime subscription. On an
    activation event it installs the boundary into that process's backend
-   registry and signal provider, starts the local notification relay contender and
+   registry and signal provider, starts the local notification relay and
    dynamic projectors, and only then opens the local request gate.
 6. `ListBoundaries` and `GetBoundary` rebuild catalog state from the durable
    lifecycle events.
@@ -166,7 +166,7 @@ of one caller cannot interrupt unrelated requests in the same batch.
 Every flush calls the boundary's own write function,
 `<boundary>_orisun_write_events`, including batches of one, unconditional
 writes, and all CCC query shapes. Boundary initialization installs it from one
-template with the boundary's tables, lock, and notification channel
+template with the boundary's tables and lock
 bound as constants, so its bulk insert is static SQL whose plan PostgreSQL
 caches per session. Only the rendered CCC queries remain dynamic. The function takes a
 transaction-scoped advisory lock keyed by schema and boundary, held from the
@@ -311,24 +311,23 @@ and the [`CreateIndex` API](./api/eventstore#createindex).
 
 ## Boundary notification relays
 
-The notification manager starts one local relay contender per installed
-boundary. Both backends use the shared revision-fenced JetStream KV leases
-(`ORISUN_LOCKS`, memory storage, one replica, 15-second lease, renewed every
-five seconds). Lease state is coordination, not durable event progress.
-SQLite still permits only one Orisun node. The PostgreSQL advisory write lock
-serializes position assignment and is separate from relay ownership.
+Every node starts one relay per installed boundary and relays only its own
+commits. The node that wrote the events already knows the commit finished, and
+NATS reaches every other node, so relays need no lease or shared ownership.
 
-A relay registers its backend signal, emits an initial empty hint, then forwards
-coalesced signals to `ORISUN_NOTIFICATIONS___<boundary>.changed.v1`. It checks
-its lease before publishing and retains pending work during context-aware,
-bounded publish backoff. It has no event retriever or checkpoint dependency.
+A relay registers for its node's commit signals, emits an initial empty hint, then
+forwards coalesced signals to `ORISUN_NOTIFICATIONS___<boundary>.changed.v1`. It
+retains pending work during context-aware, bounded publish backoff. It has no event retriever or checkpoint dependency.
 A relay never makes a successful durable write depend on NATS availability.
 
-| Backend | Relay wake-up |
-| --- | --- |
-| PostgreSQL | Boundary-specific `LISTEN/NOTIFY`, plus a wake after reconnect |
-| SQLite | In-process coalesced notification after commit |
-| Backend notifications disabled | No relay signal; subscription idle watchdogs publish NATS hints |
+Both backends signal in process after a flush that accepted at least one
+request. PostgreSQL also signals after a failed flush, because the commit may
+have succeeded with only its reply lost. A node that stops between commit and
+hint loses that hint; the subscription idle watchdog recovers it.
+
+PostgreSQL's `NOTIFY` is deliberately not used. A notifying transaction holds a
+server-wide lock through its commit, which would make independent boundaries
+queue behind each other.
 
 ## Backend-driven subscriptions
 
@@ -377,9 +376,9 @@ at-least-once delivery.
 | Projector checkpoints and projections | Selected backend | Rebuilt or resumed from durable events |
 | Core NATS notification listener | Process memory | One pending hint; recovery comes from subscription backend reads |
 | Active-boundary gate | Process memory | Rebuilt from activation replay before requests are admitted |
-| Backend boundary registry and signal listeners | Process memory | Reinstalled from the catalog on every process |
+| Backend boundary registry and commit signals | Process memory | Reinstalled from the catalog on every process |
 | User lookup and other hot-path caches | Process memory | Disposable accelerators; durable admin state remains authoritative |
-| Wake-up notifications | PostgreSQL or process channels | Ephemeral hints backed by a NATS idle watchdog |
+| Wake-up notifications | Process channels and Core NATS | Ephemeral hints backed by a NATS idle watchdog |
 
 This separation is intentional: a process may lose every local cache and
 listener, or NATS may drop a hint, without losing the
@@ -397,7 +396,7 @@ durable event history or advancing a checkpoint incorrectly.
 | Caller cancellation or connection loss around commit | Outcome may be unknown; retry idempotently |
 | Subscription crash before application checkpoint | Resume from the durable application checkpoint; events can be delivered again |
 | Lost wake-up | The subscription idle watchdog publishes a NATS hint; receipt resumes the backend drain while NATS is healthy |
-| Relay lease loss | The owner stops forwarding hints; a successor acquires the lease |
+| Node stops between commit and hint | Events are durable; the subscription idle watchdog triggers their delivery |
 | Process-local registry or cache loss | Startup replay and backend reads rebuild disposable state |
 | Unknown or non-active boundary | Rejected before the request reaches backend storage |
 

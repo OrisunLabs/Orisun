@@ -284,7 +284,7 @@ func readCriteriaAsList(criteria []eventstore.ReadCriterion) []map[string]any {
 type SqliteSaveEvents struct {
 	registry *BoundaryRegistry
 	logger   logging.Logger
-	notifier *SqliteEventNotifier
+	notifier *eventstore.CommitNotifier
 
 	gc *groupcommit.Coordinator[preparedSQLiteSave, sqliteSaveResult]
 
@@ -1373,7 +1373,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	}
 	metadataPools := map[string]*BoundaryPools{adminBoundary: mp}
 	registry := NewBoundaryRegistry(pools, metadataPools)
-	notifier := NewSqliteEventNotifierWithWakeDelay(sqliteCfg.PublisherWakeDelay)
+	notifier := eventstore.NewCommitNotifier(sqliteCfg.PublisherWakeDelay)
 	saver, err := newSqliteSaveEventsWithRegistry(registry, logger, sqliteCfg.GroupCommit)
 	if err != nil {
 		closeAll(pools)

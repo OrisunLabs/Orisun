@@ -73,7 +73,6 @@ postgres:
   adminMaxIdleConns: ${ORISUN_PG_ADMIN_MAX_IDLE_CONNS:2}
   adminConnMaxIdleTime: ${ORISUN_PG_ADMIN_CONN_MAX_IDLE_TIME:5m}
   adminConnMaxLifetime: ${ORISUN_PG_ADMIN_CONN_MAX_LIFETIME:30m}
-  listenEnabled: ${ORISUN_PG_LISTEN_ENABLED:true}
 
 grpc:
   port: ${ORISUN_GRPC_PORT:5005}

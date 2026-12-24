@@ -835,7 +835,8 @@ func TestE2E_PostgresLiveSubscribeToEvents(t *testing.T) {
 		assert.Contains(t, event.Data, "Live subscription event")
 	case err := <-receiveErrors:
 		t.Fatalf("Failed to receive live event from subscription: %v", err)
-	case <-time.After(20 * time.Second):
+	case <-time.After(5 * time.Second):
+		// Shorter than the idle threshold, so only a commit hint can pass.
 		t.Fatal("Timed out waiting for live subscription event")
 	}
 }

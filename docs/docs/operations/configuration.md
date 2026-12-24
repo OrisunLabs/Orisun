@@ -132,7 +132,6 @@ Orisun uses per-boundary group commit plus separate PostgreSQL pools for writes,
 
 | Variable | Default | Description |
 | --- |---------| --- |
-| `ORISUN_PG_LISTEN_ENABLED` | `true`  | Use PostgreSQL `LISTEN/NOTIFY` wake-ups. When disabled, subscriptions rely on their idle watchdogs. Subscription idle watchdogs also publish hints after notification silence; healthy NATS is required. |
 | `ORISUN_PG_WRITE_MAX_OPEN_CONNS` | `25`    | Write pool open-connection cap. |
 | `ORISUN_PG_WRITE_MAX_IDLE_CONNS` | `10`    | Write pool idle-connection cap. |
 | `ORISUN_PG_WRITE_CONN_MAX_IDLE_TIME` | `5m`    | Write pool idle lifetime. |

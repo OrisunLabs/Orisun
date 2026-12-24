@@ -11,7 +11,7 @@ Start with the symptom table, then use the focused sections below.
 | `ALREADY_EXISTS` | Expected CCC conflict; re-query context and retry only if the command is still valid. |
 | Boundary stays `PROVISIONING` or becomes `FAILED` | Inspect `Admin/GetBoundary.last_error`, placement, backend connectivity, and provisioning retry logs. |
 | Slow criteria queries | Missing JSON field indexes for the selected backend. |
-| Subscription lag | Backend query cost, handler/checkpoint progress, NATS health, idle threshold, and relay lease ownership. |
+| Subscription lag | Backend query cost, handler/checkpoint progress, NATS health and connectivity between nodes, and idle threshold. |
 | Duplicate delivery | Expected when resuming from an application checkpoint that trails delivered events; deduplicate by event `position` or by a domain ID carried in event data. |
 | Cluster instability | NATS quorum, routes, unique ports, persistent store directories. |
 
@@ -70,7 +70,7 @@ Boundary notifications are hints. If lag persists:
 1. Check the backend is reachable and the subscription query can read its stable ascending prefix.
 2. Check handler latency and application/projector checkpoint progress.
 3. Check `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` and backend read-pool contention.
-4. Check NATS health and the notification relay lease owner for latency improvements.
+4. Check NATS health, and that nodes sharing a database share a NATS cluster.
 
 Publisher checkpoints and legacy event-stream retention no longer control
 subscription delivery. Healthy NATS is required for live delivery. Idle watchdog hints recover missed
