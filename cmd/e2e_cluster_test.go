@@ -11,11 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OrisunLabs/Orisun/internal/postgrestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
@@ -24,7 +22,7 @@ import (
 
 type ClusterTestSuite struct {
 	ctx               context.Context
-	postgresContainer *postgres.PostgresContainer
+	postgresContainer *postgrestest.Server
 	nodes             []*ClusterNode
 	postgresHost      string
 	postgresPort      string
@@ -50,26 +48,14 @@ func setupClusterTest(t *testing.T) *ClusterTestSuite {
 	}
 
 	// Start PostgreSQL container
-	postgresContainer, err := postgres.RunContainer(ctx,
-		testcontainers.WithImage("postgres:15-alpine"),
-		postgres.WithDatabase("orisun"),
-		postgres.WithUsername("postgres"),
-		postgres.WithPassword("postgres"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(60*time.Second),
-		),
-	)
+	server, err := postgrestest.Start(ctx, postgrestest.Config{
+		Image: "postgres:15-alpine", User: "postgres", Password: "postgres", Database: "orisun",
+		Cmd: []string{"postgres", "-c", "fsync=off"},
+	})
 	require.NoError(t, err)
-	suite.postgresContainer = postgresContainer
-
-	// Get PostgreSQL connection details
-	host, err := postgresContainer.Host(ctx)
-	require.NoError(t, err)
-	suite.postgresHost = host
-
-	port, err := postgresContainer.MappedPort(ctx, "5432/tcp")
-	require.NoError(t, err)
-	suite.postgresPort = port.Port()
+	suite.postgresContainer = server
+	suite.postgresHost = server.Host
+	suite.postgresPort = server.Port
 
 	// Create 3 cluster nodes (minimum for JetStream quorum)
 	suite.nodes = make([]*ClusterNode, 3)
