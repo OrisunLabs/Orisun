@@ -67,7 +67,8 @@ Each release publishes standalone binaries for Linux, macOS, and Windows. Use th
 
 | Asset pattern | Backend |
 | --- | --- |
-| `orisun-pg-<os>-<arch>` | PostgreSQL |
+| `orisun-pg-<os>-<arch>` | PostgreSQL, single node |
+| `orisun-pg-cluster-<os>-<arch>` | PostgreSQL cluster |
 | `orisun-sqlite-<os>-<arch>` | SQLite only |
 
 Linux and macOS binaries should be marked executable after download:
@@ -82,9 +83,11 @@ The release workflow publishes the same tags to Docker Hub (`orisunlabs/orisun`)
 
 | Tag | Backend |
 | --- | --- |
-| `orisunlabs/orisun:pg` | PostgreSQL |
+| `orisunlabs/orisun:pg` | PostgreSQL, single node |
+| `orisunlabs/orisun:pg-cluster` | PostgreSQL cluster |
 | `orisunlabs/orisun:sqlite` | SQLite only |
-| `orisunlabs/orisun:<version>-pg` | PostgreSQL release version |
+| `orisunlabs/orisun:<version>-pg` | PostgreSQL release version, single node |
+| `orisunlabs/orisun:<version>-pg-cluster` | PostgreSQL cluster release version |
 | `orisunlabs/orisun:<version>-sqlite` | SQLite-only release version |
 
 Use the same suffixes with `ghcr.io/orisunlabs/orisun` when you prefer GHCR.

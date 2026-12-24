@@ -12,12 +12,9 @@ services:
       - ORISUN_PG_PORT=5432
       - ORISUN_PG_ADMIN_SCHEMA=admin
       - ORISUN_ADMIN_BOUNDARY=orisun_admin
-      - ORISUN_NATS_STORE_DIR=/var/lib/orisun/data
       - ORISUN_LOGGING_LEVEL=INFO
       - ORISUN_ADMIN_USERNAME=admin
       - ORISUN_ADMIN_PASSWORD=changeit
-    volumes:
-      - orisun-data:/var/lib/orisun/data
     depends_on:
       - postgres
     restart: unless-stopped
@@ -36,4 +33,3 @@ services:
 
 volumes:
   postgres-data:
-  orisun-data:

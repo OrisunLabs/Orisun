@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	natsgo "github.com/nats-io/nats.go"
 	"net"
 	"strconv"
 	"sync"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -65,17 +63,9 @@ func setupBenchmarkPoolsWithSynchronous(b testing.TB, synchronous string) (*Sqli
 	}
 }
 
-type benchFakeJetStream struct {
-	jetstream.JetStream
-}
+type benchCoordinator struct{ orisun.Coordinator }
 
-func (benchFakeJetStream) CreateOrUpdateStream(context.Context, jetstream.StreamConfig) (jetstream.Stream, error) {
-	return nil, nil
-}
-
-func (benchFakeJetStream) Publish(context.Context, string, []byte, ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
-	return &jetstream.PubAck{}, nil
-}
+func (benchCoordinator) PublishCommitHint(string) error { return nil }
 
 func BenchmarkSqlite_GroupCommitBatchSize(b *testing.B) {
 	for _, batchSize := range []int{1, 128, 512, 1024} {
@@ -261,10 +251,9 @@ func BenchmarkSqlite_EventStoreBurst10000(b *testing.B) {
 		logger, err := logging.ZapLogger("warn")
 		require.NoError(b, err)
 		server := orisun.NewEventStoreServer(
-			benchFakeJetStream{},
+			benchCoordinator{},
 			saver,
 			getter,
-			nil,
 			nil,
 			logger,
 		)
@@ -329,10 +318,9 @@ func BenchmarkSqlite_GRPCEventStoreBurst10000(b *testing.B) {
 		logger, err := logging.ZapLogger("warn")
 		require.NoError(b, err)
 		eventStore := orisun.NewEventStoreServer(
-			benchFakeJetStream{},
+			benchCoordinator{},
 			saver,
 			getter,
-			nil,
 			nil,
 			logger,
 		)
@@ -435,10 +423,9 @@ func newBenchmarkEventStoreServer(b *testing.B, saver *SqliteSaveEvents, getter 
 	logger, err := logging.ZapLogger("warn")
 	require.NoError(b, err)
 	domain := orisun.NewEventStoreServer(
-		benchFakeJetStream{},
+		benchCoordinator{},
 		saver,
 		getter,
-		nil,
 		nil,
 		logger,
 	)
@@ -632,7 +619,7 @@ func startBenchmarkNotificationRelay(b *testing.B, ctx context.Context, signalPr
 	b.Helper()
 	logger, err := logging.ZapLogger("warn")
 	require.NoError(b, err)
-	manager := orisun.StartNotificationRelays(ctx, benchNotificationPublisher{}, signalProvider, logger)
+	manager := orisun.StartNotificationRelays(ctx, benchCoordinator{}, signalProvider, logger)
 	require.NoError(b, manager.StartBoundary(benchBoundary))
 	return manager
 }
@@ -1008,9 +995,3 @@ func BenchmarkSqlite_GetEventsPacked(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "gets/sec")
 }
-
-type benchNotificationPublisher struct{}
-
-func (benchNotificationPublisher) Publish(string, []byte) error { return nil }
-
-func (benchFakeJetStream) Conn() *natsgo.Conn { return nil }

@@ -76,7 +76,7 @@ func TestMemoryRuntimeConsistencyOrderingAndCheckpoints(t *testing.T) {
 	require.NoError(t, err)
 	cfg := config.SqliteConfig{InMemory: true, Dir: filepath.Join(t.TempDir(), "unused")}
 	start := func() *DatabaseRuntime {
-		r, err := InitializeSqliteDatabaseRuntimeWithLockProvider(ctx, cfg, config.AdminConfig{Boundary: "admin"}, provisioningTestLock{}, logger)
+		r, err := InitializeSqliteDatabaseRuntime(ctx, cfg, config.AdminConfig{Boundary: "admin"}, logger)
 		require.NoError(t, err)
 		return r
 	}

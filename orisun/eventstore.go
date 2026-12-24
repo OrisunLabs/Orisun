@@ -20,19 +20,15 @@ import (
 	coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/logging"
-
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 type EventStore struct {
-	js                        jetstream.JetStream
-	saveEventsFn              EventsSaver
-	getEventsFn               EventsRetriever
-	lockProvider              LockProvider
-	indexManager              BoundaryIndexManager
-	logger                    logging.Logger
-	subscriptionIdleThreshold time.Duration
-	metrics                   atomic.Pointer[eventStoreMetrics]
+	coordinator  Coordinator
+	saveEventsFn EventsSaver
+	getEventsFn  EventsRetriever
+	indexManager BoundaryIndexManager
+	logger       logging.Logger
+	metrics      atomic.Pointer[eventStoreMetrics]
 
 	boundaryStateMu           sync.RWMutex
 	enforceBoundaryActivation bool
@@ -40,23 +36,20 @@ type EventStore struct {
 }
 
 func NewEventStoreServer(
-	js jetstream.JetStream,
+	coordinator Coordinator,
 	saveEventsFn EventsSaver,
 	getEventsFn EventsRetriever,
-	lockProvider LockProvider,
 	indexManager BoundaryIndexManager,
 	logger logging.Logger,
 ) *EventStore {
 
 	store := &EventStore{
-		js:                        js,
-		saveEventsFn:              saveEventsFn,
-		getEventsFn:               getEventsFn,
-		lockProvider:              lockProvider,
-		indexManager:              indexManager,
-		logger:                    logger,
-		activeBoundaries:          make(map[string]struct{}),
-		subscriptionIdleThreshold: defaultSubscriptionIdleThreshold,
+		coordinator:      coordinator,
+		saveEventsFn:     saveEventsFn,
+		getEventsFn:      getEventsFn,
+		indexManager:     indexManager,
+		logger:           logger,
+		activeBoundaries: make(map[string]struct{}),
 	}
 	return store
 }
@@ -126,9 +119,9 @@ func (s *EventStore) RequireBoundaryActive(boundary string) error {
 	return nil
 }
 
-// EnsureBoundary validates a boundary. Core NATS subjects require no provisioning.
+// EnsureBoundary validates a boundary. Coordination requires no provisioning.
 func (s *EventStore) EnsureBoundary(ctx context.Context, boundary string) error {
-	if s == nil || s.js == nil {
+	if s == nil || s.coordinator == nil {
 		return fmt.Errorf("event store is not configured")
 	}
 	if err := boundarymodel.ValidateName(boundary); err != nil {
@@ -591,24 +584,21 @@ func InitializeEventStore(
 	config c.AppConfig,
 	saveEvents EventsSaver,
 	getEvents EventsRetriever,
-	lockProvider LockProvider,
 	indexManager BoundaryIndexManager,
-	js jetstream.JetStream,
+	coordinator Coordinator,
 	logger logging.Logger) *EventStore {
 
 	logger.Info("Initializing EventStore")
 	eventStore := NewEventStoreServer(
-		js,
+		coordinator,
 		saveEvents,
 		getEvents,
-		lockProvider,
 		indexManager,
 		logger,
 	)
 	if err := eventStore.EnsureBoundary(ctx, config.Admin.Boundary); err != nil {
 		logger.Fatalf("failed to validate admin boundary %s: %v", config.Admin.Boundary, err)
 	}
-	eventStore.subscriptionIdleThreshold = config.SubscriptionIdleThreshold
 	logger.Info("EventStore initialized")
 
 	return eventStore

@@ -15,7 +15,7 @@ with `ORISUN_BACKEND` or by using a backend-specific binary or Docker image.
 
 ## PostgreSQL
 
-PostgreSQL is the clustered backend. Multiple Orisun nodes can share one database. Each node publishes NATS wake-up hints for its own commits, so nodes that share a database must also share a NATS cluster to wake each other's subscriptions promptly. Writes also take a short per-boundary advisory lock while drawing public positions and committing, which preserves commit-ordered positions across concurrent writers.
+PostgreSQL runs as a single node with `orisun-pg`, or as several nodes sharing one database with `orisun-pg-cluster`. Cluster nodes coordinate through NATS; see [Clustered PostgreSQL](../operations/deployment#clustered-postgresql). Writes also take a short per-boundary advisory lock while drawing public positions and committing, which preserves commit-ordered positions across concurrent writers.
 
 PostgreSQL stores:
 
@@ -52,7 +52,6 @@ SQLite creates one event-log database file and one metadata database file per bo
 ```bash
 ORISUN_BACKEND=sqlite
 ORISUN_SQLITE_DIR=/var/lib/orisun/sqlite
-ORISUN_NATS_CLUSTER_ENABLED=false
 ```
 
 Use `ORISUN_SQLITE_SYNCHRONOUS=FULL` for production durability. `FULL` is the
@@ -62,7 +61,7 @@ fsync until checkpointing, so an OS crash or power loss can lose commits that
 callers already saw as successful. Choose `NORMAL` only when that durability
 window is acceptable for the deployment.
 
-SQLite is rejected at startup when NATS clustering is enabled. There must be exactly one active Orisun writer node.
+SQLite does not use NATS, and startup rejects clustering settings. There must be exactly one active Orisun writer node.
 
 Choose SQLite when a single active node is acceptable and simplicity matters. It is a production single-node backend, not a reduced local-development mode. For throughput, durability, and failover options such as boundary sharding, Litestream, and LiteFS, see [Scaling SQLite](../operations/deployment#scaling-sqlite).
 

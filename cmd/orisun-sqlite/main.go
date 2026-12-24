@@ -7,12 +7,12 @@ import (
 	"runtime"
 
 	c "github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/local"
 	l "github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/server"
 	sqlitebackend "github.com/OrisunLabs/Orisun/sqlite"
 	"github.com/common-nighthawk/go-figure"
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 func main() {
@@ -24,8 +24,8 @@ func main() {
 		logger.Fatalf("orisun-sqlite only supports ORISUN_BACKEND=sqlite, got %q", config.Backend.Type)
 	}
 	config.Backend.Type = "sqlite"
-	if config.Nats.Cluster.Enabled {
-		logger.Fatal("orisun-sqlite does not support ORISUN_NATS_CLUSTER_ENABLED=true")
+	if err := config.RequireSingleNode("orisun-sqlite", "run orisun-pg-cluster for a cluster, or remove the setting"); err != nil {
+		logger.Fatal(err)
 	}
 	if !config.Sqlite.InMemory && config.Sqlite.Dir == "" {
 		logger.Fatal("orisun-sqlite requires ORISUN_SQLITE_DIR")
@@ -35,15 +35,18 @@ func main() {
 	myFigure := figure.NewColorFigure("Orisun SQLite", "isometric1", "cyan", true)
 	appLogger.Infof("\n%s", myFigure.String())
 
-	server.Run(context.Background(), config, appLogger, initializeBackend)
+	server.Run(context.Background(), config, appLogger, initializeCoordination, initializeBackend)
 }
 
-func initializeBackend(ctx context.Context, config c.AppConfig, js jetstream.JetStream, logger l.Logger) (server.Backend, error) {
+func initializeCoordination(_ context.Context, config c.AppConfig, _ l.Logger) (server.Coordination, error) {
+	return local.NewCoordinator(config.SubscriptionIdleThreshold)
+}
+
+func initializeBackend(ctx context.Context, config c.AppConfig, logger l.Logger) (server.Backend, error) {
 	runtime, err := sqlitebackend.InitializeSqliteDatabaseRuntime(
 		ctx,
 		config.Sqlite,
 		config.Admin,
-		js,
 		logger,
 	)
 	if err != nil {
@@ -53,7 +56,6 @@ func initializeBackend(ctx context.Context, config c.AppConfig, js jetstream.Jet
 	return server.Backend{
 		SaveEvents:        runtime.SaveEvents,
 		GetEvents:         runtime.GetEvents,
-		LockProvider:      runtime.LockProvider,
 		AdminDB:           runtime.AdminDB,
 		SignalProvider:    runtime.SignalProvider,
 		ProvisionBoundary: runtime.ProvisionBoundary,

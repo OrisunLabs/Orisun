@@ -26,7 +26,7 @@
     <rect width="180" height="74" rx="8" fill="#C7872D"/>
     <text x="34" y="44" fill="#1F1608" font-family="Inter, Arial, sans-serif" font-size="20" font-weight="900">Storage</text>
     <rect y="96" width="180" height="74" rx="8" fill="#CA6347"/>
-    <text x="30" y="140" fill="#FFF7F4" font-family="Inter, Arial, sans-serif" font-size="20" font-weight="900">NATS hints</text>
+    <text x="30" y="140" fill="#FFF7F4" font-family="Inter, Arial, sans-serif" font-size="20" font-weight="900">Commit hints</text>
   </g>
   <g transform="translate(264 450)">
     <rect width="672" height="54" rx="8" fill="#162A26" stroke="#24413A"/>

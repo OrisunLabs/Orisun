@@ -114,7 +114,7 @@ func TestEventStoreAdapterTranslatesStatusAtGRPCBoundary(t *testing.T) {
 		t.Fatalf("logger: %v", err)
 	}
 	eventStore := orisun.NewEventStoreServer(
-		nil, codedErrorSaver{}, nil, nil, nil,
+		nil, codedErrorSaver{}, nil, nil,
 		logger,
 	)
 
@@ -138,7 +138,7 @@ func TestEventStoreAdapterMapsSaveRequestAndResponse(t *testing.T) {
 	}
 	saver := &mappingSaver{}
 	store := orisun.NewEventStoreServer(
-		nil, saver, nil, nil, nil,
+		nil, saver, nil, nil,
 		logger,
 	)
 	response, err := AdaptEventStore(store).SaveEventsV2(t.Context(), &SaveEventsV2Request{
@@ -168,7 +168,7 @@ func TestEventStoreAdapterMapsSaveEventsV2Observations(t *testing.T) {
 	}
 	saver := &mappingSaver{}
 	adapter := AdaptEventStore(orisun.NewEventStoreServer(
-		nil, saver, nil, nil, nil, logger,
+		nil, saver, nil, nil, logger,
 	))
 
 	response, err := adapter.SaveEventsV2(t.Context(), &SaveEventsV2Request{
@@ -205,7 +205,7 @@ func TestEventStoreAdapterMapsReadAndLatestResponses(t *testing.T) {
 	created := time.Date(2026, time.July, 23, 10, 0, 0, 123, time.UTC)
 	retriever := &mappingRetriever{created: created}
 	store := orisun.NewEventStoreServer(
-		nil, nil, retriever, nil, nil,
+		nil, nil, retriever, nil,
 		logger,
 	)
 	adapter := AdaptEventStore(store)
@@ -312,7 +312,7 @@ func TestEventStoreAdapterMapsIndexInventory(t *testing.T) {
 		State:      orisun.BoundaryIndexStateBuilding,
 	}}}
 	store := orisun.NewEventStoreServer(
-		nil, nil, nil, nil, manager,
+		nil, nil, nil, manager,
 		logger,
 	)
 	adapter := AdaptEventStore(store)

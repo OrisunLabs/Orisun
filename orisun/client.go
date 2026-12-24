@@ -7,56 +7,33 @@ import (
 	"fmt"
 
 	coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/OrisunLabs/Orisun/logging"
 )
 
 // OrisunServer provides a high-level interface to interact with the Orisun event store
 type OrisunServer struct {
-	eventStore   *EventStore
-	saveEvents   EventsSaver
-	getEvents    EventsRetriever
-	lockProvider LockProvider
-	logger       logging.Logger
-	js           jetstream.JetStream
+	eventStore *EventStore
+	saveEvents EventsSaver
+	getEvents  EventsRetriever
+	logger     logging.Logger
 }
 
-// NewOrisunServer creates a new Orisun client with the provided configuration
+// NewOrisunServer creates an embedded server over a backend and a coordinator.
 func NewOrisunServer(
-	ctx context.Context,
 	saveEvents EventsSaver,
 	getEvents EventsRetriever,
-	lockProvider LockProvider,
-	js jetstream.JetStream,
+	coordinator Coordinator,
 	logger logging.Logger,
 ) (*OrisunServer, error) {
-
-	if lockProvider == nil {
-		var err error = nil
-		lockProvider, err = NewJetStreamLockProvider(ctx, js, logger)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create lock provider: %w", err)
-		}
+	if coordinator == nil {
+		return nil, fmt.Errorf("coordinator is required")
 	}
-
-	// Initialize event store
-	eventStore := NewEventStoreServer(
-		js,
-		saveEvents,
-		getEvents,
-		lockProvider,
-		nil,
-		logger,
-	)
-
 	return &OrisunServer{
-		eventStore:   eventStore,
-		saveEvents:   saveEvents,
-		getEvents:    getEvents,
-		lockProvider: lockProvider,
-		logger:       logger,
-		js:           js,
+		eventStore: NewEventStoreServer(coordinator, saveEvents, getEvents, nil, logger),
+		saveEvents: saveEvents,
+		getEvents:  getEvents,
+		logger:     logger,
 	}, nil
 }
 

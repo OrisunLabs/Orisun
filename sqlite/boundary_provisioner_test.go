@@ -13,23 +13,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type provisioningTestLock struct{}
-
-func (provisioningTestLock) AcquireLock(ctx context.Context, _ string) (orisun.LockLease, error) {
-	return testContextLease{ctx: ctx}, nil
-}
-
 func TestSqliteBoundaryProvisionerMakesBoundaryAvailableToRuntime(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	dir := t.TempDir()
 	logger, err := logging.ZapLogger("error")
 	require.NoError(t, err)
-	runtime, err := InitializeSqliteDatabaseRuntimeWithLockProvider(
+	runtime, err := InitializeSqliteDatabaseRuntime(
 		ctx,
 		config.SqliteConfig{Dir: dir, Synchronous: "FULL"},
 		config.AdminConfig{Boundary: "admin"},
-		provisioningTestLock{},
 		logger,
 	)
 	require.NoError(t, err)
@@ -89,14 +82,3 @@ func TestSqliteBoundaryProvisionerRejectsNamespaceMismatch(t *testing.T) {
 	})
 	require.Error(t, err)
 }
-
-type testContextLease struct{ ctx context.Context }
-
-func (l testContextLease) Context() context.Context { return l.ctx }
-func (l testContextLease) Check(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return l.ctx.Err()
-}
-func (l testContextLease) Release() {}

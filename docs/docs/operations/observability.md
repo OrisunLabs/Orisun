@@ -37,9 +37,10 @@ The response is `NOT_SERVING` while the gRPC server is being prepared and
 registration, and listener creation have succeeded. Cancellation of the
 server context changes all registered statuses back to `NOT_SERVING`.
 
-After startup, Orisun probes JetStream and durable storage every five seconds.
-The JetStream probe makes a control-plane round trip; the storage probe performs
-a read-only query against the admin boundary. A failed probe changes the whole
+After startup, Orisun probes coordination and durable storage every five seconds.
+On PostgreSQL, the coordination probe checks the server's
+[database claim](./deployment#one-server-per-database); in a cluster it also makes
+a JetStream control-plane round trip. The storage probe performs a read-only query against the admin boundary. A failed probe changes the whole
 server plus the EventStore and Admin service statuses to `NOT_SERVING`.
 Readiness returns to `SERVING` automatically when both probes recover.
 

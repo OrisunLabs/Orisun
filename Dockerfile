@@ -44,6 +44,7 @@ RUN FINAL_OS=${TARGETOS:-${TARGET_OS}} && \
     FINAL_ARCH=${TARGETARCH:-${TARGET_ARCH}} && \
     case "$FLAVOR" in \
       pg|postgres) BINARY_NAME="orisun-pg-$FINAL_OS-$FINAL_ARCH" ;; \
+      pg-cluster) BINARY_NAME="orisun-pg-cluster-$FINAL_OS-$FINAL_ARCH" ;; \
       sqlite) BINARY_NAME="orisun-sqlite-$FINAL_OS-$FINAL_ARCH" ;; \
       *) echo "Unknown FLAVOR=$FLAVOR" && exit 1 ;; \
     esac && \
@@ -74,6 +75,7 @@ RUN FINAL_OS=${TARGETOS:-${TARGET_OS}} && \
     FINAL_ARCH=${TARGETARCH:-${TARGET_ARCH}} && \
     case "$FLAVOR" in \
       pg|postgres) BINARY_NAME="orisun-pg-$FINAL_OS-$FINAL_ARCH" ;; \
+      pg-cluster) BINARY_NAME="orisun-pg-cluster-$FINAL_OS-$FINAL_ARCH" ;; \
       sqlite) BINARY_NAME="orisun-sqlite-$FINAL_OS-$FINAL_ARCH" ;; \
       *) echo "Unknown FLAVOR=$FLAVOR" && exit 1 ;; \
     esac && \

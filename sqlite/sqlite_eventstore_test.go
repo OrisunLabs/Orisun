@@ -409,7 +409,7 @@ func TestSavePrepared_ValidatesEveryQueryObservation(t *testing.T) {
 	}
 
 	api := grpcapi.AdaptEventStore(eventstore.NewEventStoreServer(
-		nil, saver, nil, nil, nil, logger,
+		nil, saver, nil, nil, logger,
 	))
 	rpcConsistency := []*grpcapi.ConsistencyObservation{
 		{

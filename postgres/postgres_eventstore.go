@@ -20,7 +20,6 @@ import (
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/lib/pq"
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 // insertEventRequestsSQL calls the boundary's own write function, installed by
@@ -957,7 +956,6 @@ func scanPostgresBoundaryIndex(row postgresIndexScanner) (eventstore.BoundaryInd
 type DatabaseRuntime struct {
 	SaveEvents        eventstore.EventsSaver
 	GetEvents         eventstore.EventsRetriever
-	LockProvider      eventstore.LockProvider
 	AdminDB           common.DB
 	SignalProvider    func(string) eventstore.EventSignal
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
@@ -968,19 +966,9 @@ func InitializePostgresDatabaseRuntime(
 	ctx context.Context,
 	postgresDBConfig config.PostgresDBConfig,
 	adminConfig config.AdminConfig,
-	js jetstream.JetStream,
 	logger logging.Logger,
 ) *DatabaseRuntime {
-	// Create database connection string
-	connStr := fmt.Sprintf(
-		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
-		postgresDBConfig.Host,
-		postgresDBConfig.Port,
-		postgresDBConfig.User,
-		postgresDBConfig.Password,
-		postgresDBConfig.Name,
-		postgresDBConfig.SSLMode,
-	)
+	connStr := connectionString(postgresDBConfig)
 
 	// Create write database pool (optimized for write operations)
 	writeDB, err := sql.Open("pgx", connStr)
@@ -1090,11 +1078,6 @@ func InitializePostgresDatabaseRuntime(
 	notifier := eventstore.NewCommitNotifier(0)
 	saveEvents.notifier = notifier
 	getEvents := NewPostgresGetEventsWithRegistry(readDB, logger, boundaryRegistry)
-	lockProvider, err := eventstore.NewJetStreamLockProvider(ctx, js, logger)
-	if err != nil {
-		logger.Fatalf("Failed to create lock provider: %v", err)
-	}
-	// lockProvider := postgres.NewPGLockProvider(db, AppLogger)
 	// Use admin pool for admin operations (user management)
 	adminDB := NewPostgresAdminDBWithRegistry(
 		adminDBPool,
@@ -1109,7 +1092,6 @@ func InitializePostgresDatabaseRuntime(
 	return &DatabaseRuntime{
 		SaveEvents:        saveEvents,
 		GetEvents:         getEvents,
-		LockProvider:      lockProvider,
 		AdminDB:           adminDB,
 		SignalProvider:    notifier.Signal,
 		ProvisionBoundary: provisioner.ProvisionBoundary,

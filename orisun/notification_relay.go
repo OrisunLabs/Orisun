@@ -12,21 +12,16 @@ import (
 	"github.com/OrisunLabs/Orisun/logging"
 )
 
-// GetNotificationSubjectName identifies transient boundary change hints.
-func GetNotificationSubjectName(boundary string) string {
-	return "ORISUN_NOTIFICATIONS___" + boundary + ".changed.v1"
-}
+type commitHintPublisher interface{ PublishCommitHint(boundary string) error }
 
-type notificationPublisher interface{ Publish(string, []byte) error }
-
-// BoundaryNotificationManager forwards this process's commit signals to NATS,
-// which reaches subscriptions on every node. Every process relays only its own
+// BoundaryNotificationManager forwards this process's commit signals to the
+// coordinator, which wakes subscriptions on every process it reaches. Every process relays only its own
 // commits, so relays need no coordination. The manager deliberately has no
 // event retriever or publisher-checkpoint dependency.
 type BoundaryNotificationManager struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
-	conn           notificationPublisher
+	hints          commitHintPublisher
 	signalProvider func(string) EventSignal
 	logger         logging.Logger
 	mu             sync.Mutex
@@ -35,13 +30,13 @@ type BoundaryNotificationManager struct {
 	wg             sync.WaitGroup
 }
 
-func StartNotificationRelays(ctx context.Context, conn notificationPublisher, signalProvider func(string) EventSignal, logger logging.Logger) *BoundaryNotificationManager {
+func StartNotificationRelays(ctx context.Context, hints commitHintPublisher, signalProvider func(string) EventSignal, logger logging.Logger) *BoundaryNotificationManager {
 	relayCtx, cancel := context.WithCancel(ctx)
-	return &BoundaryNotificationManager{ctx: relayCtx, cancel: cancel, conn: conn, signalProvider: signalProvider, logger: logger, running: make(map[string]struct{})}
+	return &BoundaryNotificationManager{ctx: relayCtx, cancel: cancel, hints: hints, signalProvider: signalProvider, logger: logger, running: make(map[string]struct{})}
 }
 
 func (m *BoundaryNotificationManager) StartBoundary(boundary string) error {
-	if m == nil || m.ctx == nil || m.conn == nil || m.signalProvider == nil || m.logger == nil {
+	if m == nil || m.ctx == nil || m.hints == nil || m.signalProvider == nil || m.logger == nil {
 		return fmt.Errorf("boundary notification manager is not configured")
 	}
 	if err := boundarymodel.ValidateName(boundary); err != nil {
@@ -64,7 +59,7 @@ func (m *BoundaryNotificationManager) StartBoundary(boundary string) error {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		_ = relayBoundaryNotifications(m.ctx, m.conn, boundary, signal, m.logger)
+		_ = relayBoundaryNotifications(m.ctx, m.hints, boundary, signal, m.logger)
 	}()
 	return nil
 }
@@ -79,14 +74,14 @@ func (m *BoundaryNotificationManager) Stop() {
 }
 
 // relayBoundaryNotifications runs until its context ends.
-func relayBoundaryNotifications(ctx context.Context, conn notificationPublisher, boundary string, signal EventSignal, logger logging.Logger) error {
+func relayBoundaryNotifications(ctx context.Context, hints commitHintPublisher, boundary string, signal EventSignal, logger logging.Logger) error {
 	defer signal.Stop()
 	backoff := Backoff{Base: 100 * time.Millisecond, Max: 2 * time.Second}
 	for {
 		// Publish once immediately on startup, then once per coalesced signal.
 		// Retain pending work across publish failures without touching storage.
 		for {
-			err := conn.Publish(GetNotificationSubjectName(boundary), nil)
+			err := hints.PublishCommitHint(boundary)
 			if err == nil {
 				backoff.Reset()
 				break

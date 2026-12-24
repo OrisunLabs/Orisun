@@ -64,24 +64,22 @@ image tag for a deployed release.
 | Backend | Best for | Multi-node | Binary | Docker Hub image | GHCR image |
 | --- | --- | --- | --- | --- | --- |
 | SQLite | Embedded apps, edge services, development, single-node production | No | `orisun-sqlite` | `orisunlabs/orisun:sqlite` | `ghcr.io/orisunlabs/orisun:sqlite` |
-| PostgreSQL | Clustered deployments, larger datasets, shared database platforms | Yes | `orisun-pg` | `orisunlabs/orisun:pg` | `ghcr.io/orisunlabs/orisun:pg` |
+| PostgreSQL, single node | Larger datasets, shared database platforms | No | `orisun-pg` | `orisunlabs/orisun:pg` | `ghcr.io/orisunlabs/orisun:pg` |
+| PostgreSQL cluster | Several Orisun nodes on one database | Yes | `orisun-pg-cluster` | `orisunlabs/orisun:pg-cluster` | `ghcr.io/orisunlabs/orisun:pg-cluster` |
 
-Both backends expose the same EventStore and Admin gRPC APIs.
+Every binary exposes the same EventStore and Admin gRPC APIs.
 
-## Choose NATS mode
+## Single node or cluster
 
-Orisun starts embedded NATS with JetStream enabled by default. Core NATS carries
-subscription wake-ups; JetStream provides leases and admin messaging. That is the simplest path for local development, standalone binaries, containers, and embedded Go services.
+`orisun-sqlite` and `orisun-pg` run as a single node and contain no NATS server.
+`orisun-pg-cluster` runs one node of a cluster and coordinates through NATS,
+either embedded in each node or your own JetStream-enabled server. See
+[Clustered PostgreSQL](./operations/deployment#clustered-postgresql).
 
-If you already operate a JetStream-enabled NATS server, set `ORISUN_NATS_URL`:
-
-```bash
-ORISUN_NATS_URL=nats://localhost:4222
-```
-
-Embedded Go callers can also use Orisun's in-process NATS connection and JetStream handles directly, or pass caller-owned NATS handles. See [Go Embedding](./embedding/go#postgresql-embedding).
-
-SQLite is single-node only. Keep `ORISUN_NATS_CLUSTER_ENABLED=false` for SQLite deployments.
+The single-node binaries refuse to start when `ORISUN_NATS_CLUSTER_ENABLED=true`
+or `ORISUN_NATS_URL` is set, and `orisun-pg-cluster` refuses to start when neither
+is. You can move between `orisun-pg` and `orisun-pg-cluster` at any time without
+changing stored data: stop every node, then start the other binary.
 
 ### When to choose SQLite
 
@@ -89,7 +87,7 @@ Choose SQLite when one active Orisun node is enough and operational simplicity m
 
 ### When to choose PostgreSQL
 
-Choose PostgreSQL when you need multiple Orisun nodes, want database-level operational tooling, or expect the event log to grow beyond a single-node operational profile.
+Choose PostgreSQL when you need multiple Orisun nodes, now or later, want database-level operational tooling, or expect the event log to grow beyond a single-node operational profile.
 
 ## Install a binary
 
@@ -97,7 +95,8 @@ Download a release asset for your OS, architecture, and backend from [GitHub Rel
 
 | Binary | Includes |
 | --- | --- |
-| `orisun-pg-<os>-<arch>` | PostgreSQL |
+| `orisun-pg-<os>-<arch>` | PostgreSQL, single node |
+| `orisun-pg-cluster-<os>-<arch>` | PostgreSQL, one node of a cluster |
 | `orisun-sqlite-<os>-<arch>` | SQLite only |
 
 For example, on Linux amd64:
@@ -129,12 +128,10 @@ cp "./build/orisun-pg-$(go env GOOS)-$(go env GOARCH)" ./orisun-pg
 SQLite is the fastest way to start a local or single-node Orisun server without a separate database.
 
 ```bash
-mkdir -p ./data/orisun/sqlite ./data/orisun/nats
+mkdir -p ./data/orisun/sqlite
 
 ORISUN_BACKEND=sqlite \
 ORISUN_SQLITE_DIR=./data/orisun/sqlite \
-ORISUN_NATS_STORE_DIR=./data/orisun/nats \
-ORISUN_NATS_CLUSTER_ENABLED=false \
 ORISUN_ADMIN_BOUNDARY=orisun_admin \
 ORISUN_ADMIN_USERNAME=admin \
 ORISUN_ADMIN_PASSWORD=changeit \
@@ -161,7 +158,6 @@ ORISUN_PG_ADMIN_SCHEMA=admin \
 ORISUN_ADMIN_BOUNDARY=orisun_admin \
 ORISUN_ADMIN_USERNAME=admin \
 ORISUN_ADMIN_PASSWORD=changeit \
-ORISUN_NATS_STORE_DIR=./data/orisun/nats \
 ./orisun-pg
 ```
 
@@ -176,8 +172,6 @@ services:
     environment:
       ORISUN_BACKEND: sqlite
       ORISUN_SQLITE_DIR: /var/lib/orisun/sqlite
-      ORISUN_NATS_STORE_DIR: /var/lib/orisun/nats
-      ORISUN_NATS_CLUSTER_ENABLED: "false"
       ORISUN_ADMIN_BOUNDARY: orisun_admin
       ORISUN_ADMIN_USERNAME: admin
       ORISUN_ADMIN_PASSWORD: changeit
@@ -224,22 +218,18 @@ services:
       ORISUN_PG_PASSWORD: password@1
       ORISUN_PG_NAME: orisun
       ORISUN_PG_ADMIN_SCHEMA: admin
-      ORISUN_NATS_STORE_DIR: /var/lib/orisun/nats
       ORISUN_ADMIN_BOUNDARY: orisun_admin
       ORISUN_ADMIN_USERNAME: admin
       ORISUN_ADMIN_PASSWORD: changeit
     ports:
       - "5005:5005"
       - "8991:8991"
-    volumes:
-      - orisun-data:/var/lib/orisun
     depends_on:
       - postgres
     restart: unless-stopped
 
 volumes:
   postgres-data:
-  orisun-data:
 ```
 
 Start the stack:
@@ -346,16 +336,19 @@ Binary assets are attached to each GitHub release:
 
 | Asset | Backend |
 | --- | --- |
-| `orisun-pg-linux-amd64`, `orisun-pg-darwin-arm64`, ... | PostgreSQL |
+| `orisun-pg-linux-amd64`, `orisun-pg-darwin-arm64`, ... | PostgreSQL, single node |
+| `orisun-pg-cluster-linux-amd64`, `orisun-pg-cluster-darwin-arm64`, ... | PostgreSQL cluster |
 | `orisun-sqlite-linux-amd64`, `orisun-sqlite-darwin-arm64`, ... | SQLite only |
 
 Docker images are published to Docker Hub and GitHub Container Registry with the same backend flavor tags:
 
 | Tag | Backend |
 | --- | --- |
-| `orisunlabs/orisun:pg` | PostgreSQL |
+| `orisunlabs/orisun:pg` | PostgreSQL, single node |
+| `orisunlabs/orisun:pg-cluster` | PostgreSQL cluster |
 | `orisunlabs/orisun:sqlite` | SQLite only |
-| `orisunlabs/orisun:<version>-pg` | PostgreSQL release |
+| `orisunlabs/orisun:<version>-pg` | PostgreSQL release, single node |
+| `orisunlabs/orisun:<version>-pg-cluster` | PostgreSQL cluster release |
 | `orisunlabs/orisun:<version>-sqlite` | SQLite-only release |
 
 Use the same tag names under `ghcr.io/orisunlabs/orisun`, for example `ghcr.io/orisunlabs/orisun:<version>-pg`.

@@ -6,10 +6,8 @@ vars:
 env:
   ORISUN_LOGGING_LEVEL: INFO
   ORISUN_PG_SSLMODE: disable
-  ORISUN_NATS_STORE_DIR: ./data/orisun/nats
   ORISUN_SQLITE_DIR: ./data/orisun/sqlite
   ORISUN_BACKEND: "postgres"
-  ORISUN_NATS_PORT: 4223
   ORISUN_GRPC_PORT: 5007
   ORISUN_PG_PASSWORD: password@1
 
@@ -33,6 +31,12 @@ tasks:
       - mkdir -p {{.BIN_DIR}}
       - go build -o {{.BIN_DIR}}/orisun-pg ./cmd/orisun-pg
 
+  build:pg-cluster:
+    desc: Build the PostgreSQL cluster server
+    cmds:
+      - mkdir -p {{.BIN_DIR}}
+      - go build -o {{.BIN_DIR}}/orisun-pg-cluster ./cmd/orisun-pg-cluster
+
   build:sqlite:
     desc: Build the SQLite-only server
     cmds:
@@ -43,6 +47,7 @@ tasks:
     desc: Build release binaries for the current platform
     cmds:
       - ./build.sh "$(go env GOOS)" "$(go env GOARCH)" dev pg
+      - ./build.sh "$(go env GOOS)" "$(go env GOARCH)" dev pg-cluster
       - ./build.sh "$(go env GOOS)" "$(go env GOARCH)" dev sqlite
 
   run:

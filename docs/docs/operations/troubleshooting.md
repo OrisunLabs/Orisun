@@ -11,8 +11,10 @@ Start with the symptom table, then use the focused sections below.
 | `ALREADY_EXISTS` | Expected CCC conflict; re-query context and retry only if the command is still valid. |
 | Boundary stays `PROVISIONING` or becomes `FAILED` | Inspect `Admin/GetBoundary.last_error`, placement, backend connectivity, and provisioning retry logs. |
 | Slow criteria queries | Missing JSON field indexes for the selected backend. |
-| Subscription lag | Backend query cost, handler/checkpoint progress, NATS health and connectivity between nodes, and idle threshold. |
+| Subscription lag | Backend query cost, handler/checkpoint progress, idle threshold and, in a cluster, NATS health and connectivity between nodes. |
 | Duplicate delivery | Expected when resuming from an application checkpoint that trails delivered events; deduplicate by event `position` or by a domain ID carried in event data. |
+| `another Orisun server is using this database` | A second `orisun-pg`, or a mix of `orisun-pg` and cluster nodes. Stop the other server, or run `orisun-pg-cluster` on every node. |
+| `runs as a single node without NATS, but ... is set` | A cluster setting on a single-node binary. Run `orisun-pg-cluster` for a cluster, or remove the setting. |
 | Cluster instability | NATS quorum, routes, unique ports, persistent store directories. |
 
 ## gRPC Reflection
@@ -70,10 +72,10 @@ Boundary notifications are hints. If lag persists:
 1. Check the backend is reachable and the subscription query can read its stable ascending prefix.
 2. Check handler latency and application/projector checkpoint progress.
 3. Check `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` and backend read-pool contention.
-4. Check NATS health, and that nodes sharing a database share a NATS cluster.
+4. In a cluster, check NATS health, and that every node shares the same NATS.
 
 Publisher checkpoints and legacy event-stream retention no longer control
-subscription delivery. Healthy NATS is required for live delivery. Idle watchdog hints recover missed
+subscription delivery. A cluster needs healthy NATS for live delivery. Idle watchdog hints recover missed
 relay signals after the configured threshold.
 
 ## Duplicate Events
