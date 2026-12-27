@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.17.1 - 2026-12-27
+
 ### Fixed
 
 - SQLite: a `GetLatestByCriteria` call canceled while running no longer returns its
