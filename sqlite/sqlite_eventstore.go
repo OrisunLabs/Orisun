@@ -532,7 +532,7 @@ func (s *SqliteGetEvents) GetBatch(ctx context.Context, req *eventstore.GetEvent
 // inside an explicit deferred read transaction, so under WAL every statement
 // sees the same database state. Independent client reads cannot substitute —
 // an event committing between them can hide below the observed max position.
-func (s *SqliteGetEvents) GetLatestByCriteria(ctx context.Context, query eventstore.LatestByCriteriaQuery) (eventstore.LatestByCriteriaBatch, error) {
+func (s *SqliteGetEvents) GetLatestByCriteria(ctx context.Context, query eventstore.LatestByCriteriaQuery) (_ eventstore.LatestByCriteriaBatch, err error) {
 	if err := eventstore.ValidateReadCriteria(query.Criteria); err != nil {
 		return eventstore.LatestByCriteriaBatch{}, err
 	}
@@ -554,7 +554,9 @@ func (s *SqliteGetEvents) GetLatestByCriteria(ctx context.Context, query eventst
 		return eventstore.LatestByCriteriaBatch{}, statuscode.Errorf(statuscode.Internal, "begin read tx: %v", err)
 	}
 	defer func() {
-		_ = sqlitex.ExecuteTransient(conn, "COMMIT", nil)
+		if endErr := endReadTransaction(conn); endErr != nil && err == nil {
+			err = statuscode.Errorf(statuscode.Internal, "end read tx: %v", endErr)
+		}
 	}()
 
 	batch := eventstore.LatestByCriteriaBatch{
@@ -597,6 +599,19 @@ func (s *SqliteGetEvents) GetLatestByCriteria(ctx context.Context, query eventst
 		}
 	}
 	return batch, nil
+}
+
+// endReadTransaction closes the snapshot before conn returns to its pool. The
+// caller's context interrupts every statement on conn once it is canceled, so
+// the interrupt is removed first: a transaction left open would pin the old
+// snapshot for, and reject BEGIN from, whichever request takes conn next.
+// The pool installs the next caller's interrupt on Take.
+func endReadTransaction(conn *sqlite.Conn) error {
+	conn.SetInterrupt(nil)
+	if conn.AutocommitEnabled() {
+		return nil // SQLite already rolled back after an error.
+	}
+	return sqlitex.ExecuteTransient(conn, "ROLLBACK", nil)
 }
 
 // scanReadEventRow decodes one eventReadColumns row.

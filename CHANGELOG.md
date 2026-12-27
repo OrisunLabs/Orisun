@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- SQLite: a `GetLatestByCriteria` call canceled while running no longer returns its
+  connection to the pool with the transaction still open. Later requests on that
+  connection failed with `cannot start a transaction within a transaction`, or read
+  an old snapshot, until restart. In memory mode, saves failed too.
+
 ## 0.17.0 - 2026-12-24
 
 ### Changed
