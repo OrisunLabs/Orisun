@@ -268,24 +268,12 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		return nil
 	}
 
-	getEventCount := func(ctx context.Context, boundary string) (event_count.EventCountReadModel, error) {
-		count, err := backend.AdminDB.GetEventsCount(ctx, boundary)
-		if err != nil {
-			return event_count.EventCountReadModel{}, err
-		}
-		return event_count.EventCountReadModel{
-			Count: count,
-		}, nil
-	}
-
 	newEventCountProjectors := newEventCountProjectionManager(
 		ctx,
 		backend.AdminDB.GetProjectorLastPosition,
-		backend.AdminDB.UpdateProjectorPosition,
 		eventStore.SubscribeToAllEvents,
-		getEventCount,
 		jetStreamPublishFunction,
-		backend.AdminDB.SaveEventCount,
+		backend.AdminDB.AdvanceEventCount,
 		AppLogger,
 	)
 	provisionedBoundariesMu.Lock()
@@ -311,11 +299,9 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 type eventCountProjectionManager struct {
 	ctx                      context.Context
 	getProjectorLastPosition common.GetProjectorLastPositionType
-	updateProjectorPosition  common.UpdateProjectorPositionType
 	subscribeToEvents        common.SubscribeToEventStoreType
-	getEventCount            event_count.GetEventCount
 	publishToPubSub          common.PublishToPubSubType
-	saveEventCount           event_count.SaveEventCount
+	advanceEventCount        event_count.AdvanceEventCount
 	logger                   l.Logger
 
 	mu      sync.Mutex
@@ -325,21 +311,17 @@ type eventCountProjectionManager struct {
 func newEventCountProjectionManager(
 	ctx context.Context,
 	getProjectorLastPosition common.GetProjectorLastPositionType,
-	updateProjectorPosition common.UpdateProjectorPositionType,
 	subscribeToEvents common.SubscribeToEventStoreType,
-	getEventCount event_count.GetEventCount,
 	publishToPubSub common.PublishToPubSubType,
-	saveEventCount event_count.SaveEventCount,
+	advanceEventCount event_count.AdvanceEventCount,
 	logger l.Logger,
 ) *eventCountProjectionManager {
 	return &eventCountProjectionManager{
 		ctx:                      ctx,
 		getProjectorLastPosition: getProjectorLastPosition,
-		updateProjectorPosition:  updateProjectorPosition,
 		subscribeToEvents:        subscribeToEvents,
-		getEventCount:            getEventCount,
 		publishToPubSub:          publishToPubSub,
-		saveEventCount:           saveEventCount,
+		advanceEventCount:        advanceEventCount,
 		logger:                   logger,
 		running:                  make(map[string]struct{}),
 	}
@@ -362,10 +344,8 @@ func (m *eventCountProjectionManager) StartBoundary(boundary string) {
 			boundary,
 			m.getProjectorLastPosition,
 			m.publishToPubSub,
-			m.getEventCount,
-			m.saveEventCount,
+			m.advanceEventCount,
 			m.subscribeToEvents,
-			m.updateProjectorPosition,
 			m.logger,
 		)
 		backoff := orisun.Backoff{Base: 100 * time.Millisecond, Max: 5 * time.Second}

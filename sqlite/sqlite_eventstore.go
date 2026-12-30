@@ -734,27 +734,6 @@ func (a *SqliteAdminDB) GetProjectorLastPosition(ctx context.Context, projectorN
 	return &eventstore.Position{CommitPosition: commit, PreparePosition: prepare}, nil
 }
 
-func (a *SqliteAdminDB) UpdateProjectorPosition(ctx context.Context, name string, position *eventstore.Position) error {
-	pool := a.poolForProjectorName(name)
-	conn, err := pool.Write.Take(ctx)
-	if err != nil {
-		return err
-	}
-	defer pool.Write.Put(conn)
-
-	id, err := uuid.NewV7()
-	if err != nil {
-		return err
-	}
-	return sqlitex.Execute(conn,
-		`INSERT INTO projector_checkpoint (id, name, commit_position, prepare_position)
-		 VALUES (?, ?, ?, ?)
-		 ON CONFLICT(name) DO UPDATE SET commit_position = excluded.commit_position, prepare_position = excluded.prepare_position`,
-		&sqlitex.ExecOptions{
-			Args: []any{id.String(), name, position.CommitPosition, position.PreparePosition},
-		})
-}
-
 func (a *SqliteAdminDB) GetEventsCount(ctx context.Context, boundary string) (int, error) {
 	eventPool, ok := a.registry.eventPool(boundary)
 	if !ok {
@@ -800,25 +779,81 @@ func (a *SqliteAdminDB) GetEventsCount(ctx context.Context, boundary string) (in
 	return int(total), nil
 }
 
-func (a *SqliteAdminDB) SaveEventCount(ctx context.Context, count int, boundary string) error {
-	if _, ok := a.registry.eventPool(boundary); !ok {
-		return fmt.Errorf("unknown boundary: %s", boundary)
+// AdvanceEventCount moves the count and its checkpoint in one transaction; both
+// live in the boundary's metadata database. A missing count is seeded from the
+// event log up to position, which already includes this event.
+func (a *SqliteAdminDB) AdvanceEventCount(ctx context.Context, boundary, projectorName string, position *eventstore.Position) (count int, advanced bool, err error) {
+	eventPool, ok := a.registry.eventPool(boundary)
+	if !ok {
+		return 0, false, fmt.Errorf("unknown boundary: %s", boundary)
 	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return 0, false, err
+	}
+	// The only write connection is held throughout, so nothing else can change
+	// the count between the seed and the transaction.
 	pool := a.metadataPoolForBoundary(boundary)
 	conn, err := pool.Write.Take(ctx)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	defer pool.Write.Put(conn)
 
+	stored, found, err := queryInt64(conn, "SELECT event_count FROM events_count WHERE boundary = ?", boundary)
+	if err != nil {
+		return 0, false, err
+	}
+	next := stored + 1
+	if !found {
+		if next, err = countEventsThrough(ctx, eventPool, position.PreparePosition); err != nil {
+			return 0, false, err
+		}
+	}
+
+	release := sqlitex.Save(conn)
+	defer release(&err)
+	if err = sqlitex.Execute(conn,
+		`INSERT INTO projector_checkpoint (id, name, commit_position, prepare_position)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(name) DO UPDATE SET commit_position = excluded.commit_position, prepare_position = excluded.prepare_position
+		 WHERE excluded.prepare_position > projector_checkpoint.prepare_position`,
+		&sqlitex.ExecOptions{Args: []any{id.String(), projectorName, position.CommitPosition, position.PreparePosition}}); err != nil {
+		return 0, false, err
+	}
+	if conn.Changes() == 0 {
+		return int(stored), false, nil
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	return sqlitex.Execute(conn,
+	if err = sqlitex.Execute(conn,
 		`INSERT INTO events_count (boundary, event_count, created_at, updated_at)
 		 VALUES (?, ?, ?, ?)
 		 ON CONFLICT(boundary) DO UPDATE SET event_count = excluded.event_count, updated_at = excluded.updated_at`,
-		&sqlitex.ExecOptions{
-			Args: []any{boundary, count, now, now},
-		})
+		&sqlitex.ExecOptions{Args: []any{boundary, next, now, now}}); err != nil {
+		return 0, false, err
+	}
+	return int(next), true, nil
+}
+
+func countEventsThrough(ctx context.Context, pool *BoundaryPools, globalID int64) (int64, error) {
+	conn, err := pool.Read.Take(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer pool.Read.Put(conn)
+	count, _, err := queryInt64(conn, "SELECT COUNT(*) FROM orisun_es_event WHERE global_id <= ?", globalID)
+	return count, err
+}
+
+func queryInt64(conn *sqlite.Conn, query string, args ...any) (value int64, found bool, err error) {
+	err = sqlitex.Execute(conn, query, &sqlitex.ExecOptions{
+		Args: args,
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			value, found = stmt.ColumnInt64(0), true
+			return nil
+		},
+	})
+	return value, found, err
 }
 
 // buildSQLiteBoundaryIndexDDL renders the physical SQLite index. SQLite ends

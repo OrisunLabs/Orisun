@@ -12,6 +12,14 @@
   `SetUserBoundaryPermissions`, `ListUsers`, `ValidateCredentials`, and
   `GetUserCount` Admin RPCs. Existing user events and tables are left in place.
 
+### Fixed
+
+- `GetEventCount` counts every event exactly once. On SQLite a new boundary's count
+  was usually one too high, and on both backends a restart between storing the count
+  and its checkpoint counted an event twice. Both now move in one transaction. SQLite
+  metadata databases upgrade to version `3`, which discards stored counts so they
+  are recomputed from the event log. Earlier releases cannot open them afterwards.
+
 ## 0.17.1 - 2026-12-27
 
 ### Fixed

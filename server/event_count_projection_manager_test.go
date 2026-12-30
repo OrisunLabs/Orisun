@@ -14,7 +14,7 @@ func TestEventCountProjectionManagerRegistersDynamicBoundaryOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	manager := newEventCountProjectionManager(
-		ctx, nil, nil, nil, nil, nil, nil, serverTestLogger{},
+		ctx, nil, nil, nil, nil, serverTestLogger{},
 	)
 
 	manager.StartBoundary("sales")

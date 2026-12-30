@@ -343,8 +343,8 @@ type PostgresAdminDB struct {
 	registry      *BoundaryRegistry
 
 	// Pre-formatted admin queries (fixed schema/boundary)
-	qGetProjectorPos    string
-	qUpsertProjectorPos string
+	qGetProjectorPos     string
+	qAdvanceProjectorPos string
 }
 
 func NewPostgresAdminDB(db *sql.DB, logger logging.Logger, schema string, boundary string, boundarySchemaMappings map[string]config.BoundaryToPostgresSchemaMapping) *PostgresAdminDB {
@@ -359,8 +359,8 @@ func NewPostgresAdminDBWithRegistry(db *sql.DB, logger logging.Logger, schema st
 		adminBoundary: boundary,
 		registry:      registry,
 
-		qGetProjectorPos:    fmt.Sprintf("SELECT COALESCE(commit_position, 0), COALESCE(prepare_position, 0) FROM %s.%s_projector_checkpoint where name = $1", schema, boundary),
-		qUpsertProjectorPos: fmt.Sprintf("INSERT INTO %s.%s_projector_checkpoint (id, name, commit_position, prepare_position) VALUES ($1, $2, $3, $4) ON CONFLICT (name) DO UPDATE SET commit_position = $3, prepare_position = $4", schema, boundary),
+		qGetProjectorPos:     fmt.Sprintf("SELECT COALESCE(commit_position, 0), COALESCE(prepare_position, 0) FROM %s.%s_projector_checkpoint where name = $1", schema, boundary),
+		qAdvanceProjectorPos: fmt.Sprintf("INSERT INTO %s.%s_projector_checkpoint AS checkpoint (id, name, commit_position, prepare_position) VALUES ($1, $2, $3, $4) ON CONFLICT (name) DO UPDATE SET commit_position = $3, prepare_position = $4 WHERE checkpoint.prepare_position < $4 RETURNING 1", schema, boundary),
 	}
 }
 
@@ -385,81 +385,46 @@ func (s *PostgresAdminDB) GetProjectorLastPosition(ctx context.Context, projecto
 	}, nil
 }
 
-func (p *PostgresAdminDB) UpdateProjectorPosition(ctx context.Context, name string, position *eventstore.Position) error {
-
-	id, err := uuid.NewV7()
-	if err != nil {
-		p.logger.Error("Error generating UUID: %v", err)
-		return err
-	}
-
-	if _, err := p.db.ExecContext(
-		ctx,
-		p.qUpsertProjectorPos,
-		id.String(),
-		name,
-		position.CommitPosition,
-		position.PreparePosition,
-	); err != nil {
-		p.logger.Error("Error updating checkpoint: %v", err)
-		return err
-	}
-	return nil
-}
-
 func (s *PostgresAdminDB) GetEventsCount(ctx context.Context, boundary string) (int, error) {
 	entry, ok := s.registry.lookup(boundary)
 	if !ok {
 		return 0, fmt.Errorf("no schema mapping found for boundary: %s", boundary)
 	}
 
-	rows, err := s.db.QueryContext(ctx, entry.getEventCount)
-	if err != nil {
-		if s.logger.IsDebugEnabled() {
-			s.logger.Debugf("Event count table query error: %v", err)
-		}
-		var count int
-		err := s.db.QueryRowContext(ctx, entry.fallbackGetEventCount).Scan(&count)
-		if err != nil {
-			s.logger.Errorf("Error getting events count for boundary %s: %v", boundary, err)
-			return 0, err
-		}
-		return count, nil
+	var count int
+	err := s.db.QueryRowContext(ctx, entry.getEventCount).Scan(&count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
 	}
-	defer rows.Close()
-
-	var count = 0
-	if rows.Next() {
-		if err := rows.Scan(&count); err != nil {
-			s.logger.Error("Failed to scan event count: %v", err)
-			return 0, err
-		}
-	}
-	return count, nil
+	return count, err
 }
 
 const eventCountId = "0195c053-57e7-7a6d-8e17-a2a695f67d2f"
 
-func (s *PostgresAdminDB) SaveEventCount(ctx context.Context, event_count int, boundary string) error {
+// AdvanceEventCount moves the count and its checkpoint in one statement. The
+// projector starts from the first event, so a missing count means none yet.
+func (s *PostgresAdminDB) AdvanceEventCount(ctx context.Context, boundary, projectorName string, position *eventstore.Position) (int, bool, error) {
 	entry, ok := s.registry.lookup(boundary)
 	if !ok {
-		return fmt.Errorf("no schema mapping found for boundary: %s", boundary)
+		return 0, false, fmt.Errorf("no schema mapping found for boundary: %s", boundary)
 	}
-	_, err := s.db.ExecContext(
-		ctx,
-		entry.saveEventCount,
-		eventCountId,
-		event_count,
-		time.Now().UTC(),
-		time.Now().UTC(),
-	)
-
+	id, err := uuid.NewV7()
 	if err != nil {
-		s.logger.Error("Error creating event count: %v", err)
-		return err
+		return 0, false, err
 	}
+	var count int
+	err = s.db.QueryRowContext(ctx, s.advanceEventCountSQL(entry),
+		id.String(), projectorName, position.CommitPosition, position.PreparePosition, eventCountId,
+	).Scan(&count)
+	if errors.Is(err, sql.ErrNoRows) {
+		count, err = s.GetEventsCount(ctx, boundary)
+		return count, false, err
+	}
+	return count, err == nil, err
+}
 
-	return nil
+func (s *PostgresAdminDB) advanceEventCountSQL(entry postgresBoundary) string {
+	return "WITH advanced AS (" + s.qAdvanceProjectorPos + ") " + entry.incrementEventCount
 }
 
 func (db *PostgresAdminDB) CreateBoundaryIndex(

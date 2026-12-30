@@ -15,7 +15,7 @@ needed for this upgrade.
 | Backend | Previous release | Current storage marker |
 | --- | --- | --- |
 | PostgreSQL | v0.13.0: per-boundary schema version `4`; v0.14.0 to v0.16.0: version `5`. | Schema version `6`; moves envelope fields into typed columns, discards the legacy `__eventId` key and the internal `pg_xact_id` column and `global_id` sequence, and removes the obsolete publisher checkpoint table when upgrading from version `4`. |
-| SQLite | v0.13.0: event version `6`, metadata version `1`; v0.14.0: event version `7`, metadata version `2`; v0.14.1 to v0.14.3: event version `8`; v0.15.0: event version `9`; v0.16.0: event version `10`. | Event version `11`, metadata version `2`; moves envelope fields into typed columns, drops the `event_id` column, rebuilds indexes without stored positions, and removes the obsolete publisher checkpoint table when upgrading metadata version `1`. |
+| SQLite | v0.13.0: event version `6`, metadata version `1`; v0.14.0: event version `7`, metadata version `2`; v0.14.1 to v0.14.3: event version `8`; v0.15.0: event version `9`; v0.16.0: event version `10`. | Event version `11`, metadata version `3`; moves envelope fields into typed columns, drops the `event_id` column, rebuilds indexes without stored positions, and removes the obsolete publisher checkpoint table when upgrading metadata version `1`. Metadata version `3` recomputes event counts from the log. |
 
 PostgreSQL upgrades commit with boundary initialization. SQLite upgrades commit
 inside a savepoint.
