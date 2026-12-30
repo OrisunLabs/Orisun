@@ -8,9 +8,8 @@ metrics, structured logs, and on-demand profiles.
 
 ## Health and readiness
 
-Orisun implements the standard `grpc.health.v1.Health` service. Health
-`Check`, `List`, and `Watch` calls do not require Orisun credentials, so
-orchestrators can probe a node before application authentication is available.
+Orisun implements the standard `grpc.health.v1.Health` service with
+`Check`, `List`, and `Watch`.
 
 Check the whole server:
 
@@ -120,7 +119,7 @@ Operationally useful log lines include:
 - boundary provisioning failures and independent retry attempts,
 - subscription/projector checkpoint progress, backend read failures, and notification publish errors.
 
-Use `DEBUG` to trace authentication, subscription setup, and per-call detail; keep `INFO` or higher in production.
+Use `DEBUG` to trace subscription setup, and per-call detail; keep `INFO` or higher in production.
 
 ## Profiling
 

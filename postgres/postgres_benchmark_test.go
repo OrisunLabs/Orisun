@@ -70,7 +70,7 @@ func setupBenchmarkDB(b *testing.B) (*sql.DB, func()) {
 	db.SetConnMaxLifetime(time.Hour)
 
 	// Run migrations
-	if err := RunDbScripts(db, "bench_boundary", "public", false, ctx); err != nil {
+	if err := RunDbScripts(db, "bench_boundary", "public", ctx); err != nil {
 		db.Close()
 		server.Terminate(ctx)
 		require.NoError(b, err, "failed to run database migrations")

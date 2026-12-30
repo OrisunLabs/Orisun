@@ -7,7 +7,7 @@ import BenchmarkCharts from '@site/src/components/BenchmarkCharts';
 
 Orisun includes a small external gRPC benchmark runner in `cmd/orisun-bench`.
 It measures the same path used by an application: client serialization, gRPC,
-authentication, server processing, durable storage, and the response.
+server processing, durable storage, and the response.
 
 The runner must be a compiled binary, and it refuses to measure a server that
 reports development build metadata. This prevents accidentally publishing

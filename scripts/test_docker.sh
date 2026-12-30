@@ -34,8 +34,6 @@ docker run -d \
   -e ORISUN_PG_HOST=host.docker.internal \
   -e ORISUN_PG_PORT=5435 \
   -e ORISUN_LOGGING_LEVEL=INFO \
-  -e ORISUN_ADMIN_USERNAME=admin \
-  -e ORISUN_ADMIN_PASSWORD=changeit \
   orisun:local
 
 echo "\nContainers started. You can access Orisun at:"

@@ -40,7 +40,7 @@ const sidebars: SidebarsConfig = {
         title: 'API reference',
         slug: '/api',
         description:
-          'The gRPC surface: save, query, subscribe, and manage indexes with EventStore; manage boundaries and users with Admin; and integrate from Go, Node.js, or Java.',
+          'The gRPC surface: save, query, subscribe, and manage indexes with EventStore; manage boundaries with Admin; and integrate from Go, Node.js, or Java.',
       },
       items: ['api/eventstore', 'api/admin', 'api/clients'],
     },

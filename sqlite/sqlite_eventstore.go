@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -652,8 +651,6 @@ type SqliteAdminDB struct {
 	registry      *BoundaryRegistry
 	adminBoundary string
 	logger        logging.Logger
-	userCacheMu   sync.RWMutex
-	userCache     map[string]*eventstore.User
 }
 
 func NewSqliteAdminDB(pools map[string]*BoundaryPools, adminBoundary string, logger logging.Logger) *SqliteAdminDB {
@@ -663,7 +660,6 @@ func NewSqliteAdminDB(pools map[string]*BoundaryPools, adminBoundary string, log
 		registry:      registry,
 		adminBoundary: adminBoundary,
 		logger:        logger,
-		userCache:     make(map[string]*eventstore.User),
 	}
 }
 
@@ -678,7 +674,6 @@ func newSqliteAdminDBWithRegistry(registry *BoundaryRegistry, adminBoundary stri
 		registry:      registry,
 		adminBoundary: adminBoundary,
 		logger:        logger,
-		userCache:     make(map[string]*eventstore.User),
 	}
 }
 
@@ -706,56 +701,6 @@ func (a *SqliteAdminDB) poolForProjectorName(projectorName string) *BoundaryPool
 		}
 	}
 	return a.adminPool()
-}
-
-func rolesToCSV(roles []eventstore.Role) string {
-	parts := make([]string, len(roles))
-	for i, r := range roles {
-		parts[i] = string(r)
-	}
-	return strings.Join(parts, ",")
-}
-
-func csvToRoles(s string) []eventstore.Role {
-	if s == "" {
-		return nil
-	}
-	parts := strings.Split(s, ",")
-	out := make([]eventstore.Role, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			out = append(out, eventstore.Role(p))
-		}
-	}
-	return out
-}
-
-func (a *SqliteAdminDB) ListAdminUsers(ctx context.Context) ([]*eventstore.User, error) {
-	pool := a.adminPool()
-	conn, err := pool.Read.Take(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer pool.Read.Put(conn)
-
-	var users []*eventstore.User
-	err = sqlitex.Execute(conn,
-		"SELECT id, name, username, password_hash, roles FROM users ORDER BY id",
-		&sqlitex.ExecOptions{
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				u := &eventstore.User{
-					Id:             stmt.ColumnText(0),
-					Name:           stmt.ColumnText(1),
-					Username:       stmt.ColumnText(2),
-					HashedPassword: stmt.ColumnText(3),
-					Roles:          csvToRoles(stmt.ColumnText(4)),
-				}
-				users = append(users, u)
-				return nil
-			},
-		})
-	return users, err
 }
 
 func (a *SqliteAdminDB) GetProjectorLastPosition(ctx context.Context, projectorName string) (*eventstore.Position, error) {
@@ -807,175 +752,6 @@ func (a *SqliteAdminDB) UpdateProjectorPosition(ctx context.Context, name string
 		 ON CONFLICT(name) DO UPDATE SET commit_position = excluded.commit_position, prepare_position = excluded.prepare_position`,
 		&sqlitex.ExecOptions{
 			Args: []any{id.String(), name, position.CommitPosition, position.PreparePosition},
-		})
-}
-
-func (a *SqliteAdminDB) UpsertUser(ctx context.Context, user eventstore.User) error {
-	pool := a.adminPool()
-	conn, err := pool.Write.Take(ctx)
-	if err != nil {
-		return err
-	}
-	defer pool.Write.Put(conn)
-
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	err = sqlitex.Execute(conn,
-		`INSERT INTO users (id, name, username, password_hash, roles, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(id) DO UPDATE SET
-		   name = excluded.name,
-		   username = excluded.username,
-		   password_hash = excluded.password_hash,
-		   roles = excluded.roles,
-		   updated_at = excluded.updated_at`,
-		&sqlitex.ExecOptions{
-			Args: []any{user.Id, user.Name, user.Username, user.HashedPassword, rolesToCSV(user.Roles), now, now},
-		})
-	if err != nil {
-		return err
-	}
-	a.userCacheMu.Lock()
-	defer a.userCacheMu.Unlock()
-	// Reset the whole cache: a username change would otherwise leave the old
-	// username's entry serving stale credentials until restart.
-	a.userCache = make(map[string]*eventstore.User)
-	a.userCache[user.Username] = &user
-	return nil
-}
-
-func (a *SqliteAdminDB) DeleteUser(ctx context.Context, id string) error {
-	pool := a.adminPool()
-	conn, err := pool.Write.Take(ctx)
-	if err != nil {
-		return err
-	}
-	defer pool.Write.Put(conn)
-	if err := sqlitex.Execute(conn, "DELETE FROM users WHERE id = ?", &sqlitex.ExecOptions{Args: []any{id}}); err != nil {
-		return err
-	}
-	a.userCacheMu.Lock()
-	defer a.userCacheMu.Unlock()
-	a.userCache = make(map[string]*eventstore.User)
-	return nil
-}
-
-func (a *SqliteAdminDB) GetUserByUsername(ctx context.Context, username string) (eventstore.User, error) {
-	a.userCacheMu.RLock()
-	if u, ok := a.userCache[username]; ok && u != nil {
-		a.userCacheMu.RUnlock()
-		return *u, nil
-	}
-	a.userCacheMu.RUnlock()
-
-	pool := a.adminPool()
-	conn, err := pool.Read.Take(ctx)
-	if err != nil {
-		return eventstore.User{}, err
-	}
-	defer pool.Read.Put(conn)
-
-	var u eventstore.User
-	found := false
-	err = sqlitex.Execute(conn,
-		"SELECT id, name, username, password_hash, roles FROM users WHERE username = ?",
-		&sqlitex.ExecOptions{
-			Args: []any{username},
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				u = eventstore.User{
-					Id:             stmt.ColumnText(0),
-					Name:           stmt.ColumnText(1),
-					Username:       stmt.ColumnText(2),
-					HashedPassword: stmt.ColumnText(3),
-					Roles:          csvToRoles(stmt.ColumnText(4)),
-				}
-				found = true
-				return nil
-			},
-		})
-	if err != nil {
-		return eventstore.User{}, err
-	}
-	if !found {
-		return eventstore.User{}, fmt.Errorf("user not found")
-	}
-	a.userCacheMu.Lock()
-	defer a.userCacheMu.Unlock()
-	a.userCache[username] = &u
-	return u, nil
-}
-
-func (a *SqliteAdminDB) GetUserById(ctx context.Context, id string) (eventstore.User, error) {
-	pool := a.adminPool()
-	conn, err := pool.Read.Take(ctx)
-	if err != nil {
-		return eventstore.User{}, err
-	}
-	defer pool.Read.Put(conn)
-
-	var u eventstore.User
-	found := false
-	err = sqlitex.Execute(conn,
-		"SELECT id, name, username, password_hash, roles FROM users WHERE id = ?",
-		&sqlitex.ExecOptions{
-			Args: []any{id},
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				u = eventstore.User{
-					Id:             stmt.ColumnText(0),
-					Name:           stmt.ColumnText(1),
-					Username:       stmt.ColumnText(2),
-					HashedPassword: stmt.ColumnText(3),
-					Roles:          csvToRoles(stmt.ColumnText(4)),
-				}
-				found = true
-				return nil
-			},
-		})
-	if err != nil {
-		return eventstore.User{}, err
-	}
-	if !found {
-		return eventstore.User{}, fmt.Errorf("user not found with id: %s", id)
-	}
-	return u, nil
-}
-
-func (a *SqliteAdminDB) GetUsersCount(ctx context.Context) (uint32, error) {
-	pool := a.adminPool()
-	conn, err := pool.Read.Take(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer pool.Read.Put(conn)
-
-	var count uint32
-	err = sqlitex.Execute(conn, "SELECT user_count FROM users_count LIMIT 1", &sqlitex.ExecOptions{
-		ResultFunc: func(stmt *sqlite.Stmt) error {
-			count = uint32(stmt.ColumnInt64(0))
-			return nil
-		},
-	})
-	return count, err
-}
-
-const (
-	userCountID = "0195c053-57e7-7a6d-8e17-a2a695f67d1f"
-)
-
-func (a *SqliteAdminDB) SaveUsersCount(ctx context.Context, count uint32) error {
-	pool := a.adminPool()
-	conn, err := pool.Write.Take(ctx)
-	if err != nil {
-		return err
-	}
-	defer pool.Write.Put(conn)
-
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	return sqlitex.Execute(conn,
-		`INSERT INTO users_count (id, user_count, created_at, updated_at)
-		 VALUES (?, ?, ?, ?)
-		 ON CONFLICT(id) DO UPDATE SET user_count = excluded.user_count, updated_at = excluded.updated_at`,
-		&sqlitex.ExecOptions{
-			Args: []any{userCountID, int64(count), now, now},
 		})
 }
 

@@ -33,15 +33,7 @@ const (
 type BatchBenchmark struct {
 	grpcPort      string
 	client        grpcapi.EventStoreClient
-	authCtx       context.Context
 	postgresSaver *postgres.PostgresSaveEvents
-}
-
-func (bb *BatchBenchmark) authContext() context.Context {
-	if bb.authCtx == nil {
-		bb.authCtx = context.Background()
-	}
-	return bb.authCtx
 }
 
 func BenchmarkSaveEvents_BatchApproach1(b *testing.B) {
@@ -218,20 +210,20 @@ func (bb *BatchBenchmark) waitForServer(b *testing.B) {
 	// Create client
 	bb.client = grpcapi.NewEventStoreClient(conn)
 
-	// Test authentication
+	// Wait until the server answers
 	var pingResp *grpcapi.PingResponse
 	for i := 0; i < 30; i++ {
-		pingResp, err = bb.client.Ping(bb.authContext(), &grpcapi.PingRequest{})
+		pingResp, err = bb.client.Ping(context.Background(), &grpcapi.PingRequest{})
 		if err == nil {
-			b.Logf("Authentication successful on attempt %d", i+1)
+			b.Logf("Server ready on attempt %d", i+1)
 			break
 		}
-		b.Logf("Authentication attempt %d failed: %v, retrying...", i+1, err)
+		b.Logf("Ping attempt %d failed: %v, retrying...", i+1, err)
 		time.Sleep(time.Second)
 	}
 
 	if pingResp == nil {
-		b.Fatalf("Authentication failed after 30 attempts")
+		b.Fatalf("Server not ready after 30 attempts")
 	}
 }
 

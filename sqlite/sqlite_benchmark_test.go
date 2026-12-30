@@ -2,8 +2,6 @@ package sqlite
 
 import (
 	"context"
-	"encoding/base64"
-	"errors"
 	"fmt"
 	natsgo "github.com/nats-io/nats.go"
 	"net"
@@ -18,10 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/test/bufconn"
 
-	"github.com/OrisunLabs/Orisun/admin"
 	common "github.com/OrisunLabs/Orisun/admin/slices/common"
 	"github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/logging"
@@ -425,12 +421,7 @@ const (
 	sqliteBenchGRPCReadBufferSize  = 65536
 )
 
-type benchmarkEventStoreServer struct {
-	grpcapi.EventStoreServer
-	getEvents common.GetEventsType
-}
-
-func newBenchmarkEventStoreServer(b *testing.B, saver *SqliteSaveEvents, getter *SqliteGetEvents) *benchmarkEventStoreServer {
+func newBenchmarkEventStoreServer(b *testing.B, saver *SqliteSaveEvents, getter *SqliteGetEvents) grpcapi.EventStoreServer {
 	b.Helper()
 	logger, err := logging.ZapLogger("warn")
 	require.NoError(b, err)
@@ -442,13 +433,10 @@ func newBenchmarkEventStoreServer(b *testing.B, saver *SqliteSaveEvents, getter 
 		nil,
 		logger,
 	)
-	return &benchmarkEventStoreServer{
-		EventStoreServer: grpcapi.AdaptEventStore(domain),
-		getEvents:        domain.GetEvents,
-	}
+	return grpcapi.AdaptEventStore(domain)
 }
 
-func sqliteGRPCServerOptions(b *testing.B, optionSet, authMode string, eventStore *benchmarkEventStoreServer) []grpc.ServerOption {
+func sqliteGRPCServerOptions(b *testing.B, optionSet string) []grpc.ServerOption {
 	b.Helper()
 	opts := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(sqliteBenchGRPCMaxMessageSize),
@@ -463,44 +451,19 @@ func sqliteGRPCServerOptions(b *testing.B, optionSet, authMode string, eventStor
 			grpc.ReadBufferSize(sqliteBenchGRPCReadBufferSize),
 		)
 	}
-	if authMode == "token" {
-		logger, err := logging.ZapLogger("warn")
-		require.NoError(b, err)
-		hash, err := common.HashPassword("changeit")
-		require.NoError(b, err)
-		user := orisun.User{
-			Id:             "bench-user",
-			Name:           "Benchmark User",
-			Username:       "admin",
-			HashedPassword: hash,
-			Roles:          []orisun.Role{orisun.RoleAdmin, orisun.RoleOperations},
-		}
-		authenticator := admin.NewAuthenticator(
-			eventStore.getEvents,
-			logger,
-			benchBoundary,
-			func(ctx context.Context, username string) (orisun.User, error) {
-				if username != user.Username {
-					return orisun.User{}, errors.New("user not found")
-				}
-				return user, nil
-			},
-		)
-		opts = append(opts, grpc.ChainUnaryInterceptor(admin.UnaryAuthInterceptor(authenticator, logger)))
-	}
 	return opts
 }
 
 func startTCPEventStoreServer(
 	b *testing.B,
-	eventStore *benchmarkEventStoreServer,
-	optionSet, authMode string,
+	eventStore grpcapi.EventStoreServer,
+	optionSet string,
 ) (addr string, stop func()) {
 	b.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(b, err)
-	grpcServer := grpc.NewServer(sqliteGRPCServerOptions(b, optionSet, authMode, eventStore)...)
-	grpcapi.RegisterEventStoreServer(grpcServer, eventStore.EventStoreServer)
+	grpcServer := grpc.NewServer(sqliteGRPCServerOptions(b, optionSet)...)
+	grpcapi.RegisterEventStoreServer(grpcServer, eventStore)
 	serveErr := make(chan error, 1)
 	go func() {
 		serveErr <- grpcServer.Serve(lis)
@@ -514,22 +477,7 @@ func startTCPEventStoreServer(
 	}
 }
 
-func authContextBasic() context.Context {
-	creds := base64.StdEncoding.EncodeToString([]byte("admin:changeit"))
-	return metadata.AppendToOutgoingContext(context.Background(), "authorization", "Basic "+creds)
-}
-
-func staticTokenContextForClient(b *testing.B, client grpcapi.EventStoreClient) context.Context {
-	b.Helper()
-	var responseMD metadata.MD
-	_, err := client.Ping(authContextBasic(), &grpcapi.PingRequest{}, grpc.Header(&responseMD))
-	require.NoError(b, err)
-	tokens := responseMD.Get("x-auth-token")
-	require.NotEmpty(b, tokens)
-	return metadata.AppendToOutgoingContext(context.Background(), "x-auth-token", tokens[0])
-}
-
-func createTCPBenchClients(b *testing.B, addr string, n int, authMode string) []sqliteGRPCBenchClient {
+func createTCPBenchClients(b *testing.B, addr string, n int) []sqliteGRPCBenchClient {
 	b.Helper()
 	clients := make([]sqliteGRPCBenchClient, 0, n)
 	for range n {
@@ -543,11 +491,7 @@ func createTCPBenchClients(b *testing.B, addr string, n int, authMode string) []
 		)
 		require.NoError(b, err)
 		client := grpcapi.NewEventStoreClient(conn)
-		ctx := context.Background()
-		if authMode == "token" {
-			ctx = staticTokenContextForClient(b, client)
-		}
-		clients = append(clients, sqliteGRPCBenchClient{conn: conn, client: client, ctx: ctx})
+		clients = append(clients, sqliteGRPCBenchClient{conn: conn, client: client, ctx: context.Background()})
 	}
 	return clients
 }
@@ -608,23 +552,21 @@ func runGRPCSaveBurst10000(b *testing.B, clients []sqliteGRPCBenchClient) {
 
 func BenchmarkSqlite_GRPCTransportBurst10000(b *testing.B) {
 	for _, optionSet := range []string{"minimal", "cmd_like"} {
-		for _, authMode := range []string{"none", "token"} {
-			b.Run(fmt.Sprintf("transport=tcp/options=%s/auth=%s/client_conns=1", optionSet, authMode), func(b *testing.B) {
-				for i := 0; i < b.N; i++ {
-					b.StopTimer()
-					saver, getter, _, teardown := setupBenchmarkPools(b)
-					eventStore := newBenchmarkEventStoreServer(b, saver, getter)
-					addr, stopServer := startTCPEventStoreServer(b, eventStore, optionSet, authMode)
-					clients := createTCPBenchClients(b, addr, 1, authMode)
+		b.Run(fmt.Sprintf("transport=tcp/options=%s/client_conns=1", optionSet), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				saver, getter, _, teardown := setupBenchmarkPools(b)
+				eventStore := newBenchmarkEventStoreServer(b, saver, getter)
+				addr, stopServer := startTCPEventStoreServer(b, eventStore, optionSet)
+				clients := createTCPBenchClients(b, addr, 1)
 
-					runGRPCSaveBurst10000(b, clients)
+				runGRPCSaveBurst10000(b, clients)
 
-					closeTCPBenchClients(clients)
-					stopServer()
-					teardown()
-				}
-			})
-		}
+				closeTCPBenchClients(clients)
+				stopServer()
+				teardown()
+			}
+		})
 	}
 }
 
@@ -638,28 +580,26 @@ func startBenchmarkNotificationRelay(b *testing.B, ctx context.Context, signalPr
 }
 
 func BenchmarkSqlite_GRPCTransportWithNotificationRelayBurst10000(b *testing.B) {
-	for _, authMode := range []string{"none", "token"} {
-		for _, wakeDelay := range []time.Duration{0, 5 * time.Millisecond} {
-			b.Run(fmt.Sprintf("transport=tcp/options=cmd_like/auth=%s/client_conns=1/relay=fake_js/wake_delay=%s", authMode, wakeDelay), func(b *testing.B) {
-				for i := 0; i < b.N; i++ {
-					b.StopTimer()
-					saver, getter, _, teardown := setupBenchmarkPools(b)
-					notifier := orisun.NewCommitNotifier(wakeDelay)
-					saver.notifier = notifier
-					pubCtx, cancelRelay := context.WithCancel(context.Background())
-					manager := startBenchmarkNotificationRelay(b, pubCtx, notifier.Signal)
-					eventStore := newBenchmarkEventStoreServer(b, saver, getter)
-					addr, stopServer := startTCPEventStoreServer(b, eventStore, "cmd_like", authMode)
-					clients := createTCPBenchClients(b, addr, 1, authMode)
-					runGRPCSaveBurst10000(b, clients)
-					closeTCPBenchClients(clients)
-					stopServer()
-					cancelRelay()
-					manager.Stop()
-					teardown()
-				}
-			})
-		}
+	for _, wakeDelay := range []time.Duration{0, 5 * time.Millisecond} {
+		b.Run(fmt.Sprintf("transport=tcp/options=cmd_like/client_conns=1/relay=fake_js/wake_delay=%s", wakeDelay), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				saver, getter, _, teardown := setupBenchmarkPools(b)
+				notifier := orisun.NewCommitNotifier(wakeDelay)
+				saver.notifier = notifier
+				pubCtx, cancelRelay := context.WithCancel(context.Background())
+				manager := startBenchmarkNotificationRelay(b, pubCtx, notifier.Signal)
+				eventStore := newBenchmarkEventStoreServer(b, saver, getter)
+				addr, stopServer := startTCPEventStoreServer(b, eventStore, "cmd_like")
+				clients := createTCPBenchClients(b, addr, 1)
+				runGRPCSaveBurst10000(b, clients)
+				closeTCPBenchClients(clients)
+				stopServer()
+				cancelRelay()
+				manager.Stop()
+				teardown()
+			}
+		})
 	}
 }
 

@@ -5,7 +5,7 @@ backend:
 
 # SQLite backend settings (used when backend.type=sqlite).
 # Each boundary gets its own event-log file at {dir}/{boundary}.db.
-# Projector checkpoints, admin users, and count caches
+# Projector checkpoints and count caches
 # live in {dir}/{boundary}_metadata.db to keep control-plane writes off each
 # boundary's event writer lock.
 sqlite:
@@ -118,15 +118,6 @@ nats:
 subscriptionIdleThreshold: ${ORISUN_SUBSCRIPTION_IDLE_THRESHOLD:10s}
 logging:
   level: ${ORISUN_LOGGING_LEVEL:INFO}
-
-# authentication configuration
-auth:
-  adminUsername: ${ORISUN_ADMIN_USERNAME:admin}
-  adminPassword: ${ORISUN_ADMIN_PASSWORD:changeit}
-  # Inactivity timeout for server-issued x-auth-token sessions. Successful
-  # token use renews the deadline; password changes and user deletion revoke
-  # all sessions for that user.
-  sessionTTL: ${ORISUN_AUTH_SESSION_TTL:24h}
 
 # admin dashboard configuration
 admin:

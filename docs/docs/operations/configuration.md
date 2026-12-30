@@ -12,7 +12,6 @@ Configuration is shared across release binaries, Docker images, and embedded dep
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ORISUN_ADMIN_BOUNDARY` | `orisun_admin` | Boundary used for admin state. |
-| `ORISUN_ADMIN_PASSWORD` | `changeit` | Bootstrap admin password. The default is for local development only; it does not reset an existing user password. |
 
 For PostgreSQL, also set:
 
@@ -81,16 +80,13 @@ restored storage in the current format, call `CreateBoundary` with its placement
 | `ORISUN_GRPC_KEEPALIVE_MIN_TIME` | `5s` | Minimum client keepalive interval accepted by the server. |
 | `ORISUN_GRPC_KEEPALIVE_PERMIT_WITHOUT_STREAM` | `true` | Allow client keepalive pings without active streams. |
 | `ORISUN_ADMIN_PORT` | `8991` | Admin HTTP port. |
-| `ORISUN_ADMIN_USERNAME` | `admin` | Bootstrap admin username. |
-| `ORISUN_ADMIN_PASSWORD` | `changeit` | Bootstrap admin password. |
-| `ORISUN_AUTH_SESSION_TTL` | `24h` | Inactivity timeout for `x-auth-token` sessions. Successful token use renews the deadline. Must be greater than zero. |
 | `ORISUN_LOGGING_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARN`, or `ERROR`. |
 | `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` | `10s` | Positive silence threshold since a subscription last received a hint; its watchdog publishes a NATS hint at expiry. No periodic backend reads. |
 
 ## SQLite settings
 
 Set `ORISUN_BACKEND=sqlite` and `ORISUN_SQLITE_IN_MEMORY=true` to keep all SQLite
-boundary databases in RAM, including the admin catalog, users, event data,
+boundary databases in RAM, including the admin catalog, event data,
 and projector state. Embedded Go applications can set
 `cfg.Sqlite.InMemory = true` before calling `embedded/sqlite.Start`.
 
@@ -111,7 +107,7 @@ configured `ORISUN_NATS_STORE_DIR`.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ORISUN_SQLITE_IN_MEMORY` | `false` | Keep all SQLite databases in RAM for the store lifetime; ignore the database directory. |
-| `ORISUN_SQLITE_DIR` | `./data/orisun/sqlite` | Directory containing one `{boundary}.db` event-log file and one `{boundary}_metadata.db` file per boundary. Metadata files hold projector checkpoints, admin users, count caches. |
+| `ORISUN_SQLITE_DIR` | `./data/orisun/sqlite` | Directory containing one `{boundary}.db` event-log file and one `{boundary}_metadata.db` file per boundary. Metadata files hold projector checkpoints and count caches. |
 | `ORISUN_SQLITE_SYNCHRONOUS` | `FULL` | Recommended SQLite synchronous mode. `FULL` makes acknowledged WAL commits durable across OS crashes and power loss. `NORMAL` can improve write throughput, but acknowledged commits may be lost until a checkpoint reaches durable storage; use it only as an explicit, measured opt-out. |
 | `ORISUN_SQLITE_BUSY_TIMEOUT_MS` | `5000` | Busy timeout for contended SQLite operations. |
 | `ORISUN_SQLITE_READ_POOL_SIZE` | `0` | Read pool size. `0` lets Orisun choose a CPU-based default. |

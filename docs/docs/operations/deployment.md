@@ -22,7 +22,7 @@ For direct binary deployment:
 - persist `ORISUN_NATS_STORE_DIR`
 - persist `ORISUN_SQLITE_DIR` when using SQLite
 - inject secrets through the platform's secret manager
-- expose `ORISUN_GRPC_PORT` only to trusted clients unless TLS and auth policy are configured
+- expose `ORISUN_GRPC_PORT` only to trusted clients, or require client certificates; Orisun does not authenticate requests
 
 Example systemd unit:
 
@@ -257,7 +257,7 @@ Effective values are logged at startup.
 Sizing guidance:
 
 - Keep batches comfortably under the configured gRPC receive limit. For bulk imports, chunk into many ordered, unconditional `SaveEventsV2` calls.
-- Reuse one official client/channel per target for hot writes. The Node and Java clients set Orisun's high-throughput gRPC defaults and cache auth tokens after the first authenticated response.
+- Reuse one official client/channel per target for hot writes. The Node and Java clients set Orisun's high-throughput gRPC defaults.
 - For bursty writers, use bounded concurrency and measure throughput and tail latency.
   More requests in flight can add HTTP/2 stream and scheduler overhead after the
   per-boundary write path is saturated.
@@ -270,7 +270,7 @@ Sizing guidance:
 
 ## Security Checklist
 
-- Change `ORISUN_ADMIN_PASSWORD` before production use.
+- Restrict the gRPC port to trusted clients. Orisun does not authenticate requests; see [Security](./security).
 - Enable gRPC TLS in production-facing deployments.
 - Protect PostgreSQL credentials and NATS cluster credentials.
 - Use network policy or firewall rules for PostgreSQL, gRPC, and NATS cluster routes.

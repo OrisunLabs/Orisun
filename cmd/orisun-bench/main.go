@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -29,9 +27,6 @@ type benchmarkConfig struct {
 	Boundary            string
 	Backend             string
 	Namespace           string
-	Username            string
-	Password            string
-	AuthMode            string
 	ScenarioNames       string
 	ConcurrencyValues   string
 	Duration            time.Duration
@@ -78,7 +73,6 @@ type benchmarkClient struct {
 	conn       *grpc.ClientConn
 	eventStore grpcapi.EventStoreClient
 	admin      grpcapi.AdminClient
-	baseCtx    context.Context
 	serverInfo *grpcapi.GetServerInfoResponse
 	ids        idSource
 }
@@ -95,9 +89,6 @@ func parseFlags() benchmarkConfig {
 	flag.StringVar(&config.Boundary, "boundary", "benchmark", "benchmark boundary")
 	flag.StringVar(&config.Backend, "backend", "postgres", "boundary backend when --create-boundary is set")
 	flag.StringVar(&config.Namespace, "namespace", "benchmark", "boundary namespace when --create-boundary is set")
-	flag.StringVar(&config.Username, "username", "admin", "basic-auth username")
-	flag.StringVar(&config.Password, "password", "changeit", "basic-auth password")
-	flag.StringVar(&config.AuthMode, "auth", "token", "request authentication: token or basic")
 	flag.StringVar(&config.ScenarioNames, "scenarios", defaultScenarios, "comma-separated scenario names, or all")
 	flag.StringVar(&config.ConcurrencyValues, "concurrency", "1,4,16,64,256", "comma-separated concurrent client counts")
 	flag.DurationVar(&config.Duration, "duration", 30*time.Second, "measurement time per point")
@@ -239,8 +230,6 @@ func validateConfig(config benchmarkConfig) error {
 		return errors.New("opposite-clients must be positive")
 	case config.PayloadBytes < 64:
 		return errors.New("payload-bytes must be at least 64")
-	case config.AuthMode != "token" && config.AuthMode != "basic":
-		return errors.New("auth must be token or basic")
 	case config.CreateBoundary && strings.TrimSpace(config.Namespace) == "":
 		return errors.New("namespace is required with create-boundary")
 	}
@@ -308,26 +297,7 @@ func connect(ctx context.Context, config benchmarkConfig) (*benchmarkClient, err
 		admin:      grpcapi.NewAdminClient(conn),
 		ids:        idSource{next: uint64(time.Now().UnixNano())},
 	}
-	basic := base64.StdEncoding.EncodeToString([]byte(config.Username + ":" + config.Password))
-	basicCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Basic "+basic)
-	client.baseCtx = basicCtx
-	if config.AuthMode == "token" {
-		var headers metadata.MD
-		pingCtx, cancel := context.WithTimeout(basicCtx, config.Timeout)
-		_, pingErr := client.eventStore.Ping(pingCtx, &grpcapi.PingRequest{}, grpc.Header(&headers))
-		cancel()
-		if pingErr != nil {
-			conn.Close()
-			return nil, fmt.Errorf("authenticate: %w", pingErr)
-		}
-		tokens := headers.Get("x-auth-token")
-		if len(tokens) == 0 {
-			conn.Close()
-			return nil, errors.New("authenticate: server returned no x-auth-token")
-		}
-		client.baseCtx = metadata.AppendToOutgoingContext(ctx, "x-auth-token", tokens[0])
-	}
-	infoCtx, infoCancel := context.WithTimeout(client.baseCtx, config.Timeout)
+	infoCtx, infoCancel := context.WithTimeout(ctx, config.Timeout)
 	client.serverInfo, err = client.eventStore.GetServerInfo(infoCtx, &grpcapi.GetServerInfoRequest{})
 	infoCancel()
 	if err != nil {
@@ -338,8 +308,7 @@ func connect(ctx context.Context, config benchmarkConfig) (*benchmarkClient, err
 }
 
 func (c *benchmarkClient) requestContext(parent context.Context) (context.Context, context.CancelFunc) {
-	outgoing, _ := metadata.FromOutgoingContext(c.baseCtx)
-	return context.WithTimeout(metadata.NewOutgoingContext(parent, outgoing), c.config.Timeout)
+	return context.WithTimeout(parent, c.config.Timeout)
 }
 
 func (c *benchmarkClient) ensureBoundary(ctx context.Context) error {

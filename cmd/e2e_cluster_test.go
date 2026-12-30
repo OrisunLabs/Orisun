@@ -154,8 +154,6 @@ func (s *ClusterTestSuite) startBinary(t *testing.T, nodeIndex int) {
 		fmt.Sprintf("ORISUN_NATS_SERVER_NAME=orisun-nats-%d", nodeIndex),
 		fmt.Sprintf("ORISUN_NATS_STORE_DIR=%s", filepath.Join(s.tempDir, fmt.Sprintf("nats-node-%d", nodeIndex))), // Each node needs unique store directory
 		"ORISUN_LOGGING_LEVEL=DEBUG",
-		"ORISUN_ADMIN_USERNAME=admin",
-		"ORISUN_ADMIN_PASSWORD=changeit",
 		"ORISUN_ADMIN_BOUNDARY=orisun_admin",
 	}
 
@@ -216,7 +214,7 @@ func (s *ClusterTestSuite) createGRPCClient(t *testing.T, nodeIndex int) {
 
 func (s *ClusterTestSuite) createPostgresBoundary(t *testing.T, name, schema string) {
 	t.Helper()
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 	adminClient := pb.NewAdminClient(s.nodes[0].conn)
 	_, err := adminClient.CreateBoundary(ctx, &pb.CreateBoundaryRequest{
 		Name:      name,
@@ -315,7 +313,7 @@ func TestE2E_ClusteredDeployment(t *testing.T) {
 // Each node relays its own commits, so a subscription on one node must hear
 // about writes made through every node well inside the 10s idle threshold.
 func testCommitsOnAnyNodeWakeRemoteSubscriptions(t *testing.T, suite *ClusterTestSuite) {
-	ctx, cancel := context.WithTimeout(createAuthenticatedContext("admin", "changeit"), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	const boundary, eventType = "orisun_test_2", "CrossNodeWake"
 	stream, err := suite.nodes[0].client.CatchUpSubscribeToEvents(ctx, &pb.CatchUpSubscribeToEventStoreRequest{
@@ -352,8 +350,7 @@ func testCommitsOnAnyNodeWakeRemoteSubscriptions(t *testing.T, suite *ClusterTes
 }
 
 func testBasicClusterFunctionality(t *testing.T, suite *ClusterTestSuite) {
-	// Create authenticated context with admin credentials
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 
 	// Check if server processes are still running
 	for i, node := range suite.nodes {
@@ -404,8 +401,7 @@ func testBasicClusterFunctionality(t *testing.T, suite *ClusterTestSuite) {
 }
 
 func testEventConsistencyAcrossNodes(t *testing.T, suite *ClusterTestSuite) {
-	// Create authenticated context with admin credentials
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 
 	// Save events to the first node
 	eventsToSave := []*pb.EventToSave{

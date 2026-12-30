@@ -222,7 +222,6 @@ func validTestConfig() benchmarkConfig {
 		Boundary:            "benchmark",
 		Backend:             "postgres",
 		Namespace:           "benchmark",
-		AuthMode:            "token",
 		Duration:            time.Second,
 		Warmup:              time.Second,
 		Timeout:             time.Second,

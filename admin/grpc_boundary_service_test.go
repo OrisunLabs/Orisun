@@ -21,7 +21,7 @@ func TestAdminBoundaryRPCsEmitDefinitionEvents(t *testing.T) {
 		{
 			name: "new storage",
 			invoke: func(server *AdminServiceServer) (*grpcapi.BoundaryInfo, error) {
-				response, err := server.CreateBoundary(adminTestContext(), &grpcapi.CreateBoundaryRequest{
+				response, err := server.CreateBoundary(t.Context(), &grpcapi.CreateBoundaryRequest{
 					Name:        "sales",
 					Description: "Sales domain",
 					Placement:   &grpcapi.BoundaryPlacementInput{Backend: "postgres", Namespace: "tenant_data"},
@@ -36,7 +36,7 @@ func TestAdminBoundaryRPCsEmitDefinitionEvents(t *testing.T) {
 			name: "existing storage",
 
 			invoke: func(server *AdminServiceServer) (*grpcapi.BoundaryInfo, error) {
-				response, err := server.CreateBoundary(adminTestContext(), &grpcapi.CreateBoundaryRequest{
+				response, err := server.CreateBoundary(t.Context(), &grpcapi.CreateBoundaryRequest{
 					Name:        "sales",
 					Description: "Sales domain",
 					Placement:   &grpcapi.BoundaryPlacementInput{Backend: "postgres", Namespace: "tenant_data"},
@@ -50,7 +50,7 @@ func TestAdminBoundaryRPCsEmitDefinitionEvents(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			saver := &capturingBoundarySaver{}
-			server := NewGRPCAdminServerWithBoundaryCommands(nil, "orisun_admin", nil, nil, nil, nil, saver, emptyBoundaryRetriever{})
+			server := NewGRPCAdminServer(nil, "orisun_admin", GRPCAdminDependencies{BoundarySaver: saver, BoundaryReader: emptyBoundaryRetriever{}})
 			boundary, err := test.invoke(server)
 			if err != nil {
 				t.Fatalf("RPC error = %v", err)
@@ -73,8 +73,8 @@ func TestAdminBoundaryRPCsEmitDefinitionEvents(t *testing.T) {
 
 func TestCreateBoundaryRPCMapsAlreadyExists(t *testing.T) {
 	retriever := emptyBoundaryRetriever{existing: true}
-	server := NewGRPCAdminServerWithBoundaryCommands(nil, "orisun_admin", nil, nil, nil, nil, &capturingBoundarySaver{}, retriever)
-	_, err := server.CreateBoundary(adminTestContext(), &grpcapi.CreateBoundaryRequest{
+	server := NewGRPCAdminServer(nil, "orisun_admin", GRPCAdminDependencies{BoundarySaver: &capturingBoundarySaver{}, BoundaryReader: retriever})
+	_, err := server.CreateBoundary(t.Context(), &grpcapi.CreateBoundaryRequest{
 		Name:      "sales",
 		Placement: &grpcapi.BoundaryPlacementInput{Backend: "postgres", Namespace: "tenant_data"},
 	})
@@ -84,8 +84,8 @@ func TestCreateBoundaryRPCMapsAlreadyExists(t *testing.T) {
 }
 
 func TestCreateBoundaryRPCRequiresPlacement(t *testing.T) {
-	server := NewGRPCAdminServerWithBoundaryCommands(nil, "orisun_admin", nil, nil, nil, nil, &capturingBoundarySaver{}, emptyBoundaryRetriever{})
-	_, err := server.CreateBoundary(adminTestContext(), &grpcapi.CreateBoundaryRequest{Name: "sales"})
+	server := NewGRPCAdminServer(nil, "orisun_admin", GRPCAdminDependencies{BoundarySaver: &capturingBoundarySaver{}, BoundaryReader: emptyBoundaryRetriever{}})
+	_, err := server.CreateBoundary(t.Context(), &grpcapi.CreateBoundaryRequest{Name: "sales"})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("CreateBoundary() code = %s, error = %v", status.Code(err), err)
 	}
@@ -107,21 +107,21 @@ func TestAdminBoundaryCatalogRPCs(t *testing.T) {
 		{EventType: boundaryevents.EventTypeBoundaryCreated, Data: string(created), CommitPosition: 1, PreparePosition: 1},
 		{EventType: boundaryevents.EventTypeBoundaryActivated, Data: string(activated), CommitPosition: 2, PreparePosition: 2},
 	}}
-	server := NewGRPCAdminServerWithBoundaryCommands(nil, "orisun_admin", nil, nil, nil, nil, &capturingBoundarySaver{}, retriever)
+	server := NewGRPCAdminServer(nil, "orisun_admin", GRPCAdminDependencies{BoundarySaver: &capturingBoundarySaver{}, BoundaryReader: retriever})
 
-	list, err := server.ListBoundaries(operationsTestContext(), &grpcapi.ListBoundariesRequest{})
+	list, err := server.ListBoundaries(t.Context(), &grpcapi.ListBoundariesRequest{})
 	if err != nil || len(list.Boundaries) != 1 || list.Boundaries[0].Status != grpcapi.BoundaryLifecycleStatus_BOUNDARY_LIFECYCLE_STATUS_ACTIVE {
 		t.Fatalf("ListBoundaries() = %#v, %v", list, err)
 	}
-	get, err := server.GetBoundary(operationsTestContext(), &grpcapi.GetBoundaryRequest{Name: "sales"})
+	get, err := server.GetBoundary(t.Context(), &grpcapi.GetBoundaryRequest{Name: "sales"})
 	if err != nil || get.Boundary.Name != "sales" {
 		t.Fatalf("GetBoundary() = %#v, %v", get, err)
 	}
 }
 
 func TestGetBoundaryRPCMapsNotFound(t *testing.T) {
-	server := NewGRPCAdminServerWithBoundaryCommands(nil, "orisun_admin", nil, nil, nil, nil, &capturingBoundarySaver{}, emptyBoundaryRetriever{})
-	_, err := server.GetBoundary(operationsTestContext(), &grpcapi.GetBoundaryRequest{Name: "missing"})
+	server := NewGRPCAdminServer(nil, "orisun_admin", GRPCAdminDependencies{BoundarySaver: &capturingBoundarySaver{}, BoundaryReader: emptyBoundaryRetriever{}})
+	_, err := server.GetBoundary(t.Context(), &grpcapi.GetBoundaryRequest{Name: "missing"})
 	if status.Code(err) != codes.NotFound {
 		t.Fatalf("GetBoundary() code = %s, error = %v", status.Code(err), err)
 	}

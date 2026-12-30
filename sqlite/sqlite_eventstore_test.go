@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
-	"github.com/google/uuid"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 
@@ -680,7 +679,7 @@ func TestSqliteMetadataTablesAreSeparateFromBoundaryEventDB(t *testing.T) {
 			t.Fatalf("expected boundary DB to contain %s", table)
 		}
 	}
-	for _, table := range []string{"events_count", "projector_checkpoint", "users", "users_count"} {
+	for _, table := range []string{"events_count", "projector_checkpoint"} {
 		exists, err := tableExists(boundaryConn, table)
 		if err != nil {
 			t.Fatalf("boundary table check %s: %v", table, err)
@@ -1218,65 +1217,6 @@ func TestCreateDropBoundaryIndex_ValidationParity(t *testing.T) {
 			t.Fatalf("drop index: %v", err)
 		}
 	})
-}
-
-func TestAdminUserCacheInvalidatedOnDelete(t *testing.T) {
-	pools, metadataPools, cleanup := newTestPoolsWithMetadata(t)
-	defer cleanup()
-	logger, _ := logging.ZapLogger("error")
-	admin := NewSqliteAdminDBWithMetadata(pools, metadataPools, "test", logger)
-
-	user := eventstore.User{
-		Id:             uuid.NewString(),
-		Name:           "Test User",
-		Username:       "cache-delete-test",
-		HashedPassword: "hash",
-		Roles:          []eventstore.Role{eventstore.RoleAdmin},
-	}
-	if err := admin.UpsertUser(context.Background(), user); err != nil {
-		t.Fatalf("upsert user: %v", err)
-	}
-	if _, err := admin.GetUserByUsername(context.Background(), user.Username); err != nil {
-		t.Fatalf("expected cached user: %v", err)
-	}
-	if err := admin.DeleteUser(context.Background(), user.Id); err != nil {
-		t.Fatalf("delete user: %v", err)
-	}
-	if _, err := admin.GetUserByUsername(context.Background(), user.Username); err == nil {
-		t.Fatal("expected deleted user lookup to fail")
-	}
-}
-
-func TestAdminUserCacheEvictedOnUsernameChange(t *testing.T) {
-	pools, metadataPools, cleanup := newTestPoolsWithMetadata(t)
-	defer cleanup()
-	logger, _ := logging.ZapLogger("error")
-	admin := NewSqliteAdminDBWithMetadata(pools, metadataPools, "test", logger)
-
-	user := eventstore.User{
-		Id:             uuid.NewString(),
-		Name:           "Test User",
-		Username:       "old-name",
-		HashedPassword: "hash",
-		Roles:          []eventstore.Role{eventstore.RoleAdmin},
-	}
-	if err := admin.UpsertUser(context.Background(), user); err != nil {
-		t.Fatalf("upsert user: %v", err)
-	}
-	if _, err := admin.GetUserByUsername(context.Background(), "old-name"); err != nil {
-		t.Fatalf("expected cached user: %v", err)
-	}
-
-	user.Username = "new-name"
-	if err := admin.UpsertUser(context.Background(), user); err != nil {
-		t.Fatalf("rename user: %v", err)
-	}
-	if _, err := admin.GetUserByUsername(context.Background(), "old-name"); err == nil {
-		t.Fatal("old username must stop resolving after rename")
-	}
-	if _, err := admin.GetUserByUsername(context.Background(), "new-name"); err != nil {
-		t.Fatalf("new username should resolve: %v", err)
-	}
 }
 
 func TestSaveNotifiesSqliteEventSignalAfterCommit(t *testing.T) {

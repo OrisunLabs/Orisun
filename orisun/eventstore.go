@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -162,33 +161,6 @@ func prepareRequestedEventsForSave(events []*EventToSave) (PreparedEventBatch, e
 	return prepared, nil
 }
 
-func authorizeRequest(ctx context.Context, roles []Role) error {
-	// Check if the user has the necessary permissions to perform the query
-	user := ctx.Value(UserContextKey)
-	if user == nil {
-		return nil
-	}
-
-	// Check if the user has any of the necessary permissions to perform the query
-	userObj := user.(User)
-
-	// If no roles are specified, allow access
-	if len(roles) == 0 {
-		return nil
-	}
-
-	// Check if the user has any of the required roles
-	for _, requiredRole := range roles {
-		if slices.Contains(userObj.Roles, requiredRole) {
-			// User has at least one of the required roles
-			return nil
-		}
-	}
-
-	// User doesn't have any of the required roles
-	return statuscode.Errorf(statuscode.PermissionDenied, "user does not have any of the required roles")
-}
-
 func (s *EventStore) Ping(ctx context.Context) error {
 	if s.logger.IsDebugEnabled() {
 		s.logger.Debugf("Ping called")
@@ -197,9 +169,6 @@ func (s *EventStore) Ping(ctx context.Context) error {
 }
 
 func (s *EventStore) CreateIndex(ctx context.Context, req *CreateIndexRequest) error {
-	if err := authorizeRequest(ctx, []Role{RoleAdmin}); err != nil {
-		return err
-	}
 	if s.indexManager == nil {
 		return statuscode.Errorf(statuscode.Unimplemented, "index management is not configured")
 	}
@@ -257,9 +226,6 @@ func (s *EventStore) CreateIndex(ctx context.Context, req *CreateIndexRequest) e
 }
 
 func (s *EventStore) DropIndex(ctx context.Context, req *DropIndexRequest) error {
-	if err := authorizeRequest(ctx, []Role{RoleAdmin}); err != nil {
-		return err
-	}
 	if s.indexManager == nil {
 		return statuscode.Errorf(statuscode.Unimplemented, "index management is not configured")
 	}
@@ -282,9 +248,6 @@ func (s *EventStore) DropIndex(ctx context.Context, req *DropIndexRequest) error
 }
 
 func (s *EventStore) ListIndexes(ctx context.Context, req *ListIndexesRequest) (*ListIndexesResponse, error) {
-	if err := authorizeRequest(ctx, []Role{RoleAdmin, RoleOperations}); err != nil {
-		return nil, err
-	}
 	if s.indexManager == nil {
 		return nil, statuscode.Errorf(statuscode.Unimplemented, "index management is not configured")
 	}
@@ -310,9 +273,6 @@ func (s *EventStore) ListIndexes(ctx context.Context, req *ListIndexesRequest) (
 }
 
 func (s *EventStore) GetIndex(ctx context.Context, req *GetIndexRequest) (*GetIndexResponse, error) {
-	if err := authorizeRequest(ctx, []Role{RoleAdmin, RoleOperations}); err != nil {
-		return nil, err
-	}
 	if s.indexManager == nil {
 		return nil, statuscode.Errorf(statuscode.Unimplemented, "index management is not configured")
 	}
@@ -335,9 +295,6 @@ func (s *EventStore) GetIndex(ctx context.Context, req *GetIndexRequest) (*GetIn
 func (s *EventStore) SaveEventsV2(ctx context.Context, req *SaveEventsV2Request) (*WriteResult, error) {
 	if s.logger.IsDebugEnabled() {
 		s.logger.Debugf("SaveEventsV2 called with req: %v", req)
-	}
-	if err := authorizeRequest(ctx, []Role{RoleAdmin, RoleOperations}); err != nil {
-		return nil, err
 	}
 	return s.saveEventsV2Request(ctx, req)
 }

@@ -21,7 +21,7 @@ func TestCanonicalBatchMatchesCompleteEnvelope(t *testing.T) {
 	for i, tag := range []orisun.ReadTag{{Key: "__eventType", Value: "Created"}, {Key: "__commitPosition", Value: "1"}, {Key: "__preparePosition", Value: "0"}, {Key: "__writeId", Value: "1:0"}} {
 		t.Run(tag.Key, func(t *testing.T) {
 			boundary := fmt.Sprintf("envelope_batch_%d", i)
-			require.NoError(t, RunDbScripts(db, boundary, "public", false, t.Context()))
+			require.NoError(t, RunDbScripts(db, boundary, "public", t.Context()))
 			events, err := json.Marshal(orisun.PreparedEventBatch{{EventType: "Created", DataJSON: `{}`, MetadataJSON: `{}`}})
 			require.NoError(t, err)
 			checks, err := orisun.MarshalConsistency([]orisun.ConsistencyCheck{{Criteria: []orisun.ReadCriterion{{Tags: []orisun.ReadTag{tag}}}, Position: orisun.NotExistsPosition()}})
@@ -61,7 +61,7 @@ func TestEnvelopeWritesResolveTheirOwnSchema(t *testing.T) {
 	require.NoError(t, err)
 	for i := range 2 {
 		boundary := fmt.Sprintf("scoped_%d", i)
-		require.NoError(t, RunDbScripts(db, boundary, "envelope_tenant", false, t.Context()))
+		require.NoError(t, RunDbScripts(db, boundary, "envelope_tenant", t.Context()))
 		events, err := json.Marshal(orisun.PreparedEventBatch{{EventType: "Created", DataJSON: `{"context":"one"}`, MetadataJSON: `{}`}})
 		require.NoError(t, err)
 		consistency := json.RawMessage(`[]`)

@@ -4,16 +4,12 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"github.com/OrisunLabs/Orisun/admin"
 	boundaryprovisioning "github.com/OrisunLabs/Orisun/admin/slices/boundary_provisioning"
 	common "github.com/OrisunLabs/Orisun/admin/slices/common"
 	createboundary "github.com/OrisunLabs/Orisun/admin/slices/create_boundary"
-	"github.com/OrisunLabs/Orisun/admin/slices/create_user"
 	"github.com/OrisunLabs/Orisun/admin/slices/dashboard/event_count"
-	"github.com/OrisunLabs/Orisun/admin/slices/dashboard/user_count"
-	up "github.com/OrisunLabs/Orisun/admin/slices/users_projection"
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
 	c "github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/internal/eventstoreadapter"
@@ -272,16 +268,6 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		return nil
 	}
 
-	getUserCount := func(ctx context.Context) (user_count.UserCountReadModel, error) {
-		count, err := backend.AdminDB.GetUsersCount(ctx)
-		if err != nil {
-			return user_count.UserCountReadModel{}, err
-		}
-		return user_count.UserCountReadModel{
-			Count: count,
-		}, nil
-	}
-
 	getEventCount := func(ctx context.Context, boundary string) (event_count.EventCountReadModel, error) {
 		count, err := backend.AdminDB.GetEventsCount(ctx, boundary)
 		if err != nil {
@@ -291,18 +277,6 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 			Count: count,
 		}, nil
 	}
-
-	startUserCountProjector(
-		ctx,
-		config.Admin.Boundary,
-		backend.AdminDB.GetProjectorLastPosition,
-		backend.AdminDB.UpdateProjectorPosition,
-		eventStore.SubscribeToAllEvents,
-		getUserCount,
-		jetStreamPublishFunction,
-		backend.AdminDB.SaveUsersCount,
-		AppLogger,
-	)
 
 	newEventCountProjectors := newEventCountProjectionManager(
 		ctx,
@@ -321,215 +295,17 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 	}
 	provisionedBoundariesMu.Unlock()
 
-	startUserProjector(
-		ctx,
-		config.Admin.Boundary,
-		backend.AdminDB.GetProjectorLastPosition,
-		backend.AdminDB.UpdateProjectorPosition,
-		backend.AdminDB.UpsertUser,
-		backend.AdminDB.DeleteUser,
-		backend.AdminDB.GetUserById,
-		eventStore.SubscribeToAllEvents,
-		eventStore.SaveEventsV2,
-		eventStore.GetEvents,
-		AppLogger,
-	)
-
-	// Create default user
-	err = createDefaultUser(
-		ctx,
-		config.Admin.Boundary,
-		eventStore,
-		AppLogger,
-	)
-	if err != nil {
-		AppLogger.Infof("%v", err)
-	}
-
-	// Create authenticator for gRPC authentication
-	authenticator := admin.NewAuthenticator(
-		eventStore.GetEvents,
-		AppLogger,
-		config.Admin.Boundary,
-		backend.AdminDB.GetUserByUsername,
-		config.Auth.SessionTTL,
-	)
-
-	startAuthUserProjector(
-		ctx,
-		config.Admin.Boundary,
-		eventStore.SubscribeToAllEvents,
-		authenticator,
-		AppLogger,
-	)
-
 	// Start gRPC server
 	startGRPCServer(
 		ctx,
 		config,
 		eventStore,
-		authenticator,
 		backend.AdminDB,
 		backend.SaveEvents,
 		backend.GetEvents,
 		natsRuntime.HealthCheck,
 		AppLogger,
 	)
-}
-
-func createDefaultUser(ctx context.Context, adminBoundary string, eventstore *orisun.EventStore, logger l.Logger) error {
-	var userExistsError create_user.UserExistsError
-	if _, err := create_user.CreateUser(
-		ctx,
-		"admin",
-		"admin",
-		"changeit",
-		[]orisun.Role{orisun.RoleAdmin},
-		adminBoundary,
-		eventstore.SaveEventsV2,
-		eventstore.GetEvents,
-		logger,
-		nil,
-	); err != nil && !errors.As(err, &userExistsError) {
-		return err
-	}
-	return nil
-}
-
-func startUserProjector(
-	ctx context.Context,
-	adminBoundary string,
-	getProjectorLastPosition common.GetProjectorLastPositionType,
-	updateProjectorPosition common.UpdateProjectorPositionType,
-	createNewUser up.CreateNewUserType,
-	deleteUser up.DeleteUserType,
-	getUserById up.GetUserById,
-	subscribeToEvents common.SubscribeToEventStoreType,
-	saveEvents common.SaveEventsType,
-	getEvents common.GetEventsType,
-	logger l.Logger) {
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.Go(func() error {
-		userProjector := up.NewUserProjector(
-			getProjectorLastPosition,
-			updateProjectorPosition,
-			createNewUser,
-			deleteUser,
-			getUserById,
-			saveEvents,
-			getEvents,
-			logger,
-			adminBoundary,
-			subscribeToEvents,
-		)
-		backoff := orisun.Backoff{Base: 100 * time.Millisecond, Max: 5 * time.Second}
-		for {
-			select {
-			case <-groupCtx.Done():
-				return groupCtx.Err()
-			default:
-				err := userProjector.Start(groupCtx)
-
-				if err != nil {
-					if logger.IsDebugEnabled() {
-						logger.Debugf("Failed to start user projection (likely due to lock contention): %v - will retry", err)
-					}
-					if waitErr := backoff.Wait(groupCtx); waitErr != nil {
-						return waitErr
-					}
-					continue
-				}
-				logger.Info("User projector started")
-				return nil
-			}
-		}
-	})
-}
-
-func startAuthUserProjector(
-	ctx context.Context,
-	adminBoundary string,
-	subscribeToEvents common.SubscribeToEventStoreType,
-	authenticator *admin.Authenticator,
-	logger l.Logger) {
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.Go(func() error {
-		userProjector := admin.NewAuthUserProjector(
-			logger,
-			subscribeToEvents,
-			adminBoundary,
-			authenticator.RevokeUserSessions,
-		)
-		backoff := orisun.Backoff{Base: 100 * time.Millisecond, Max: 5 * time.Second}
-		for {
-			select {
-			case <-groupCtx.Done():
-				return groupCtx.Err()
-			default:
-				err := userProjector.Start(groupCtx)
-
-				if err != nil {
-					if logger.IsDebugEnabled() {
-						logger.Debugf("Failed to start auth user projection (likely due to lock contention): %v - will retry", err)
-					}
-					if waitErr := backoff.Wait(groupCtx); waitErr != nil {
-						return waitErr
-					}
-					continue
-				}
-				logger.Info("Auth user projector started")
-				return nil
-			}
-		}
-	})
-}
-
-func startUserCountProjector(
-	ctx context.Context,
-	adminBoundary string,
-	getProjectorLastPosition common.GetProjectorLastPositionType,
-	updateProjectorPosition common.UpdateProjectorPositionType,
-	subscribeToEvents common.SubscribeToEventStoreType,
-	getUserCount user_count.GetUserCount,
-	publishToPubSub common.PublishToPubSubType,
-	saveUserCount user_count.SaveUserCount,
-	logger l.Logger) {
-
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.Go(func() error {
-		userProjector := user_count.NewUserCountProjection(
-			adminBoundary,
-			getProjectorLastPosition,
-			publishToPubSub,
-			getUserCount,
-			saveUserCount,
-			subscribeToEvents,
-			updateProjectorPosition,
-			logger,
-		)
-		backoff := orisun.Backoff{Base: 100 * time.Millisecond, Max: 5 * time.Second}
-		for {
-			select {
-			case <-groupCtx.Done():
-				return groupCtx.Err()
-			default:
-				err := userProjector.Start(groupCtx)
-
-				if err != nil {
-					if logger.IsDebugEnabled() {
-						logger.Debugf("Failed to start user count projection (likely due to lock contention): %v - will retry", err)
-					}
-					if waitErr := backoff.Wait(groupCtx); waitErr != nil {
-						return waitErr
-					}
-					continue
-				}
-				logger.Info("User count projector started")
-				return nil
-			}
-		}
-	})
-
 }
 
 type eventCountProjectionManager struct {
@@ -717,11 +493,14 @@ func LoadTLSCredentials(config c.AppConfig, logger l.Logger) (credentials.Transp
 	return creds, nil
 }
 
+// storageHealthProbeName is never checkpointed: looking it up is an indexed miss
+// that still proves the backend's metadata storage answers reads.
+const storageHealthProbeName = "grpc-health-probe"
+
 func startGRPCServer(
 	ctx context.Context,
 	config c.AppConfig,
 	eventStore *orisun.EventStore,
-	authenticator *admin.Authenticator,
 	adminDB common.DB,
 	boundarySaver orisun.EventsSaver,
 	boundaryReader orisun.EventsRetriever,
@@ -768,6 +547,9 @@ func startGRPCServer(
 	} else {
 		logger.Infof("gRPC server running in insecure mode (TLS disabled)")
 	}
+	if !config.Grpc.TLS.Enabled || !config.Grpc.TLS.ClientAuthRequired {
+		logger.Warnf("gRPC requests are not authenticated: any client that can reach port %s has full access", config.Grpc.Port)
+	}
 
 	// Add interceptors and other options
 	serverOpts = append(serverOpts,
@@ -775,14 +557,12 @@ func startGRPCServer(
 			admin.UnaryMetricsInterceptor(),
 			compressionUnaryInterceptor(),
 			admin.UnaryTracingInterceptor(logger),
-			admin.UnaryAuthInterceptor(authenticator, logger),
 			recoveryInterceptor(logger),
 		),
 		grpc.ChainStreamInterceptor(
 			admin.StreamMetricsInterceptor(),
 			compressionStreamInterceptor(),
 			admin.StreamTracingInterceptor(logger),
-			admin.StreamAuthInterceptor(authenticator, logger),
 			streamErrorInterceptor(logger),
 		),
 		grpc.ConnectionTimeout(config.Grpc.ConnectionTimeout),
@@ -815,18 +595,13 @@ func startGRPCServer(
 	healthpb.RegisterHealthServer(grpcServer, healthServer)
 
 	// Register Admin service
-	grpcAdminServer := admin.NewGRPCAdminServerWithDependencies(
+	grpcAdminServer := admin.NewGRPCAdminServer(
 		logger,
 		config.Admin.Boundary,
 		admin.GRPCAdminDependencies{
-			GetEvents:            eventStore.GetEvents,
-			SaveEvents:           eventStore.SaveEventsV2,
-			ListAdminUsers:       adminDB.ListAdminUsers,
-			GetUserCount:         adminDB.GetUsersCount,
-			GetEventCount:        adminDB.GetEventsCount,
-			CredentialsValidator: authenticator,
-			BoundarySaver:        boundarySaver,
-			BoundaryReader:       boundaryReader,
+			GetEventCount:  adminDB.GetEventsCount,
+			BoundarySaver:  boundarySaver,
+			BoundaryReader: boundaryReader,
 		},
 	)
 	grpcapi.RegisterAdminServer(grpcServer, grpcAdminServer)
@@ -849,7 +624,7 @@ func startGRPCServer(
 		{
 			name: "durable storage",
 			check: func(probeCtx context.Context) error {
-				_, err := adminDB.GetUsersCount(probeCtx)
+				_, err := adminDB.GetProjectorLastPosition(probeCtx, storageHealthProbeName)
 				return err
 			},
 		},

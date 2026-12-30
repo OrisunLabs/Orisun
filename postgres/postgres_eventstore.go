@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/groupcommit"
@@ -344,15 +343,8 @@ type PostgresAdminDB struct {
 	registry      *BoundaryRegistry
 
 	// Pre-formatted admin queries (fixed schema/boundary)
-	qListUsers          string
 	qGetProjectorPos    string
 	qUpsertProjectorPos string
-	qDeleteUser         string
-	qGetUserByUsername  string
-	qGetUserById        string
-	qUpsertUser         string
-	qGetUsersCount      string
-	qSaveUsersCount     string
 }
 
 func NewPostgresAdminDB(db *sql.DB, logger logging.Logger, schema string, boundary string, boundarySchemaMappings map[string]config.BoundaryToPostgresSchemaMapping) *PostgresAdminDB {
@@ -367,38 +359,9 @@ func NewPostgresAdminDBWithRegistry(db *sql.DB, logger logging.Logger, schema st
 		adminBoundary: boundary,
 		registry:      registry,
 
-		qListUsers:          fmt.Sprintf("SELECT id, name, username, password_hash, roles FROM %s.%s_users ORDER BY id", schema, boundary),
 		qGetProjectorPos:    fmt.Sprintf("SELECT COALESCE(commit_position, 0), COALESCE(prepare_position, 0) FROM %s.%s_projector_checkpoint where name = $1", schema, boundary),
 		qUpsertProjectorPos: fmt.Sprintf("INSERT INTO %s.%s_projector_checkpoint (id, name, commit_position, prepare_position) VALUES ($1, $2, $3, $4) ON CONFLICT (name) DO UPDATE SET commit_position = $3, prepare_position = $4", schema, boundary),
-		qDeleteUser:         fmt.Sprintf("DELETE FROM %s.%s_users WHERE id = $1", schema, boundary),
-		qGetUserByUsername:  fmt.Sprintf("SELECT id, name, username, password_hash, roles FROM %s.%s_users where username = $1", schema, boundary),
-		qGetUserById:        fmt.Sprintf("SELECT id, name, username, password_hash, roles FROM %s.%s_users where id = $1", schema, boundary),
-		qUpsertUser:         fmt.Sprintf("INSERT INTO %s.%s_users (id, name, username, password_hash, roles) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO UPDATE SET name = $2, username = $3, password_hash = $4, roles = $5, updated_at = $6", schema, boundary),
-		qGetUsersCount:      fmt.Sprintf("SELECT user_count FROM %s.%s_users_count limit 1", schema, boundary),
-		qSaveUsersCount:     fmt.Sprintf("INSERT INTO %s.%s_users_count (id, user_count, created_at, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO UPDATE SET user_count = $2, updated_at = $4", schema, boundary),
 	}
-}
-
-var userCache = map[string]*eventstore.User{}
-
-func (s *PostgresAdminDB) ListAdminUsers(ctx context.Context) ([]*eventstore.User, error) {
-	rows, err := s.db.QueryContext(ctx, s.qListUsers)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var users []*eventstore.User
-	for rows.Next() {
-		var user eventstore.User
-		user, err = s.scanUser(rows)
-		if err != nil {
-			return nil, err
-		}
-		users = append(users, &user)
-	}
-
-	return users, nil
 }
 
 func (s *PostgresAdminDB) GetProjectorLastPosition(ctx context.Context, projectorName string) (*eventstore.Position, error) {
@@ -444,137 +407,6 @@ func (p *PostgresAdminDB) UpdateProjectorPosition(ctx context.Context, name stri
 	return nil
 }
 
-func (p *PostgresAdminDB) DeleteUser(ctx context.Context, id string) error {
-	_, err := p.db.ExecContext(
-		ctx,
-		p.qDeleteUser,
-		id,
-	)
-
-	if err != nil {
-		p.logger.Error("Error updating checkpoint: %v", err)
-		return err
-	}
-	return nil
-}
-
-func (s *PostgresAdminDB) scanUser(rows *sql.Rows) (eventstore.User, error) {
-	var user eventstore.User
-	var roles []string
-	if err := rows.Scan(&user.Id, &user.Name, &user.Username, &user.HashedPassword, pq.Array(&roles)); err != nil {
-		s.logger.Error("Failed to scan user row: %v", err)
-		return eventstore.User{}, err
-	}
-
-	for _, role := range roles {
-		user.Roles = append(user.Roles, eventstore.Role(role))
-	}
-	return user, nil
-}
-
-func (s *PostgresAdminDB) GetUserByUsername(ctx context.Context, username string) (eventstore.User, error) {
-	user := userCache[username]
-	if user != nil {
-		if s.logger.IsDebugEnabled() {
-			s.logger.Debug("Fetched from cache")
-		}
-		return *user, nil
-	}
-
-	rows, err := s.db.QueryContext(ctx, s.qGetUserByUsername, username)
-	if err != nil {
-		s.logger.Infof("User: %v", err)
-		return eventstore.User{}, err
-	}
-	defer rows.Close()
-
-	var userResponse eventstore.User
-	if rows.Next() {
-		userResponse, err = s.scanUser(rows)
-		if err != nil {
-			return eventstore.User{}, err
-		}
-	}
-
-	if userResponse.Id != "" {
-		userCache[username] = &userResponse
-		return userResponse, nil
-	}
-	return eventstore.User{}, fmt.Errorf("user not found")
-}
-
-func (s *PostgresAdminDB) GetUserById(ctx context.Context, id string) (eventstore.User, error) {
-	rows, err := s.db.QueryContext(ctx, s.qGetUserById, id)
-	if err != nil {
-		if s.logger.IsDebugEnabled() {
-			s.logger.Debugf("User by ID: %v", err)
-		}
-		return eventstore.User{}, err
-	}
-	defer rows.Close()
-
-	var userResponse eventstore.User
-	if rows.Next() {
-		userResponse, err = s.scanUser(rows)
-		if err != nil {
-			return eventstore.User{}, err
-		}
-	}
-
-	if userResponse.Id != "" {
-		return userResponse, nil
-	}
-	return eventstore.User{}, fmt.Errorf("user not found with id: %s", id)
-}
-
-func (s *PostgresAdminDB) UpsertUser(ctx context.Context, user eventstore.User) error {
-	roleStrings := make([]string, len(user.Roles))
-	for i, role := range user.Roles {
-		roleStrings[i] = string(role)
-	}
-	rolesStr := "{" + strings.Join(roleStrings, ",") + "}"
-
-	_, err := s.db.ExecContext(
-		ctx,
-		s.qUpsertUser,
-		user.Id,
-		user.Name,
-		user.Username,
-		user.HashedPassword,
-		rolesStr,
-		time.Now().UTC(),
-	)
-
-	if err != nil {
-		s.logger.Error("Error upserting user: %v", err)
-		return err
-	}
-
-	// Update cache
-	userCache[user.Username] = &user
-	return nil
-}
-
-func (s *PostgresAdminDB) GetUsersCount(ctx context.Context) (uint32, error) {
-	rows, err := s.db.QueryContext(ctx, s.qGetUsersCount)
-	if err != nil {
-		if s.logger.IsDebugEnabled() {
-			s.logger.Debugf("User count: %v", err)
-		}
-		return 0, err
-	}
-	defer rows.Close()
-
-	var count uint32 = 0
-	if rows.Next() {
-		if err := rows.Scan(&count); err != nil {
-			s.logger.Error("Failed to scan user count: %v", err)
-			return 0, err
-		}
-	}
-	return count, nil
-}
-
 func (s *PostgresAdminDB) GetEventsCount(ctx context.Context, boundary string) (int, error) {
 	entry, ok := s.registry.lookup(boundary)
 	if !ok {
@@ -606,28 +438,7 @@ func (s *PostgresAdminDB) GetEventsCount(ctx context.Context, boundary string) (
 	return count, nil
 }
 
-const (
-	userCountId  = "0195c053-57e7-7a6d-8e17-a2a695f67d1f"
-	eventCountId = "0195c053-57e7-7a6d-8e17-a2a695f67d2f"
-)
-
-func (s *PostgresAdminDB) SaveUsersCount(ctx context.Context, users_count uint32) error {
-	_, err := s.db.ExecContext(
-		ctx,
-		s.qSaveUsersCount,
-		userCountId,
-		int64(users_count),
-		time.Now().UTC(),
-		time.Now().UTC(),
-	)
-
-	if err != nil {
-		s.logger.Error("Error creating user count: %v", err)
-		return err
-	}
-
-	return nil
-}
+const eventCountId = "0195c053-57e7-7a6d-8e17-a2a695f67d2f"
 
 func (s *PostgresAdminDB) SaveEventCount(ctx context.Context, event_count int, boundary string) error {
 	entry, ok := s.registry.lookup(boundary)
@@ -1062,9 +873,8 @@ func InitializePostgresDatabaseRuntime(
 
 	// Initialize tables for each boundary
 	for boundary, mapping := range postgesBoundarySchemaMappings {
-		isAdminBoundary := boundary == adminConfig.Boundary
 		// Use write pool for database migrations (schema changes)
-		if err = RunDbScripts(writeDB, boundary, mapping.Schema, isAdminBoundary, ctx); err != nil {
+		if err = RunDbScripts(writeDB, boundary, mapping.Schema, ctx); err != nil {
 			logger.Fatalf("Failed to run database migrations for boundary %s in schema %s: %v", boundary, mapping.Schema, err)
 		}
 
@@ -1095,7 +905,7 @@ func InitializePostgresDatabaseRuntime(
 		logger.Fatalf("Failed to create lock provider: %v", err)
 	}
 	// lockProvider := postgres.NewPGLockProvider(db, AppLogger)
-	// Use admin pool for admin operations (user management)
+	// Use admin pool for checkpoints, event counts, and index management
 	adminDB := NewPostgresAdminDBWithRegistry(
 		adminDBPool,
 		logger,

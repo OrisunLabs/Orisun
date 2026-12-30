@@ -16,7 +16,7 @@ func TestTagOperatorsContract(t *testing.T) {
 	db, err := setupTestDatabase(t, container)
 	require.NoError(t, err)
 	defer db.Close()
-	require.NoError(t, RunDbScripts(db, "test_boundary", "operator_tenant", false, t.Context()))
+	require.NoError(t, RunDbScripts(db, "test_boundary", "operator_tenant", t.Context()))
 	_, err = db.Exec("DROP FUNCTION public.orisun_stored_criterion_sql(jsonb,text); DROP FUNCTION public.orisun_compare_number(text,text)")
 	require.NoError(t, err)
 	logger, _ := logging.ZapLogger("error")

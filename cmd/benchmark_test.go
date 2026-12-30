@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
 
 	"github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/logging"
@@ -58,28 +57,6 @@ const (
 	benchmarkGRPCReadBufferSize  = 65536
 	benchmarkRecommendedInFlight = 1024
 )
-
-func benchmarkAuthTokenInterceptor() grpc.UnaryClientInterceptor {
-	var token atomic.Value
-
-	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-		if v := token.Load(); v != nil {
-			ctx = metadata.AppendToOutgoingContext(ctx, "x-auth-token", v.(string))
-		}
-
-		var responseMD metadata.MD
-		var responseTrailer metadata.MD
-		opts = append(opts, grpc.Header(&responseMD), grpc.Trailer(&responseTrailer))
-
-		err := invoker(ctx, method, req, reply, cc, opts...)
-		if err == nil {
-			if tokens := responseMD.Get("x-auth-token"); len(tokens) > 0 {
-				token.Store(tokens[0])
-			}
-		}
-		return err
-	}
-}
 
 // benchBackend reads ORISUN_BENCH_BACKEND, defaulting to "postgres".
 // Set ORISUN_BENCH_BACKEND=sqlite to run gRPC benchmarks against the sqlite backend.
@@ -216,8 +193,6 @@ func (s *BenchmarkSetup) startBinary(b *testing.B) {
 		"ORISUN_NATS_CLUSTER_PORT=16222",
 		"ORISUN_NATS_CLUSTER_ENABLED=false",
 		"ORISUN_LOGGING_LEVEL=WARN",
-		"ORISUN_ADMIN_USERNAME=admin",
-		"ORISUN_ADMIN_PASSWORD=changeit",
 		"ORISUN_ADMIN_BOUNDARY=benchmark_admin",
 	}
 
@@ -282,12 +257,12 @@ func (s *BenchmarkSetup) waitForGRPCServer(b *testing.B) {
 }
 
 func (s *BenchmarkSetup) createGRPCClient(b *testing.B) {
-	conn, client := s.createGRPCEventStoreClient(b, true)
+	conn, client := s.createGRPCEventStoreClient(b)
 	s.conn = conn
 	s.client = client
 
-	// Wait for admin user to be created by the projector.
-	s.authenticateGRPCClient(b, s.client)
+	// Wait until the server answers.
+	s.waitForPing(b, s.client)
 }
 
 func (s *BenchmarkSetup) createBenchmarkBoundaries(b *testing.B) {
@@ -298,13 +273,13 @@ func (s *BenchmarkSetup) createBenchmarkBoundaries(b *testing.B) {
 		if s.backend == "sqlite" {
 			namespace = name
 		}
-		_, err := adminClient.CreateBoundary(s.authContext(), &grpcapi.CreateBoundaryRequest{
+		_, err := adminClient.CreateBoundary(s.ctx, &grpcapi.CreateBoundaryRequest{
 			Name:      name,
 			Placement: &grpcapi.BoundaryPlacementInput{Backend: s.backend, Namespace: namespace},
 		})
 		require.NoError(b, err)
 		require.Eventually(b, func() bool {
-			response, getErr := adminClient.GetBoundary(s.authContext(), &grpcapi.GetBoundaryRequest{Name: name})
+			response, getErr := adminClient.GetBoundary(s.ctx, &grpcapi.GetBoundaryRequest{Name: name})
 			return getErr == nil &&
 				response.Boundary != nil &&
 				response.Boundary.Status == grpcapi.BoundaryLifecycleStatus_BOUNDARY_LIFECYCLE_STATUS_ACTIVE
@@ -312,7 +287,7 @@ func (s *BenchmarkSetup) createBenchmarkBoundaries(b *testing.B) {
 	}
 }
 
-func (s *BenchmarkSetup) createGRPCEventStoreClient(b *testing.B, captureAuthToken bool) (*grpc.ClientConn, grpcapi.EventStoreClient) {
+func (s *BenchmarkSetup) createGRPCEventStoreClient(b *testing.B) (*grpc.ClientConn, grpcapi.EventStoreClient) {
 	b.Helper()
 
 	dialOptions := []grpc.DialOption{
@@ -323,74 +298,38 @@ func (s *BenchmarkSetup) createGRPCEventStoreClient(b *testing.B, captureAuthTok
 		grpc.WithWriteBufferSize(benchmarkGRPCWriteBufferSize),
 		grpc.WithReadBufferSize(benchmarkGRPCReadBufferSize),
 	}
-	if captureAuthToken {
-		dialOptions = append(dialOptions, grpc.WithUnaryInterceptor(benchmarkAuthTokenInterceptor()))
-	}
 
 	conn, err := grpc.Dial(fmt.Sprintf("127.0.0.1:%s", s.grpcPort), dialOptions...)
 	require.NoError(b, err)
 	return conn, grpcapi.NewEventStoreClient(conn)
 }
 
-func (s *BenchmarkSetup) authenticateGRPCClient(b *testing.B, client grpcapi.EventStoreClient) {
+func (s *BenchmarkSetup) waitForPing(b *testing.B, client grpcapi.EventStoreClient) {
 	b.Helper()
 
 	var pingResp *grpcapi.PingResponse
 	var err error
 	for i := range 30 {
-		pingResp, err = client.Ping(s.authContext(), &grpcapi.PingRequest{})
+		pingResp, err = client.Ping(s.ctx, &grpcapi.PingRequest{})
 		if err == nil {
-			b.Logf("Authentication successful on attempt %d", i+1)
+			b.Logf("Server ready on attempt %d", i+1)
 			return
 		}
-		b.Logf("Authentication attempt %d failed: %v, retrying...", i+1, err)
+		b.Logf("Ping attempt %d failed: %v, retrying...", i+1, err)
 		time.Sleep(time.Second)
 	}
 	b.Fatalf("Final ping response: %v, %v", pingResp, err)
 }
 
-func (s *BenchmarkSetup) authTokenForGRPCClient(b *testing.B, client grpcapi.EventStoreClient) string {
-	b.Helper()
-
-	var responseMD metadata.MD
-	_, err := client.Ping(s.authContext(), &grpcapi.PingRequest{}, grpc.Header(&responseMD))
-	require.NoError(b, err)
-
-	tokens := responseMD.Get("x-auth-token")
-	require.NotEmpty(b, tokens)
-	return tokens[0]
-}
-
-func (s *BenchmarkSetup) tokenAuthContext(token string) context.Context {
-	return metadata.AppendToOutgoingContext(s.ctx, "x-auth-token", token)
-}
-
-func (s *BenchmarkSetup) createGRPCBenchmarkClients(b *testing.B, count int, authMode string) ([]*grpc.ClientConn, []benchmarkGRPCClient) {
+func (s *BenchmarkSetup) createGRPCBenchmarkClients(b *testing.B, count int) ([]*grpc.ClientConn, []benchmarkGRPCClient) {
 	b.Helper()
 
 	conns := make([]*grpc.ClientConn, 0, count)
 	clients := make([]benchmarkGRPCClient, 0, count)
 	for range count {
-		useAuthTokenInterceptor := authMode == "rolling_token_interceptor"
-		conn, client := s.createGRPCEventStoreClient(b, useAuthTokenInterceptor)
+		conn, client := s.createGRPCEventStoreClient(b)
 		conns = append(conns, conn)
-
-		switch authMode {
-		case "rolling_token_interceptor":
-			s.authenticateGRPCClient(b, client)
-			clients = append(clients, benchmarkGRPCClient{
-				client: client,
-				ctx:    s.authContext(),
-			})
-		case "static_token":
-			token := s.authTokenForGRPCClient(b, client)
-			clients = append(clients, benchmarkGRPCClient{
-				client: client,
-				ctx:    s.tokenAuthContext(token),
-			})
-		default:
-			b.Fatalf("unknown benchmark auth mode: %s", authMode)
-		}
+		clients = append(clients, benchmarkGRPCClient{client: client, ctx: s.ctx})
 	}
 	return conns, clients
 }
@@ -439,11 +378,6 @@ func (s *BenchmarkSetup) cleanup(b *testing.B) {
 	// SQLite tempdir is auto-cleaned by t.TempDir; nothing to do here.
 
 	s.cancel()
-}
-
-func (s *BenchmarkSetup) authContext() context.Context {
-	creds := base64.StdEncoding.EncodeToString([]byte("admin:changeit"))
-	return metadata.AppendToOutgoingContext(s.ctx, "authorization", "Basic "+creds)
 }
 
 func generateRandomEvent(eventType string) *grpcapi.EventToSave {
@@ -533,7 +467,7 @@ func BenchmarkGetEvents(b *testing.B) {
 	boundary := "benchmark_test"
 	streamId := uuid.New().String()
 	events := generateEvents(1000, streamId)
-	_, err := setup.client.SaveEventsV2(setup.authContext(), &grpcapi.SaveEventsV2Request{
+	_, err := setup.client.SaveEventsV2(setup.ctx, &grpcapi.SaveEventsV2Request{
 		Boundary: boundary,
 		Events:   events,
 	})
@@ -543,7 +477,7 @@ func BenchmarkGetEvents(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := setup.client.GetEvents(setup.authContext(), &grpcapi.GetEventsRequest{
+		_, err := setup.client.GetEvents(setup.ctx, &grpcapi.GetEventsRequest{
 			Boundary: boundary,
 			Count:    50,
 		})
@@ -563,7 +497,7 @@ func BenchmarkSubscribeToEvents(b *testing.B) {
 	// Pre-populate with events to ensure subscription has data to read
 	for range 100 {
 		event := generateRandomEvent("PrePopulateEvent")
-		_, err := setup.client.SaveEventsV2(setup.authContext(), &grpcapi.SaveEventsV2Request{
+		_, err := setup.client.SaveEventsV2(setup.ctx, &grpcapi.SaveEventsV2Request{
 			Boundary: boundary,
 			Events:   []*grpcapi.EventToSave{event},
 		})
@@ -574,7 +508,7 @@ func BenchmarkSubscribeToEvents(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		stream, err := setup.client.CatchUpSubscribeToEvents(setup.authContext(), &grpcapi.CatchUpSubscribeToEventStoreRequest{
+		stream, err := setup.client.CatchUpSubscribeToEvents(setup.ctx, &grpcapi.CatchUpSubscribeToEventStoreRequest{
 			Boundary:       boundary,
 			SubscriberName: fmt.Sprintf("benchmark_subscriber_%d", i),
 		})
@@ -608,26 +542,8 @@ func BenchmarkSaveEvents_Burst10000(b *testing.B) {
 
 	benchmarkSaveEventsBurst10000(b, []benchmarkGRPCClient{{
 		client: setup.client,
-		ctx:    setup.authContext(),
+		ctx:    setup.ctx,
 	}})
-}
-
-func BenchmarkSaveEvents_Burst10000_ClientConns(b *testing.B) {
-	for _, authMode := range []string{"rolling_token_interceptor", "static_token"} {
-		b.Run(fmt.Sprintf("auth=%s", authMode), func(b *testing.B) {
-			setup := setupBenchmark(b)
-			defer setup.cleanup(b)
-
-			conns, clients := setup.createGRPCBenchmarkClients(b, 1, authMode)
-			defer func() {
-				for _, conn := range conns {
-					conn.Close()
-				}
-			}()
-
-			benchmarkSaveEventsBurst10000(b, clients)
-		})
-	}
 }
 
 func benchmarkSaveEventsBurst10000(b *testing.B, clients []benchmarkGRPCClient) {
@@ -644,7 +560,7 @@ func BenchmarkSaveEvents_Burst10000_ClientInFlight(b *testing.B) {
 			setup := setupBenchmark(b)
 			defer setup.cleanup(b)
 
-			conns, clients := setup.createGRPCBenchmarkClients(b, 1, "static_token")
+			conns, clients := setup.createGRPCBenchmarkClients(b, 1)
 			defer func() {
 				for _, conn := range conns {
 					conn.Close()
@@ -660,7 +576,7 @@ func BenchmarkSaveEvents_Burst10000_TunedClient(b *testing.B) {
 	setup := setupBenchmark(b)
 	defer setup.cleanup(b)
 
-	conns, clients := setup.createGRPCBenchmarkClients(b, 1, "static_token")
+	conns, clients := setup.createGRPCBenchmarkClients(b, 1)
 	defer func() {
 		for _, conn := range conns {
 			conn.Close()
@@ -760,7 +676,7 @@ func BenchmarkMemoryUsage(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := setup.client.SaveEventsV2(setup.authContext(), &grpcapi.SaveEventsV2Request{
+		_, err := setup.client.SaveEventsV2(setup.ctx, &grpcapi.SaveEventsV2Request{
 			Boundary: boundary,
 			Events:   []*grpcapi.EventToSave{events[i]},
 		})
@@ -796,7 +712,7 @@ func BenchmarkSaveEvents_DirectDatabase10K(b *testing.B) {
 	db.SetConnMaxLifetime(time.Hour)
 
 	// Run database migrations
-	if err := postgres.RunDbScripts(db, "benchmark_test", "public", false, ctx); err != nil {
+	if err := postgres.RunDbScripts(db, "benchmark_test", "public", ctx); err != nil {
 		b.Fatalf("Failed to migrate public schema: %v", err)
 	}
 
@@ -969,7 +885,7 @@ func BenchmarkSaveEvents_DirectDatabase10KBatch(b *testing.B) {
 	db.SetConnMaxLifetime(time.Hour)
 
 	// Run database migrations
-	if err := postgres.RunDbScripts(db, "benchmark_test", "public", false, ctx); err != nil {
+	if err := postgres.RunDbScripts(db, "benchmark_test", "public", ctx); err != nil {
 		b.Fatalf("Failed to migrate public schema: %v", err)
 	}
 

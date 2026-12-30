@@ -30,7 +30,7 @@ The examples use:
 | Boundary | Purpose |
 | --- | --- |
 | `orders` | application events |
-| `orisun_admin` | users, credentials, and admin projections |
+| `orisun_admin` | boundary catalog and admin projections |
 
 ## Fastest local path
 
@@ -136,8 +136,6 @@ ORISUN_SQLITE_DIR=./data/orisun/sqlite \
 ORISUN_NATS_STORE_DIR=./data/orisun/nats \
 ORISUN_NATS_CLUSTER_ENABLED=false \
 ORISUN_ADMIN_BOUNDARY=orisun_admin \
-ORISUN_ADMIN_USERNAME=admin \
-ORISUN_ADMIN_PASSWORD=changeit \
 ./orisun-sqlite
 ```
 
@@ -159,8 +157,6 @@ ORISUN_PG_PASSWORD='password@1' \
 ORISUN_PG_NAME=orisun \
 ORISUN_PG_ADMIN_SCHEMA=admin \
 ORISUN_ADMIN_BOUNDARY=orisun_admin \
-ORISUN_ADMIN_USERNAME=admin \
-ORISUN_ADMIN_PASSWORD=changeit \
 ORISUN_NATS_STORE_DIR=./data/orisun/nats \
 ./orisun-pg
 ```
@@ -179,8 +175,6 @@ services:
       ORISUN_NATS_STORE_DIR: /var/lib/orisun/nats
       ORISUN_NATS_CLUSTER_ENABLED: "false"
       ORISUN_ADMIN_BOUNDARY: orisun_admin
-      ORISUN_ADMIN_USERNAME: admin
-      ORISUN_ADMIN_PASSWORD: changeit
     ports:
       - "5005:5005"
       - "8991:8991"
@@ -226,8 +220,6 @@ services:
       ORISUN_PG_ADMIN_SCHEMA: admin
       ORISUN_NATS_STORE_DIR: /var/lib/orisun/nats
       ORISUN_ADMIN_BOUNDARY: orisun_admin
-      ORISUN_ADMIN_USERNAME: admin
-      ORISUN_ADMIN_PASSWORD: changeit
     ports:
       - "5005:5005"
       - "8991:8991"
@@ -250,11 +242,8 @@ docker compose up -d
 
 ## Verify the API
 
-The examples use the default `admin:changeit` credentials.
-
 ```bash
-AUTH='Authorization: Basic YWRtaW46Y2hhbmdlaXQ='
-grpcurl -plaintext -H "$AUTH" localhost:5005 list
+grpcurl -plaintext localhost:5005 list
 ```
 
 Expected services include:
@@ -265,7 +254,8 @@ orisun.EventStore
 ```
 
 :::warning
-Change `ORISUN_ADMIN_PASSWORD` before production use.
+Orisun does not authenticate requests. Restrict who can reach the gRPC port before
+production use; see [Security](./operations/security).
 :::
 
 ## Create the application boundary
@@ -276,12 +266,12 @@ Use the placement for the backend you started:
 
 ```bash
 # SQLite
-grpcurl -plaintext -H "$AUTH" \
+grpcurl -plaintext \
   -d '{"name":"orders","description":"Order events","placement":{"backend":"sqlite","namespace":"orders"}}' \
   localhost:5005 orisun.Admin/CreateBoundary
 
 # PostgreSQL
-grpcurl -plaintext -H "$AUTH" \
+grpcurl -plaintext \
   -d '{"name":"orders","description":"Order events","placement":{"backend":"postgres","namespace":"public"}}' \
   localhost:5005 orisun.Admin/CreateBoundary
 ```
@@ -292,7 +282,7 @@ clustered node briefly returns `FAILED_PRECONDITION`, retry while its local
 runtime installation converges:
 
 ```bash
-grpcurl -plaintext -H "$AUTH" \
+grpcurl -plaintext \
   -d '{"name":"orders"}' \
   localhost:5005 orisun.Admin/GetBoundary
 ```
@@ -305,7 +295,7 @@ through environment mappings.
 This first write is deliberately unconditional, so it omits `consistency`:
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
 {
   "boundary": "orders",
   "events": [

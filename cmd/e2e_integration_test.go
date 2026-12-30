@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,7 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
 
 	pb "github.com/OrisunLabs/Orisun/orisun/grpcapi"
 )
@@ -163,8 +161,6 @@ func (s *E2ETestSuite) startBinary(t *testing.T) {
 		"ORISUN_NATS_CLUSTER_PORT=16222",
 		"ORISUN_NATS_CLUSTER_ENABLED=false",
 		"ORISUN_LOGGING_LEVEL=INFO",
-		"ORISUN_ADMIN_USERNAME=admin",
-		"ORISUN_ADMIN_PASSWORD=changeit",
 		"ORISUN_ADMIN_BOUNDARY=orisun_admin",
 	}
 	if s.sqliteDir != "" {
@@ -218,7 +214,7 @@ func (s *E2ETestSuite) createGRPCClient(t *testing.T) {
 
 func (s *E2ETestSuite) createBoundary(t *testing.T, name, backend, namespace string) {
 	t.Helper()
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 	adminClient := pb.NewAdminClient(s.grpcConn)
 	_, err := adminClient.CreateBoundary(ctx, &pb.CreateBoundaryRequest{
 		Name:      name,
@@ -231,20 +227,6 @@ func (s *E2ETestSuite) createBoundary(t *testing.T, name, backend, namespace str
 			response.Boundary != nil &&
 			response.Boundary.Status == pb.BoundaryLifecycleStatus_BOUNDARY_LIFECYCLE_STATUS_ACTIVE
 	}, 10*time.Second, 25*time.Millisecond)
-}
-
-// createAuthenticatedContext creates a context with Basic Auth headers
-func createAuthenticatedContext(username, password string) context.Context {
-	// Create Basic Auth header
-	authHeader := "Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+password))
-
-	// Create metadata with the Authorization header
-	md := metadata.New(map[string]string{
-		"Authorization": authHeader,
-	})
-
-	// Attach metadata to the context
-	return metadata.NewOutgoingContext(context.Background(), md)
 }
 
 func (s *E2ETestSuite) teardown(t *testing.T) {
@@ -297,8 +279,7 @@ func TestE2E_SaveAndGetEvents(t *testing.T) {
 	suite := setupE2ETest(t)
 	defer suite.teardown(t)
 
-	// Create authenticated context with admin credentials
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 
 	// Test SaveEvents
 	saveReq := &pb.SaveEventsV2Request{
@@ -349,7 +330,7 @@ func TestE2E_SQLite_SaveAndGetEvents(t *testing.T) {
 	suite := setupSQLiteE2ETest(t)
 	defer suite.teardown(t)
 
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 	saveReq := &pb.SaveEventsV2Request{
 		Boundary: "orisun_test_1",
 		Events: []*pb.EventToSave{
@@ -399,7 +380,7 @@ func TestE2E_Postgres_CatalogBoundarySurvivesRestart(t *testing.T) {
 	suite.createGRPCClient(t)
 	suite.createBoundary(t, boundary, "postgres", schema)
 
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 	beforeRestart := requireActiveBoundary(t, suite, ctx, boundary, "postgres", schema)
 	require.Equal(t, boundaryCatalogEventCounts{created: 1, activated: 1}, catalogEventCounts(t, suite, ctx, boundary))
 
@@ -428,7 +409,7 @@ func TestE2E_SQLite_CatalogBoundarySurvivesRestart(t *testing.T) {
 	suite.createGRPCClient(t)
 	suite.createBoundary(t, boundary, "sqlite", boundary)
 
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 	beforeRestart := requireActiveBoundary(t, suite, ctx, boundary, "sqlite", boundary)
 	require.Equal(t, boundaryCatalogEventCounts{created: 1, activated: 1}, catalogEventCounts(t, suite, ctx, boundary))
 
@@ -566,7 +547,7 @@ func TestE2E_SQLite_CreateBoundary(t *testing.T) {
 	suite := setupSQLiteE2ETest(t)
 	defer suite.teardown(t)
 
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 	adminClient := pb.NewAdminClient(suite.grpcConn)
 	created, err := adminClient.CreateBoundary(ctx, &pb.CreateBoundaryRequest{
 		Name:        "dynamic_sales",
@@ -595,8 +576,7 @@ func TestE2E_OptimisticConcurrency(t *testing.T) {
 	suite := setupE2ETest(t)
 	defer suite.teardown(t)
 
-	// Create authenticated context with admin credentials
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 
 	// Save first event
 	firstSaveReq := &pb.SaveEventsV2Request{
@@ -662,8 +642,7 @@ func TestE2E_MultipleBoundaries(t *testing.T) {
 	suite := setupE2ETest(t)
 	defer suite.teardown(t)
 
-	// Create authenticated context with admin credentials
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 
 	// Save events in different boundaries
 	boundaries := []string{"orisun_test_1", "orisun_test_2"}
@@ -705,8 +684,7 @@ func TestE2E_CatchUpSubscribeToEvents(t *testing.T) {
 	suite := setupE2ETest(t)
 	defer suite.teardown(t)
 
-	// Create authenticated context with admin credentials
-	ctx, cancel := context.WithTimeout(createAuthenticatedContext("admin", "changeit"), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Save events first
@@ -760,7 +738,7 @@ func TestE2E_PostgresLiveSubscribeToEvents(t *testing.T) {
 	suite := setupE2ETest(t)
 	defer suite.teardown(t)
 
-	ctx, cancel := context.WithTimeout(createAuthenticatedContext("admin", "changeit"), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
 	eventType := "LiveSubscriptionTest"

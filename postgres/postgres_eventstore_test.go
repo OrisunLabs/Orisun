@@ -70,7 +70,7 @@ func setupTestDatabase(t *testing.T, container *PostgresContainer) (*sql.DB, err
 
 	// Run database migrations using the common scripts
 	ctx := context.Background()
-	if err := RunDbScripts(db, "test_boundary", "public", false, ctx); err != nil {
+	if err := RunDbScripts(db, "test_boundary", "public", ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to run database migrations: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestRunDbScripts_MaintainsCurrentPostgresStorage(t *testing.T) {
 	`)
 	require.NoError(t, err)
 
-	require.NoError(t, RunDbScripts(db, "test_boundary", "public", false, context.Background()))
+	require.NoError(t, RunDbScripts(db, "test_boundary", "public", context.Background()))
 
 	rows, err := db.Query(`
 		SELECT transaction_id, global_id
