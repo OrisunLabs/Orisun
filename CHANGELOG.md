@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.18.0 - 2026-12-31
+
 ### Removed
 
 - **Breaking:** users, roles, credentials, and sessions. The server no longer
