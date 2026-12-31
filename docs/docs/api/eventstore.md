@@ -360,6 +360,11 @@ storage when any of these rules fail:
   predicates for the same key; or
 - equivalent observations claim different positions.
 
+PostgreSQL also returns `INVALID_ARGUMENT` for valid JSON that it cannot store,
+such as text with the escape `\u0000`, or a value that does not fit an
+[index](../concepts/indexing) on its field. Nothing in that request is stored, and
+other requests are not affected.
+
 Equivalent criteria, repeated identical tags, and duplicate observations with
 the same position are normalized rather than evaluated repeatedly. One request
 may contain at most 1,024 observations, 4,096 criteria across those

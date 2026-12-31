@@ -197,14 +197,21 @@ different route to the same write function. The worker opens a transaction and
 calls `<boundary>_orisun_begin_write`, which takes the same advisory lock and
 returns the events that the whole flush is expected to look up. The worker then
 judges requests in Go, in queue order: CCC observations first, then rules.
-Accepted requests stay in memory, where later requests can find them, until one call to the write function stores them. A
-lookup whose answer was not read ahead costs another round trip. Both functions
+Accepted requests stay in memory, where later requests can find them, until one
+call to the write function stores them. A lookup whose answer was not read ahead costs another round trip. Both functions
 first check that the node's copy of the rules is current. If it is not, the flush
 writes nothing, reloads the rules, and starts again.
 
-An error that aborts the PostgreSQL statement or transaction rolls back all
-writes in that SQL batch. Examples include a database constraint violation, a
-failed numeric cast in an index expression, statement cancellation due to a
+PostgreSQL can refuse data that is valid JSON. Examples are the escape `\u0000`, a
+number outside the range of `numeric`, a value that is too large for an index,
+and text in a field that a numeric index covers. The refusal rolls back the whole
+transaction, so the worker splits the batch in halves, each in its own
+transaction, until the refused request is alone. That request returns
+`INVALID_ARGUMENT`; the others are committed in queue order. One refused request
+in a batch of 512 adds about ten transactions.
+
+Any other error that aborts the statement or transaction fails every request in
+it. Examples are a database constraint violation, statement cancellation due to a
 timeout, a deadlock, or an unexpected exception from a database function. These
 errors differ from a CCC conflict, which rejects only the affected request with
 `ALREADY_EXISTS`, and invalid requests caught by Go validation, which are excluded
@@ -415,7 +422,8 @@ durable event history or advancing a checkpoint incorrectly.
 | Index build fails | `$IndexFailed` records the reason; saving `$IndexDefined` again retries |
 | CCC conflict in a group flush | Only that request is rejected; later requests continue in queue order |
 | SQLite request-local validation or insert failure | Its savepoint rolls back; later requests continue |
-| PostgreSQL SQL statement failure | The outer transaction rolls back every accepted request in that flush |
+| PostgreSQL refuses the data of a request | That request returns `INVALID_ARGUMENT`; the rest of the flush is split into several transactions and committed |
+| Other PostgreSQL statement failure | The transaction rolls back every accepted request in it |
 | Known outer transaction rollback | No accepted request in that transaction persists |
 | Caller cancellation or connection loss around commit | Outcome may be unknown; retry idempotently |
 | Subscription crash before application checkpoint | Resume from the durable application checkpoint; events can be delivered again |
