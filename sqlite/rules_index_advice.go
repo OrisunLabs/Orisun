@@ -3,7 +3,6 @@ package sqlite
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/OrisunLabs/Orisun/orisun"
@@ -12,30 +11,17 @@ import (
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
-// missingRuleIndexes returns the field lists of indexes that would keep the
-// rule's commit-time lookups from scanning. It asks SQLite's planner about the
-// exact statements the commit path runs, so an index that exists but cannot be
-// used, for example because of its value type, still counts as missing.
+// missingRuleIndexes asks SQLite's planner about the exact statements the commit
+// path runs, so an index that exists but cannot be used, for example because of
+// its value type, still counts as missing.
 func missingRuleIndexes(conn *sqlite.Conn, rule *rules.Rule) ([][]orisun.BoundaryIndexField, error) {
-	var missing [][]orisun.BoundaryIndexField
-	for _, need := range rule.IndexNeeds() {
-		queries, err := latestCriteriaQueries([]orisun.ReadCriterion{need.Criterion})
+	return rule.MissingIndexes(func(criterion orisun.ReadCriterion) ([]string, error) {
+		queries, err := latestCriteriaQueries([]orisun.ReadCriterion{criterion})
 		if err != nil {
 			return nil, err
 		}
-		for _, query := range queries {
-			narrowed, err := fieldsNarrowedByIndex(conn, query.sql(false))
-			if err != nil {
-				return nil, err
-			}
-			unserved := slices.ContainsFunc(need.Selective, func(key string) bool { return !slices.Contains(narrowed, key) })
-			known := slices.ContainsFunc(missing, func(fields []orisun.BoundaryIndexField) bool { return slices.Equal(fields, need.Fields) })
-			if unserved && !known {
-				missing = append(missing, need.Fields)
-			}
-		}
-	}
-	return missing, nil
+		return fieldsNarrowedByIndex(conn, queries[0].sql(false))
+	})
 }
 
 // A plan reads, for example:

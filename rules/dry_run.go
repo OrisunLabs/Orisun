@@ -72,13 +72,24 @@ type DryRunValue struct {
 	Found bool
 }
 
-// NewDryRun prepares a pass that keeps at most limit violations.
-func NewDryRun(rule *Rule, limit int) *DryRun {
+// NewDryRun prepares a pass over the $RuleDefined payload definition that keeps
+// at most limit violations.
+func NewDryRun(definition string, limit int) (*DryRun, error) {
+	if limit < 0 {
+		return nil, statuscode.New(statuscode.InvalidArgument, "limit cannot be negative")
+	}
+	rule, err := Parse(definition)
+	if err != nil {
+		return nil, statuscode.New(statuscode.InvalidArgument, err.Error())
+	}
 	run := &DryRun{rule: rule, limit: limit}
 	run.latest = run.prepare(rule.latest)
 	run.outcomes = run.prepare(rule.outcomes)
-	return run
+	return run, nil
 }
+
+// Rule returns the proposed rule.
+func (d *DryRun) Rule() *Rule { return d.rule }
 
 func (d *DryRun) prepare(patterns []pattern) []replayPattern {
 	prepared := make([]replayPattern, len(patterns))

@@ -42,6 +42,25 @@ func (r *Rule) IndexNeeds() []IndexNeed {
 	return needs
 }
 
+// MissingIndexes returns the field lists of indexes that would keep the rule's
+// commit-time lookups from scanning. narrowedBy lists the fields by which the
+// boundary's existing indexes can narrow one lookup.
+func (r *Rule) MissingIndexes(narrowedBy func(orisun.ReadCriterion) ([]string, error)) ([][]orisun.BoundaryIndexField, error) {
+	var missing [][]orisun.BoundaryIndexField
+	for _, need := range r.IndexNeeds() {
+		narrowed, err := narrowedBy(need.Criterion)
+		if err != nil {
+			return nil, err
+		}
+		unserved := slices.ContainsFunc(need.Selective, func(key string) bool { return !slices.Contains(narrowed, key) })
+		known := slices.ContainsFunc(missing, func(fields []orisun.BoundaryIndexField) bool { return slices.Equal(fields, need.Fields) })
+		if unserved && !known {
+			missing = append(missing, need.Fields)
+		}
+	}
+	return missing, nil
+}
+
 func (p pattern) hasReference() bool {
 	return slices.ContainsFunc(p, func(t term) bool { return t.fromEvent })
 }

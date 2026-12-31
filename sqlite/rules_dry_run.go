@@ -16,18 +16,14 @@ import (
 // them, and lists the indexes the rule would lack. One read statement supplies a
 // single snapshot of history and never blocks saves on a file-backed boundary.
 func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition string, limit int) (rules.DryRunResult, error) {
-	if limit < 0 {
-		return rules.DryRunResult{}, statuscode.New(statuscode.InvalidArgument, "limit cannot be negative")
-	}
-	rule, err := rules.Parse(definition)
+	run, err := rules.NewDryRun(definition, limit)
 	if err != nil {
-		return rules.DryRunResult{}, statuscode.New(statuscode.InvalidArgument, err.Error())
+		return rules.DryRunResult{}, err
 	}
 	pool, ok := s.registry.eventPool(boundary)
 	if !ok {
 		return rules.DryRunResult{}, statuscode.Errorf(statuscode.InvalidArgument, "unknown boundary: %s", boundary)
 	}
-	run := rules.NewDryRun(rule, limit)
 	query, err := dryRunQuery(run)
 	if err != nil {
 		return rules.DryRunResult{}, statuscode.New(statuscode.InvalidArgument, err.Error())
@@ -43,7 +39,7 @@ func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition s
 
 	values := make([]rules.DryRunValue, len(run.Keys()))
 	err = sqlitex.ExecuteTransient(conn, query, &sqlitex.ExecOptions{
-		Args: []any{rule.On()},
+		Args: []any{run.Rule().On()},
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			for i := range values {
 				column := dryRunFixedColumns + i
@@ -64,7 +60,7 @@ func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition s
 		return rules.DryRunResult{}, statuscode.Errorf(statuscode.Internal, "dry run rule: %v", err)
 	}
 	result := run.Result()
-	if result.MissingIndexes, err = missingRuleIndexes(conn, rule); err != nil {
+	if result.MissingIndexes, err = missingRuleIndexes(conn, run.Rule()); err != nil {
 		return rules.DryRunResult{}, statuscode.Errorf(statuscode.Internal, "advise rule indexes: %v", err)
 	}
 	return result, nil

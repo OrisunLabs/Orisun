@@ -1,0 +1,246 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"math/rand"
+	"strings"
+	"testing"
+
+	"github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"github.com/OrisunLabs/Orisun/logging"
+	"github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
+	"github.com/stretchr/testify/require"
+)
+
+func dryRunTest(t *testing.T, getter *PostgresGetEvents, definition string, limit int) rules.DryRunResult {
+	t.Helper()
+	result, err := getter.DryRunRule(t.Context(), "test_boundary", definition, limit)
+	require.NoError(t, err)
+	return result
+}
+
+func clearTestEvents(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.Exec("TRUNCATE public.test_boundary_orisun_es_event, public.test_boundary_orisun_es_write CASCADE")
+	require.NoError(t, err)
+}
+
+func TestPostgresDryRunThenEnable(t *testing.T) {
+	_, saver, getter := newExecutionTest(t)
+	require.Zero(t, dryRunTest(t, getter, usernameRule, 10).Evaluated)
+	for _, event := range []orisun.PreparedEvent{
+		registered("ada"), registered("bob"), registered("ada"), deregistered("ada"), registered("ada"), registered("ada"),
+	} {
+		require.NoError(t, saver.saveRuleTest(t, event))
+	}
+	result := dryRunTest(t, getter, usernameRule, 1)
+	require.Equal(t, 5, result.Evaluated)
+	require.Equal(t, 2, result.Rejected, "every violation is counted")
+	require.Len(t, result.Violations, 1, "only the requested number is returned")
+	require.EqualValues(t, 2, result.Violations[0].Position.PreparePosition)
+
+	require.NoError(t, saver.saveRuleTest(t, registered("ada")), "a dry run enables nothing")
+	require.Equal(t, 6, dryRunTest(t, getter, usernameRule, 0).Evaluated, "and stores nothing")
+	require.NoError(t, saver.saveRuleTest(t, ruleTestEvent(rules.DefinedEventType, usernameRule)))
+	requireViolation(t, saver.saveRuleTest(t, registered("ada")))
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		ctx            context.Context
+		boundary, rule string
+		limit          int
+		code           statuscode.Code
+	}{
+		{t.Context(), "test_boundary", `{"rule":"r"}`, 1, statuscode.InvalidArgument},
+		{t.Context(), "missing", usernameRule, 1, statuscode.InvalidArgument},
+		{t.Context(), "test_boundary", usernameRule, -1, statuscode.InvalidArgument},
+		{cancelled, "test_boundary", usernameRule, 1, statuscode.Canceled},
+	} {
+		_, err := getter.DryRunRule(tc.ctx, tc.boundary, tc.rule, tc.limit)
+		require.Equal(t, tc.code, statuscode.CodeOf(err), "%v", err)
+	}
+}
+
+// A dry run promises what enabling the rule would have done. Compare it with
+// the commit path: every event is first saved with the rule in force. If it is
+// rejected, the rule is retired just long enough to store the event anyway.
+func TestPostgresDryRunMatchesCommitPath(t *testing.T) {
+	db, _, getter := newExecutionTest(t)
+	values := []string{`1`, `"1"`, `11`, `"1:1"`, `""`, `true`, `"true"`, `1.0`, `100`, `"100.0"`, `null`, `{"a":1}`, `"é"`, `"\u00e9"`}
+	for i, definition := range []string{
+		`{"rule":"r","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_if":[{"__eventType":"A"}]}`,
+		`{"rule":"r","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_unless":[{"__eventType":"B"}]}`,
+		// No literals: every event can matter.
+		`{"rule":"r","on":"A","latest":[{"x":{"$event":"x"}}],"reject_if":[{"y":{"$event":"y"}},{"y":"1"}]}`,
+		// One stored field compared with two references.
+		`{"rule":"r","on":"B","latest":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}],"reject_unless":[{"x":{"$event":"y"}}]}`,
+		// Several references, where joined values could be confused.
+		`{"rule":"r","on":"A","latest":[{"x":{"$event":"x"},"y":{"$event":"y"}}],"reject_if":[{"__eventType":"B"},{"__eventType":"C"}]}`,
+		// Rule events carry an "on" field, but only the second rule names their type.
+		`{"rule":"r","on":"A","latest":[{"on":"A"},{"x":{"$event":"x"}}],"reject_if":[{"on":"A"},{"x":"1"}]}`,
+		`{"rule":"r","on":"A","latest":[{"__eventType":"$RuleDefined","on":"A"},{"x":{"$event":"x"}}],"reject_if":[{"on":"A"},{"x":"1"}]}`,
+		// Literals only.
+		`{"rule":"r","on":"C","latest":[{"x":1},{"y":true}],"reject_if":[{"__eventType":"A"}]}`,
+	} {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			clearTestEvents(t, db)
+			// A new saver: truncation is outside its view of the active rules.
+			logger, err := logging.ZapLogger("error")
+			require.NoError(t, err)
+			saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{"test_boundary": {Boundary: "test_boundary", Schema: "public"}})
+			defer saver.close()
+			define := ruleTestEvent(rules.DefinedEventType, definition)
+			require.NoError(t, saver.saveRuleTest(t, define))
+			rng := rand.New(rand.NewSource(int64(i)))
+			var want rules.DryRunResult
+			on := []string{"A", "A", "A", "B", "A", "A", "A", "C"}[i]
+			for range 200 {
+				var fields []string
+				for _, field := range []string{"x", "y"} {
+					if rng.Intn(11) < 10 {
+						fields = append(fields, fmt.Sprintf(`%q:%s`, field, values[rng.Intn(len(values))]))
+					}
+				}
+				event := ruleTestEvent([]string{"A", "B", "C"}[rng.Intn(3)], "{"+strings.Join(fields, ",")+"}")
+				if event.EventType == on {
+					want.Evaluated++
+				}
+				verdict := saver.saveRuleTest(t, event)
+				if verdict == nil {
+					continue
+				}
+				require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(verdict))
+				require.NoError(t, saver.saveRuleTest(t, ruleTestEvent(rules.RetiredEventType, `{"rule":"r"}`)))
+				tx, id, err := saver.SavePrepared(t.Context(), orisun.PreparedEventBatch{event}, "test_boundary", nil)
+				require.NoError(t, err)
+				require.NoError(t, saver.saveRuleTest(t, define))
+				var commit int64
+				_, err = fmt.Sscan(tx, &commit)
+				require.NoError(t, err)
+				want.Rejected++
+				want.Violations = append(want.Violations, rules.Violation{
+					Position: orisun.Position{CommitPosition: commit, PreparePosition: id}, Reason: verdict.Error(),
+				})
+			}
+			require.Positive(t, want.Rejected)
+			got := dryRunTest(t, getter, definition, 1000)
+			got.MissingIndexes = nil // covered by the index advice tests
+			require.Equal(t, want, got)
+		})
+	}
+
+}
+
+func indexFields(keys ...string) (fields []orisun.BoundaryIndexField) {
+	for _, key := range keys {
+		fields = append(fields, orisun.BoundaryIndexField{JsonKey: key, ValueType: "text"})
+	}
+	return fields
+}
+
+// Advice reasons from index definitions. The pages that
+// PostgreSQL reads must agree with it on a boundary large enough to matter, and following the
+// advice must leave nothing to advise.
+func TestPostgresIndexAdviceMatchesWork(t *testing.T) {
+	db, saver, getter := newExecutionTest(t)
+	logger, err := logging.ZapLogger("error")
+	require.NoError(t, err)
+	admin := NewPostgresAdminDB(db, logger, "public", "test_boundary", map[string]config.BoundaryToPostgresSchemaMapping{"test_boundary": {Boundary: "test_boundary", Schema: "public"}})
+	for batch := range 10 {
+		var events orisun.PreparedEventBatch
+		for i := range 1000 {
+			data := fmt.Sprintf(`{"username":"user-%d-%d","email":"e-%d","tier":"%d"}`, batch, i, i, i%3)
+			events = append(events, ruleTestEvent("UserRegistered", data), ruleTestEvent("UserDeregistered", data))
+		}
+		require.NoError(t, saver.saveRuleTest(t, events...))
+	}
+	condition := func(key, operator, value string) orisun.BoundaryIndexCondition {
+		return orisun.BoundaryIndexCondition{Key: key, Operator: operator, Value: value}
+	}
+	registeredOnly := condition("__eventType", "=", "UserRegistered")
+	deregisteredOnly := condition("__eventType", "=", "UserDeregistered")
+	type index struct {
+		fields     []orisun.BoundaryIndexField
+		conditions []orisun.BoundaryIndexCondition
+		combinator string
+	}
+	advised := indexFields("username", "__eventType")
+	for name, tc := range map[string]struct {
+		indexes []index
+		serves  bool
+	}{
+		"none":                         {nil, false},
+		"advised":                      {[]index{{fields: advised}}, true},
+		"plain":                        {[]index{{fields: indexFields("username")}}, true},
+		"leading field":                {[]index{{fields: indexFields("username", "email")}}, true},
+		"username not reachable":       {[]index{{fields: indexFields("email", "username")}}, false},
+		"unusable value type":          {[]index{{fields: []orisun.BoundaryIndexField{{JsonKey: "tier", ValueType: "numeric"}, {JsonKey: "username", ValueType: "text"}}}}, false},
+		"one event type only":          {[]index{{fields: indexFields("username"), conditions: []orisun.BoundaryIndexCondition{registeredOnly}}}, false},
+		"one index for each type":      {[]index{{fields: indexFields("username"), conditions: []orisun.BoundaryIndexCondition{registeredOnly}}, {fields: indexFields("username"), conditions: []orisun.BoundaryIndexCondition{deregisteredOnly}}}, true},
+		"either event type":            {[]index{{fields: indexFields("username"), conditions: []orisun.BoundaryIndexCondition{registeredOnly, deregisteredOnly}, combinator: "OR"}}, true},
+		"condition the rule lacks":     {[]index{{fields: indexFields("username"), conditions: []orisun.BoundaryIndexCondition{condition("tier", "=", "1")}}}, false},
+		"condition on the bound field": {[]index{{fields: indexFields("username"), conditions: []orisun.BoundaryIndexCondition{condition("username", "=", "user-1-1")}}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for i, index := range tc.indexes {
+				name := fmt.Sprintf("candidate_%d", i)
+				require.NoError(t, admin.CreateBoundaryIndex(t.Context(), "test_boundary", name, index.fields, index.conditions, index.combinator))
+				defer func() { require.NoError(t, admin.DropBoundaryIndex(context.Background(), "test_boundary", name)) }()
+			}
+			_, err := db.Exec("ANALYZE public.test_boundary_orisun_es_event")
+			require.NoError(t, err)
+
+			missing := dryRunTest(t, getter, usernameRule, 0).MissingIndexes
+			if tc.serves {
+				require.Empty(t, missing)
+			} else {
+				require.Equal(t, [][]orisun.BoundaryIndexField{advised}, missing)
+			}
+
+			rule, err := rules.Parse(usernameRule)
+			require.NoError(t, err)
+			bound, err := rule.Bind(`{"username":"user-3-7"}`)
+			require.NoError(t, err)
+			criteria, err := compileRuleCriteria(bound.Latest())
+			require.NoError(t, err)
+			// Count pages: PostgreSQL also lists a condition on an index that it
+			// walks from end to end.
+			var pages int
+			for _, criterion := range criteria {
+				var plan string
+				require.NoError(t, db.QueryRow("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT global_id FROM public.test_boundary_orisun_es_event AS stored WHERE "+criterion.storedSQL+" ORDER BY global_id DESC LIMIT 1").Scan(&plan))
+				var hit, read int
+				require.NoError(t, db.QueryRow("SELECT ($1::jsonb #>> '{0,Plan,Shared Hit Blocks}')::int, ($1::jsonb #>> '{0,Plan,Shared Read Blocks}')::int", plan).Scan(&hit, &read))
+				pages = max(pages, hit+read)
+			}
+			if tc.serves {
+				require.Less(t, pages, 10, "a served lookup reads one path of the index")
+			} else {
+				require.Greater(t, pages, 50, "an unserved lookup scans")
+			}
+			t.Logf("pages read: %d", pages)
+		})
+	}
+}
+
+func BenchmarkPostgres_DryRunRule(b *testing.B) {
+	db, cleanup := setupBenchmarkDB(b)
+	defer cleanup()
+	_, err := db.Exec(`INSERT INTO public.bench_boundary_orisun_es_event (global_id, transaction_id, event_type, date_created, metadata, data)
+		SELECT g, g + 1, 'UserRegistered', '2026-01-01T00:00:00Z', '{}', jsonb_build_object('username', 'user-' || g % 99900) FROM generate_series(0, 99999) g`)
+	require.NoError(b, err)
+	logger, err := logging.ZapLogger("error")
+	require.NoError(b, err)
+	getter := NewPostgresGetEvents(db, logger, map[string]config.BoundaryToPostgresSchemaMapping{"bench_boundary": {Boundary: "bench_boundary", Schema: "public"}})
+	b.ResetTimer()
+	for range b.N {
+		result, err := getter.DryRunRule(b.Context(), "bench_boundary", usernameRule, 10)
+		require.NoError(b, err)
+		require.Equal(b, 100, result.Rejected)
+	}
+}
