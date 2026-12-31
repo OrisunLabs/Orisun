@@ -14,8 +14,9 @@ import (
 )
 
 // PostgreSQL group commit coalesces concurrent SaveEvents calls per boundary.
-// Every flush uses one canonical SQL implementation and one transaction.
-// Malformed requests are rejected before constructing the SQL batch.
+// Every flush uses one canonical SQL implementation, and one transaction unless
+// executeBatch has to split it. Malformed requests are rejected before
+// constructing the SQL batch.
 // Every CCC request is evaluated in queue order, so later checks observe
 // earlier accepted writes in the same flush. The SQL function's advisory lock
 // remains the cross-process serialization boundary.

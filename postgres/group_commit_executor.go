@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/goccy/go-json"
@@ -36,7 +37,12 @@ func insertEventRequestsArgs(payloads []postgresBatchPayload, plan postgresFlush
 // executeBatch owns database execution only. It returns a complete ordered set
 // of outcomes after consuming the SQL result to completion; it never completes
 // callers. PostgreSQL owns the writer lock and atomic commit, and CCC matching
-// for requests that no rule applies to. A batch that changes rules spans several transactions.
+// for requests that no rule applies to.
+//
+// A batch takes one transaction unless it changes rules, or PostgreSQL refuses
+// to store the data of a request. No check made beforehand can find every such
+// request, because it may depend on the indexes at the time. The refused
+// transaction wrote nothing, so halving it finds the request that fails alone.
 func (s *PostgresSaveEvents) executeBatch(
 	ctx context.Context,
 	boundary string,
@@ -51,15 +57,27 @@ func (s *PostgresSaveEvents) executeBatch(
 		return nil, nil
 	}
 	outcomes := make([]postgresSaveResult, 0, len(requests))
+	refused := 0 // how many of the next requests were refused as one transaction
 	for len(outcomes) < len(requests) {
 		remaining := requests[len(outcomes):]
+		size := len(remaining)
+		if refused > 0 {
+			size = (refused + 1) / 2
+		}
 		// A rule applies to every save after the one that defines it, so later
 		// requests must be judged by the rules it leaves behind.
-		size := len(remaining)
-		if change := slices.IndexFunc(remaining, func(r preparedPostgresSave) bool { return r.changesRules }); change >= 0 {
+		if change := slices.IndexFunc(remaining[:size], func(r preparedPostgresSave) bool { return r.changesRules }); change >= 0 {
 			size = change + 1
 		}
 		results, err := s.executeWithCurrentRules(ctx, boundary, entry, remaining[:size])
+		if refusesData(err) {
+			if size > 1 {
+				refused = size
+				continue
+			}
+			results = []postgresSaveResult{{err: statuscode.Errorf(statuscode.InvalidArgument, "PostgreSQL cannot store this save: %v", err)}}
+			err = nil
+		}
 		if err != nil {
 			if len(outcomes) == 0 {
 				return nil, err
@@ -71,8 +89,20 @@ func (s *PostgresSaveEvents) executeBatch(
 			return outcomes, nil
 		}
 		outcomes = append(outcomes, results...)
+		refused = max(0, refused-size)
 	}
 	return outcomes, nil
+}
+
+// refusesData reports whether PostgreSQL aborted a transaction because of a
+// value in it: a data exception (class 22) or a size limit (class 54).
+func refusesData(err error) bool {
+	var refusal interface{ SQLState() string }
+	if !errors.As(err, &refusal) {
+		return false
+	}
+	state := refusal.SQLState()
+	return strings.HasPrefix(state, "22") || strings.HasPrefix(state, "54")
 }
 
 // executeWithCurrentRules runs one transaction, repeating it for as long as
