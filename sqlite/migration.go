@@ -11,7 +11,7 @@ import (
 
 // Event per-boundary tables: event log, write contexts, and index metadata.
 const eventSchemaVersion = 11
-const metadataSchemaVersion = 2
+const metadataSchemaVersion = 3
 
 // eventTableDDL keeps the envelope in typed columns and application JSON in
 // data. global_id aliases the rowid, so the log is clustered by position: one
@@ -135,8 +135,11 @@ func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) 
 		}
 		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
 	}
-	if supported == metadataSchemaVersion && version == 1 {
-		if err := sqlitex.ExecuteTransient(conn, "DROP TABLE IF EXISTS orisun_last_published_event_position", nil); err != nil {
+	if supported == metadataSchemaVersion && (version == 1 || version == 2) {
+		// Counts stored before version 3 could include an event twice. Without a
+		// stored count, the projector seeds an exact one from the event log.
+		if err := sqlitex.ExecuteScript(conn, `DROP TABLE IF EXISTS orisun_last_published_event_position;
+DELETE FROM events_count;`, nil); err != nil {
 			return err
 		}
 		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)

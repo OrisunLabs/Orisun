@@ -734,10 +734,10 @@ func TestSqliteMetadataDBIsPerBoundary(t *testing.T) {
 	}
 
 	admin := NewSqliteAdminDBWithMetadata(pools, metadataPools, "test", logger)
-	if err := admin.SaveEventCount(context.Background(), 11, "test"); err != nil {
+	if _, _, err := admin.AdvanceEventCount(context.Background(), "test", "Event_Count_Projection__test", &eventstore.Position{CommitPosition: 1, PreparePosition: 1}); err != nil {
 		t.Fatalf("save test event count: %v", err)
 	}
-	if err := admin.SaveEventCount(context.Background(), 22, "other"); err != nil {
+	if _, _, err := admin.AdvanceEventCount(context.Background(), "other", "Event_Count_Projection__other", &eventstore.Position{CommitPosition: 1, PreparePosition: 1}); err != nil {
 		t.Fatalf("save other event count: %v", err)
 	}
 

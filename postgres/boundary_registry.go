@@ -10,12 +10,11 @@ import (
 type postgresBoundary struct {
 	mapping config.BoundaryToPostgresSchemaMapping
 
-	insertEventRequests   string
-	selectEvents          string
-	selectLatest          string
-	getEventCount         string
-	fallbackGetEventCount string
-	saveEventCount        string
+	insertEventRequests string
+	selectEvents        string
+	selectLatest        string
+	getEventCount       string
+	incrementEventCount string
 }
 
 // BoundaryRegistry is the shared, concurrency-safe source for every
@@ -80,12 +79,12 @@ func buildPostgresBoundary(mapping config.BoundaryToPostgresSchemaMapping) postg
 	boundary := mapping.Boundary
 	schema := mapping.Schema
 	return postgresBoundary{
-		mapping:               mapping,
-		insertEventRequests:   insertEventRequestsSQL(schema, boundary),
-		selectEvents:          fmt.Sprintf(selectMatchingEvents, schema),
-		selectLatest:          fmt.Sprintf(selectLatestByCriteria, schema),
-		getEventCount:         fmt.Sprintf("SELECT event_count FROM %s.%s_events_count limit 1", schema, boundary),
-		fallbackGetEventCount: fmt.Sprintf("SELECT COUNT(*) FROM %s.%s_orisun_es_event", schema, boundary),
-		saveEventCount:        fmt.Sprintf("INSERT INTO %s.%s_events_count (id, event_count, created_at, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO UPDATE SET event_count = $2, updated_at = $4", schema, boundary),
+		mapping:             mapping,
+		insertEventRequests: insertEventRequestsSQL(schema, boundary),
+		selectEvents:        fmt.Sprintf(selectMatchingEvents, schema),
+		selectLatest:        fmt.Sprintf(selectLatestByCriteria, schema),
+		getEventCount:       fmt.Sprintf("SELECT event_count FROM %s.%s_events_count limit 1", schema, boundary),
+		// Runs after an "advanced" CTE that yields a row only when the checkpoint moved.
+		incrementEventCount: fmt.Sprintf("INSERT INTO %s.%s_events_count AS counted (id, event_count, created_at, updated_at) SELECT $5, 1, now(), now() FROM advanced ON CONFLICT (id) DO UPDATE SET event_count = counted.event_count + 1, updated_at = now() RETURNING event_count", schema, boundary),
 	}
 }

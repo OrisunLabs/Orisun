@@ -26,12 +26,11 @@ func TestBoundaryRegistryRegisterMakesQueriesAvailable(t *testing.T) {
 		t.Fatal("registered boundary was not found")
 	}
 	for name, query := range map[string]string{
-		"insert requests":      entry.insertEventRequests,
-		"select events":        entry.selectEvents,
-		"select latest":        entry.selectLatest,
-		"get event count":      entry.getEventCount,
-		"fallback event count": entry.fallbackGetEventCount,
-		"save event count":     entry.saveEventCount,
+		"insert requests":       entry.insertEventRequests,
+		"select events":         entry.selectEvents,
+		"select latest":         entry.selectLatest,
+		"get event count":       entry.getEventCount,
+		"increment event count": entry.incrementEventCount,
 	} {
 		if !strings.Contains(query, "tenant_data") {
 			t.Errorf("%s query does not use registered schema: %q", name, query)
