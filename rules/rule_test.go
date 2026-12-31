@@ -76,11 +76,21 @@ type log struct {
 }
 
 func (l *log) save(eventType, data string) error {
-	stored, err := l.rules.Judge(eventType, data, l.events.find)
-	if err == nil {
-		l.events = append(l.events, event{eventType, stored})
+	judged, err := l.rules.Judge(eventType, data, l.events.find)
+	if err != nil {
+		return err
 	}
-	return err
+	before := l.events
+	l.events = append(l.events[:len(l.events):len(l.events)], event{eventType, judged.Data})
+	for _, emitted := range judged.Emitted {
+		stored, err := l.rules.JudgeEmitted(emitted, l.events.find)
+		if err != nil {
+			l.events = before
+			return err
+		}
+		l.events = append(l.events, event{emitted.EventType, stored})
+	}
+	return nil
 }
 
 func (l *log) accept(eventType, data, stored string) {
@@ -136,21 +146,76 @@ func TestEnrollment(t *testing.T) {
 	l.accept("Enrolled", `{"course":"go","student":"c"}`, `{"course":"go","student":"c","capacity":2,"taken":2}`)
 }
 
+func TestEmit(t *testing.T) {
+	const account = `"latest":{"account":[{"__eventType":"Opened","account":{"$event":"account"}},
+		{"__eventType":"Debited","account":{"$event":"account"}},{"__eventType":"Credited","account":{"$event":"account"}}]}`
+	definitions := []string{
+		`{"rule":"transfer","on":"Transferred","compute":{"kind":"wire"},"require":[{"$less_than":[0,{"$event":"amount"}]}],"emit":[
+			{"__eventType":"Debited","account":{"$event":"from"},"amount":{"$event":"amount"},"kind":{"$event":"kind"}},
+			{"__eventType":"Credited","account":{"$event":"to"},"amount":{"$event":"amount"}}]}`,
+		`{"rule":"debit","on":"Debited",` + account + `,"compute":{"balance":{"$subtract":[{"$latest":"account.balance"},{"$event":"amount"}]}},"require":[{"$at_most":[0,{"$event":"balance"}]}]}`,
+		`{"rule":"credit","on":"Credited",` + account + `,"compute":{"balance":{"$add":[{"$latest":"account.balance"},{"$event":"amount"}]}}}`,
+	}
+	l := &log{T: t, rules: setOf(t, definitions...)}
+	require.Equal(t, 2, l.rules.EmitCount("Transferred"))
+	require.Zero(t, l.rules.EmitCount("Debited"))
+	l.events = history{{"Opened", `{"account":"a","balance":100}`}, {"Opened", `{"account":"b","balance":0}`}}
+	require.NoError(t, l.save("Transferred", `{"from":"a","to":"b","amount":30}`))
+	require.Equal(t, history{
+		{"Transferred", `{"from":"a","to":"b","amount":30,"kind":"wire"}`},
+		{"Debited", `{"account":"a","amount":30,"kind":"wire","balance":70}`},
+		{"Credited", `{"account":"b","amount":30,"balance":30}`},
+	}, l.events[2:])
+	l.reject("Transferred", `{"from":"a","to":"b","amount":71}`, `rule "debit" rejected Debited: requirement 1`)
+	l.reject("Transferred", `{"from":"a","to":"b","amount":-1}`, `rule "transfer"`)
+	l.reject("Transferred", `{"from":"a","to":"z","amount":1}`, `rule "credit" rejected Credited: cannot compute "balance"`)
+	l.reject("Transferred", `{"from":"a","amount":1}`, `cannot emit Credited: field "account": field "to": is missing`)
+	require.Len(t, l.events, 5, "a rejected save stores nothing")
+	// The credit sees the debit before it.
+	require.NoError(t, l.save("Transferred", `{"from":"a","to":"a","amount":5}`))
+	require.Contains(t, l.events[len(l.events)-1].data, `"balance":70`)
+
+	l.rules = setOf(t, append(definitions, `{"rule":"notify","on":"Credited","emit":[{"__eventType":"Notified"}]}`)...)
+	l.reject("Transferred", `{"from":"a","to":"b","amount":1}`, `it emits Credited, for which rule "notify" would emit more events`)
+}
+
+func TestEmittedMetadata(t *testing.T) {
+	change, err := ParseChange(DefinedEventType, `{"rule":"r","on":"E","emit":[{"__eventType":"F"}]}`)
+	require.NoError(t, err)
+	set := (*Set)(nil).With(change.At(orisun.Position{CommitPosition: 9, PreparePosition: 8}))
+	judged, err := set.Judge("E", `{}`, history{}.find)
+	require.NoError(t, err)
+	require.Len(t, judged.Emitted, 1)
+	require.Equal(t, `{}`, judged.Emitted[0].Data)
+	const by = `"$emitted_by":{"rule":"r","commit_position":9,"prepare_position":8}`
+	for original, want := range map[string]string{
+		`{}`: `{` + by + `}`, `null`: `{` + by + `}`, `["a"]`: `{` + by + `}`,
+		`{"user":"ada","n":{"x":[1]}}`:               `{` + by + `,"user":"ada","n":{"x":[1]}}`,
+		`{"$emitted_by":{"rule":"forged"},"a\"b":1}`: `{` + by + `,"a\"b":1}`,
+	} {
+		got, err := judged.Emitted[0].Metadata(original)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
 // Rules compute from what was sent, then check the completed event together.
 func TestRulesOnOneEventType(t *testing.T) {
 	const next = `{"rule":%q,"on":"E","latest":{"l":[{"__eventType":"E"}]},"compute":{"n":{"$add":[{"$latest":"l.n"},%d]}}}`
 	h := history{{"E", `{"n":1}`}}
-	judge := func(definitions ...string) (string, error) { return setOf(t, definitions...).Judge("E", `{}`, h.find) }
+	judge := func(definitions ...string) (Judgement, error) {
+		return setOf(t, definitions...).Judge("E", `{}`, h.find)
+	}
 
 	stored, err := judge(fmt.Sprintf(next, "a", 1), fmt.Sprintf(next, "b", 1))
 	require.NoError(t, err)
-	require.Equal(t, `{"n":2}`, stored, "rules may agree")
+	require.Equal(t, `{"n":2}`, stored.Data, "rules may agree")
 	_, err = judge(fmt.Sprintf(next, "a", 1), fmt.Sprintf(next, "b", 2))
 	requireViolation(t, err, `rule "b" rejected E: field "n" must be 3`)
 
 	stored, err = judge(`{"rule":"a","on":"E","require":[{"$equal":[{"$event":"n"},2]}]}`, fmt.Sprintf(next, "b", 1))
 	require.NoError(t, err, "a requirement sees what a later rule computed")
-	require.Equal(t, `{"n":2}`, stored)
+	require.Equal(t, `{"n":2}`, stored.Data)
 	for _, name := range []string{"a", "z"} {
 		_, err = judge(fmt.Sprintf(`{"rule":%q,"on":"E","compute":{"m":{"$event":"n"}}}`, name), fmt.Sprintf(next, "b", 1))
 		requireViolation(t, err, `cannot compute "m": field "n": is missing`)
@@ -222,7 +287,7 @@ func TestComputedValuesAreCopiedExactly(t *testing.T) {
 	for _, value := range []string{`1.50`, `1e2`, `{"x":[1,{"y":"}"}]}`, `[]`, `"\u0061\"}"`, `false`} {
 		stored, err := setOf(t, definition).Judge("E", `{"z":"{"}`, history{{"L", `{"v":` + value + `}`}}.find)
 		require.NoError(t, err)
-		require.Equal(t, `{"z":"{","a\"b":`+value+`}`, stored)
+		require.Equal(t, `{"z":"{","a\"b":`+value+`}`, stored.Data)
 	}
 	_, err := setOf(t, definition).Judge("E", `{}`, history{{"L", `{"v":null}`}}.find)
 	requireViolation(t, err, "is missing")
@@ -253,7 +318,7 @@ func TestLookupValues(t *testing.T) {
 			return nil, nil
 		})
 		require.NoError(t, err, value)
-		require.Equal(t, data, stored)
+		require.Equal(t, data, stored.Data)
 	}
 	for _, data := range []string{
 		`{}`, `{"nested":{"username":"ada"}}`,
@@ -319,6 +384,16 @@ func TestParseRejectsUnreadableRules(t *testing.T) {
 		"compute null":           computes(`{"a":null}`),
 		"compute rule events":    `{"rule":"r","on":"$RuleDefined","compute":{"a":1}}`,
 		"compute index events":   `{"rule":"r","on":"$IndexReady","compute":{"a":1}}`,
+		"emit nothing":           `{` + names + `,"emit":[]}`,
+		"emit not an array":      `{` + names + `,"emit":{"__eventType":"F"}}`,
+		"emit without type":      `{` + names + `,"emit":[{"a":1}]}`,
+		"emit empty type":        `{` + names + `,"emit":[{"__eventType":""}]}`,
+		"emit computed type":     `{` + names + `,"emit":[{"__eventType":{"$event":"type"}}]}`,
+		"emit system type":       `{` + names + `,"emit":[{"__eventType":"$RuleRetired","rule":"r"}]}`,
+		"emit reserved field":    `{` + names + `,"emit":[{"__eventType":"F","__writeId":1}]}`,
+		"emit condition":         `{` + names + `,"emit":[{"__eventType":"F","a":{"$equal":[1,1]}}]}`,
+		"emit unknown lookup":    `{` + names + `,"emit":[{"__eventType":"F","a":{"$latest":"l.a"}}]}`,
+		"emit repeated field":    `{` + names + `,"emit":[{"__eventType":"F","a":1,"a":2}]}`,
 		"require nothing":        `{` + names + `,"require":[]}`,
 		"require not an array":   `{` + names + `,"require":{"$equal":[1,1]}}`,
 		"require value":          requires(`{"$event":"a"}`),

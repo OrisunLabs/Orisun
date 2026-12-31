@@ -2,8 +2,9 @@
 //
 // A rule is the data of a $RuleDefined event. It says what is true about events
 // of one type: which earlier events matter (latest), which fields follow from
-// them (compute), and what must hold (require). The package owns the language
-// only: storage backends look up events and decide when rules run.
+// them (compute), what must hold (require), and which events happen with them
+// (emit). The package owns the language only: storage backends look up events and
+// decide when rules run.
 package rules
 
 import (
@@ -41,6 +42,9 @@ type Rule struct {
 	latest  []lookup
 	compute []computation
 	require []expression
+	emit    []emission
+	// position is where the log defines the rule, once a backend has said so.
+	position orisun.Position
 }
 
 // lookup finds the latest event matching any of its patterns.
@@ -53,6 +57,12 @@ type lookup struct {
 type computation struct {
 	field string
 	value expression
+}
+
+// emission describes one event that is stored together with the judged event.
+type emission struct {
+	eventType string
+	fields    []computation
 }
 
 // pattern is a conjunction of equalities with at most one term per key.
@@ -71,6 +81,9 @@ func (r *Rule) Name() string { return r.name }
 // On is the event type that triggers the rule.
 func (r *Rule) On() string { return r.on }
 
+// Position is where the log defines the rule.
+func (r *Rule) Position() orisun.Position { return r.position }
+
 // Parse reads the data of a $RuleDefined event. It is strict because a rule
 // that was misread would silently protect nothing.
 func Parse(data string) (*Rule, error) {
@@ -78,7 +91,7 @@ func Parse(data string) (*Rule, error) {
 		return nil, errors.New("rule is not valid JSON")
 	}
 	rule := &Rule{}
-	var compute, require string
+	var compute, require, emit string
 	err := visitObject(data, func(key, value string) (err error) {
 		switch key {
 		case "rule":
@@ -92,6 +105,8 @@ func Parse(data string) (*Rule, error) {
 			compute = value
 		case "require":
 			require = value
+		case "emit":
+			emit = value
 		default:
 			return fmt.Errorf("unknown field %q", key)
 		}
@@ -110,6 +125,11 @@ func Parse(data string) (*Rule, error) {
 			err = fmt.Errorf("require: %w", err)
 		}
 	}
+	if err == nil && emit != "" {
+		if rule.emit, err = parseEmit(emit); err != nil {
+			err = fmt.Errorf("emit: %w", err)
+		}
+	}
 	if err == nil {
 		err = rule.validate()
 	}
@@ -125,8 +145,8 @@ func (r *Rule) validate() error {
 		return errors.New("rule is required")
 	case r.on == "":
 		return errors.New("on is required")
-	case len(r.compute) == 0 && len(r.require) == 0:
-		return errors.New("compute or require is required")
+	case len(r.compute) == 0 && len(r.require) == 0 && len(r.emit) == 0:
+		return errors.New("compute, require, or emit is required")
 	case len(r.compute) > 0 && orisun.IsSystemEventType(r.on):
 		// Orisun reads these events strictly, and before rules judge them.
 		return fmt.Errorf("compute cannot change %s events", r.on)
@@ -170,6 +190,13 @@ func (r *Rule) validate() error {
 			return err
 		}
 	}
+	for _, e := range r.emit {
+		for _, field := range e.fields {
+			if err := field.value.visit(check); err != nil {
+				return err
+			}
+		}
+	}
 	for _, l := range r.latest {
 		if !used[l.name] {
 			return fmt.Errorf("latest: %q is never used", l.name)
@@ -200,23 +227,59 @@ func parseLookups(raw string) ([]lookup, error) {
 func parseCompute(raw string) ([]computation, error) {
 	var computations []computation
 	err := visitObject(raw, func(field, value string) error {
-		if err := validateField(field); err != nil {
-			return err
-		}
-		parsed, err := parseExpression(value, 0)
-		if err == nil && parsed.isCondition() {
-			err = errors.New("must be a value, not a condition")
-		}
-		if err != nil {
-			return fmt.Errorf("field %q: %w", field, err)
-		}
-		computations = append(computations, computation{field: field, value: parsed})
-		return nil
+		parsed, err := parseComputation(field, value)
+		computations = append(computations, parsed)
+		return err
 	})
 	if err == nil && len(computations) == 0 {
 		err = errors.New("must name at least one field")
 	}
 	return computations, err
+}
+
+func parseComputation(field, raw string) (computation, error) {
+	if err := validateField(field); err != nil {
+		return computation{}, err
+	}
+	value, err := parseExpression(raw, 0)
+	if err == nil && value.isCondition() {
+		err = errors.New("must be a value, not a condition")
+	}
+	if err != nil {
+		err = fmt.Errorf("field %q: %w", field, err)
+	}
+	return computation{field: field, value: value}, err
+}
+
+func parseEmit(raw string) ([]emission, error) {
+	items, err := parseArray(raw)
+	if err != nil {
+		return nil, err
+	}
+	emissions := make([]emission, len(items))
+	for i, item := range items {
+		e := &emissions[i]
+		err := visitObject(string(item), func(field, value string) (err error) {
+			// The type is a constant, so that a save's size and the rules that
+			// apply to it never depend on data.
+			if field == eventTypeKey {
+				if e.eventType, err = parseName(value); err == nil && strings.HasPrefix(e.eventType, "$") {
+					err = fmt.Errorf("cannot emit %s: types that start with $ belong to Orisun", e.eventType)
+				}
+				return err
+			}
+			parsed, err := parseComputation(field, value)
+			e.fields = append(e.fields, parsed)
+			return err
+		})
+		if err == nil && e.eventType == "" {
+			err = fmt.Errorf("%s is required", eventTypeKey)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("event %d: %w", i+1, err)
+		}
+	}
+	return emissions, nil
 }
 
 func parseRequire(raw string) ([]expression, error) {

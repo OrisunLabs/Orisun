@@ -127,6 +127,11 @@ func NewDryRun(definition string, limit int) (*DryRun, error) {
 	for _, condition := range rule.require {
 		_ = condition.visit(note)
 	}
+	for _, e := range rule.emit {
+		for _, field := range e.fields {
+			_ = field.value.visit(note)
+		}
+	}
 	return run, nil
 }
 

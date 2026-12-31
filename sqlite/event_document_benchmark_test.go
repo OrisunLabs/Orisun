@@ -32,7 +32,8 @@ func BenchmarkSqliteInsertDocuments(b *testing.B) {
 				for n := 0; n < b.N; n++ {
 					require.NoError(b, sqlitex.Execute(conn, "BEGIN IMMEDIATE", nil))
 					require.NoError(b, insertWriteContext(conn, int64(count), "[]"))
-					require.NoError(b, insertEventBatch(conn, prepared, 1, int64(count), nil))
+					_, err := insertEventBatch(conn, prepared, 1, int64(count), nil)
+					require.NoError(b, err)
 					require.NoError(b, sqlitex.Execute(conn, "ROLLBACK", nil))
 				}
 			})

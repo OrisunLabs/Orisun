@@ -89,14 +89,16 @@ func (s *SqliteSaveEvents) executeTransaction(
 			outcomes[i].err = statuscode.FromContextError(ctxErr)
 			continue
 		}
-		txID, gid, err := s.saveSavepointed(conn, req, nextID, active)
+		txID, gid, changes, err := s.saveSavepointed(conn, req, nextID, active)
 		if err != nil {
 			outcomes[i].err = err
 			continue
 		}
 		nextID = gid + 1
 		// A rule applies to saves after the one that defines it.
-		active = applyRuleChanges(active, req.inserts)
+		if len(changes) > 0 {
+			active = active.With(changes...)
+		}
 		outcomes[i] = sqliteSaveResult{transactionID: txID, globalID: gid}
 	}
 	return outcomes, active, nil
@@ -126,17 +128,17 @@ func (s *SqliteSaveEvents) saveSavepointed(
 	req *preparedSQLiteSave,
 	firstID int64,
 	active *rules.Set,
-) (transactionID string, globalID int64, err error) {
+) (transactionID string, globalID int64, changes []rules.Change, err error) {
 	for _, check := range req.preparedChecks {
 		if check.err != nil {
-			return "", 0, statuscode.Errorf(statuscode.InvalidArgument, "invalid consistency criteria: %v", check.err)
+			return "", 0, nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid consistency criteria: %v", check.err)
 		}
 		latestTx, latestGid, checkErr := latestPreparedCriteriaPosition(conn, check.queries)
 		if checkErr != nil {
-			return "", 0, checkErr
+			return "", 0, nil, checkErr
 		}
 		if latestTx != check.position.CommitPosition || latestGid != check.position.PreparePosition {
-			return "", 0, statuscode.Errorf(statuscode.AlreadyExists,
+			return "", 0, nil, statuscode.Errorf(statuscode.AlreadyExists,
 				"OptimisticConcurrencyException:StreamVersionConflict: Expected (%d, %d), Actual (%d, %d)",
 				check.position.CommitPosition, check.position.PreparePosition, latestTx, latestGid)
 		}

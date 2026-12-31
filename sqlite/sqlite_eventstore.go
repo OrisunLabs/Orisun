@@ -382,73 +382,103 @@ func (s *SqliteSaveEvents) SavePrepared(
 
 // saveEventsOnConn inserts at the flush-owned position after CCC validation on an open
 // transaction (or savepoint). The caller owns transaction begin/commit/rollback.
+// It returns the rule changes that apply to later saves.
 func (s *SqliteSaveEvents) saveEventsOnConn(
 	conn *sqlite.Conn,
 	eventsToInsert []preparedEventRow,
 	consistencyJSON string,
 	firstID int64,
 	active *rules.Set,
-) (transactionID string, globalID int64, err error) {
-
-	// Leave room for the next sequence value without overflowing int64.
-	if len(eventsToInsert) == 0 || int64(len(eventsToInsert)) > math.MaxInt64-firstID {
-		return "", 0, statuscode.Errorf(statuscode.Internal, "event position range exhausted or empty batch")
+) (transactionID string, globalID int64, changes []rules.Change, err error) {
+	// All events of a save share its last position, so the number of events that
+	// rules will add must be known before the first one is inserted.
+	count := int64(len(eventsToInsert))
+	for i := range eventsToInsert {
+		count += int64(active.EmitCount(eventsToInsert[i].eventType))
 	}
-	lastID := firstID + int64(len(eventsToInsert)) - 1
+	// Leave room for the next sequence value without overflowing int64.
+	if count == 0 || count > math.MaxInt64-firstID {
+		return "", 0, nil, statuscode.Errorf(statuscode.Internal, "event position range exhausted or empty batch")
+	}
+	lastID := firstID + count - 1
 
 	if err = insertWriteContext(conn, lastID, consistencyJSON); err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
-	if err = insertEventBatch(conn, eventsToInsert, firstID, lastID, active); err != nil {
+	if changes, err = insertEventBatch(conn, eventsToInsert, firstID, lastID, active); err != nil {
 		if _, _, coded := statuscode.FromError(err); coded {
-			return "", 0, err
+			return "", 0, nil, err
 		}
-		return "", 0, statuscode.Errorf(statuscode.Internal, "insert events: %v", err)
+		return "", 0, nil, statuscode.Errorf(statuscode.Internal, "insert events: %v", err)
 	}
 
-	return strconv.FormatInt(lastID, 10), lastID, nil
+	return strconv.FormatInt(lastID, 10), lastID, changes, nil
 }
 
 // insertEventBatch binds one cached statement per event. Callers hold an open
 // transaction, so the full batch commits atomically. The write row precedes the
 // events because write_id references it. Rules run before each insertion, so an
-// event is judged against the earlier events of its own save.
-func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, transactionID int64, active *rules.Set) error {
+// event is judged against the earlier events of its own save. Events that rules
+// emit directly follow the event that caused them.
+func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, transactionID int64, active *rules.Set) ([]rules.Change, error) {
 	stmt, err := conn.Prepare(insertEventSQL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		_ = stmt.Reset()
 		_ = stmt.ClearBindings()
 	}()
 	dateCreated := time.Now().UTC().Format(time.RFC3339Nano)
+	nextID := firstID
+	insert := func(eventType, metadata, data string) error {
+		stmt.BindInt64(1, nextID)
+		stmt.BindInt64(2, transactionID)
+		stmt.BindInt64(3, transactionID)
+		stmt.BindText(4, eventType)
+		stmt.BindText(5, dateCreated)
+		stmt.BindText(6, metadata)
+		stmt.BindText(7, data)
+		if _, err := stmt.Step(); err != nil {
+			return err
+		}
+		nextID++
+		return stmt.Reset()
+	}
+	find := findForRules(conn)
+	var changes []rules.Change
 	for i := range events {
 		event := &events[i]
 		// Keep validation errors at the insertion boundary: CCC rejection must
 		// retain precedence, and failed requests must not affect their neighbors.
 		if event.err != nil {
-			return event.err
+			return nil, event.err
 		}
-		data, err := applyRules(conn, active, event)
+		judgement, err := active.Judge(event.eventType, event.data, find)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		stmt.BindInt64(1, firstID+int64(i))
-		stmt.BindInt64(2, transactionID)
-		stmt.BindInt64(3, transactionID)
-		stmt.BindText(4, event.eventType)
-		stmt.BindText(5, dateCreated)
-		stmt.BindText(6, event.metadata)
-		stmt.BindText(7, data)
-		if _, err := stmt.Step(); err != nil {
-			return err
+		if event.ruleChange != nil {
+			changes = append(changes, event.ruleChange.At(eventstore.Position{CommitPosition: transactionID, PreparePosition: nextID}))
 		}
-		if err := stmt.Reset(); err != nil {
-			return err
+		if err := insert(event.eventType, event.metadata, judgement.Data); err != nil {
+			return nil, err
+		}
+		for _, emitted := range judgement.Emitted {
+			data, err := active.JudgeEmitted(emitted, find)
+			if err != nil {
+				return nil, err
+			}
+			metadata, err := emitted.Metadata(event.metadata)
+			if err != nil {
+				return nil, err
+			}
+			if err := insert(emitted.EventType, metadata, data); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return nil
+	return changes, nil
 }
 
 // ---------------------------------------------------------------------------

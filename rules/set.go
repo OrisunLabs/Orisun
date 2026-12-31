@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
 )
 
@@ -52,6 +53,16 @@ func parseRetired(data string) (name string, err error) {
 		return "", fmt.Errorf("invalid rule retirement: %w", err)
 	}
 	return name, nil
+}
+
+// At records where the log holds the change, which emitted events refer to.
+func (c Change) At(position orisun.Position) Change {
+	if c.rule != nil {
+		rule := *c.rule
+		rule.position = position
+		c.rule = &rule
+	}
+	return c
 }
 
 // Set is an immutable collection of active rules. The nil Set is empty.

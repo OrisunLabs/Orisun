@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/OrisunLabs/Orisun/internal/eventdata"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
 )
@@ -20,12 +21,89 @@ type FoundEvent struct {
 // are never empty. All lookups for one event must observe the same state.
 type Find func(criteria []orisun.ReadCriterion) (*FoundEvent, error)
 
+// Judgement is what to store for an event that obeys every rule.
+type Judgement struct {
+	// Data is the event's data with every computed field.
+	Data string
+	// Emitted events follow the event in order. Each must pass JudgeEmitted once
+	// the events before it are visible to lookups. Their number is always
+	// EmitCount of the event's type.
+	Emitted []Emitted
+}
+
+// Emitted is an event that a rule adds to a save.
+type Emitted struct {
+	EventType string
+	Data      string
+	rule      *Rule
+}
+
+// EmitCount returns the number of events that the active rules add to an event
+// of this type.
+func (s *Set) EmitCount(eventType string) int {
+	count := 0
+	for _, rule := range s.For(eventType) {
+		count += len(rule.emit)
+	}
+	return count
+}
+
 // Judge applies the active rules to an event about to be saved, whose data must
-// be a valid JSON object. It returns the data to store, with every computed
-// field, or a FAILED_PRECONDITION error naming the rule that the event breaks.
-// An event that cannot be shown to obey a rule breaks it.
-func (s *Set) Judge(eventType, data string, find Find) (string, error) {
-	return judge(s.For(eventType), eventType, data, func(l *lookup, fields map[string]string) (*record, error) {
+// be a valid JSON object. It returns what to store, or a FAILED_PRECONDITION
+// error naming the rule that the event breaks. An event that cannot be shown to
+// obey a rule breaks it.
+func (s *Set) Judge(eventType, data string, find Find) (Judgement, error) {
+	return judge(s.For(eventType), eventType, data, bindAndFind(find))
+}
+
+// JudgeEmitted applies the active rules to an emitted event and returns the data
+// to store. An emitted event cannot emit more, so every save ends.
+func (s *Set) JudgeEmitted(emitted Emitted, find Find) (string, error) {
+	for _, rule := range s.For(emitted.EventType) {
+		if len(rule.emit) > 0 {
+			return "", emitted.rule.violation(fmt.Sprintf("it emits %s, for which rule %q would emit more events", emitted.EventType, rule.name))
+		}
+	}
+	judgement, err := s.Judge(emitted.EventType, emitted.Data, find)
+	return judgement.Data, err
+}
+
+// emittedByKey names the rule that produced an event in the event's metadata.
+const emittedByKey = "$emitted_by"
+
+// Metadata returns the metadata to store with the emitted event: the fields of
+// the original event's metadata, and the rule that emitted it.
+func (e Emitted) Metadata(original string) (string, error) {
+	source, err := json.Marshal(struct {
+		Rule string `json:"rule"`
+		orisun.Position
+	}{e.rule.name, e.rule.position})
+	if err != nil {
+		return "", err
+	}
+	// Metadata can be any JSON value. Only an object has fields to pass on.
+	var members strings.Builder
+	if strings.HasPrefix(original, "{") {
+		var nameErr error
+		err = eventdata.VisitRootMembers(original, func(key, value string) bool {
+			if key == emittedByKey {
+				return true // a caller's claim about another event
+			}
+			var name []byte
+			if name, nameErr = json.Marshal(key); nameErr == nil {
+				members.WriteString("," + string(name) + ":" + value)
+			}
+			return nameErr == nil
+		})
+		if err = errors.Join(err, nameErr); err != nil {
+			return "", err
+		}
+	}
+	return `{"` + emittedByKey + `":` + string(source) + members.String() + "}", nil
+}
+
+func bindAndFind(find Find) findRecord {
+	return func(l *lookup, fields map[string]string) (*record, error) {
 		criteria := make([]orisun.ReadCriterion, len(l.patterns))
 		for i, p := range l.patterns {
 			criteria[i] = p.bind(fields)
@@ -35,21 +113,21 @@ func (s *Set) Judge(eventType, data string, find Find) (string, error) {
 			return nil, err
 		}
 		return newRecord(found.Position, found.EventType, found.Data)
-	})
+	}
 }
 
 // findRecord looks up one lookup, given the text of the fields it refers to.
 type findRecord func(l *lookup, fields map[string]string) (*record, error)
 
-// judge lets every rule compute from the fields that were sent, and then checks
-// every requirement against the completed event.
-func judge(active []*Rule, eventType, data string, find findRecord) (string, error) {
+// judge lets every rule compute from the fields that were sent, then checks every
+// requirement against the completed event, and then emits.
+func judge(active []*Rule, eventType, data string, find findRecord) (Judgement, error) {
 	if len(active) == 0 {
-		return data, nil
+		return Judgement{Data: data}, nil
 	}
 	sent, err := newRecord(orisun.Position{}, eventType, data)
 	if err != nil {
-		return "", err
+		return Judgement{}, err
 	}
 	completed := &record{members: make(map[string]string, len(sent.members))}
 	for field, value := range sent.members {
@@ -63,29 +141,26 @@ func judge(active []*Rule, eventType, data string, find findRecord) (string, err
 			l := &rule.latest[j]
 			fields, err := l.referencedFields(sent)
 			if err != nil {
-				return "", rule.violation(err.Error())
+				return Judgement{}, rule.violation(err.Error())
 			}
 			if scopes[i].latest[l.name], err = find(l, fields); err != nil {
-				return "", err
+				return Judgement{}, err
 			}
 		}
 		for _, c := range rule.compute {
-			value, err := c.value.value(scopes[i])
-			if err == nil && value == "" {
-				err = c.value.missing(scopes[i])
-			}
+			value, err := c.evaluate(scopes[i])
 			if err != nil {
-				return "", rule.violation(fmt.Sprintf("cannot compute %q: %v", c.field, err))
+				return Judgement{}, rule.violation(fmt.Sprintf("cannot compute %q: %v", c.field, err))
 			}
 			existing, exists := completed.members[c.field]
 			if exists && !sameValue(existing, value) {
-				return "", rule.violation(fmt.Sprintf("field %q must be %s", c.field, value))
+				return Judgement{}, rule.violation(fmt.Sprintf("field %q must be %s", c.field, value))
 			}
 			if !exists {
 				completed.members[c.field] = value
 				name, err := json.Marshal(c.field)
 				if err != nil {
-					return "", err
+					return Judgement{}, err
 				}
 				added.WriteString("," + string(name) + ":" + value)
 			}
@@ -96,14 +171,47 @@ func judge(active []*Rule, eventType, data string, find findRecord) (string, err
 		for j, condition := range rule.require {
 			held, err := condition.holds(scopes[i])
 			if err != nil {
-				return "", rule.violation(fmt.Sprintf("requirement %d cannot be checked: %v", j+1, err))
+				return Judgement{}, rule.violation(fmt.Sprintf("requirement %d cannot be checked: %v", j+1, err))
 			}
 			if !held {
-				return "", rule.violation(fmt.Sprintf("requirement %d does not hold%s", j+1, rule.evidence(scopes[i])))
+				return Judgement{}, rule.violation(fmt.Sprintf("requirement %d does not hold%s", j+1, rule.evidence(scopes[i])))
 			}
 		}
 	}
-	return appendMembers(data, added.String()), nil
+	judgement := Judgement{Data: appendMembers(data, added.String())}
+	for i, rule := range active {
+		for _, e := range rule.emit {
+			var members strings.Builder
+			for _, field := range e.fields {
+				member, err := field.member(scopes[i])
+				if err != nil {
+					return Judgement{}, rule.violation(fmt.Sprintf("cannot emit %s: field %q: %v", e.eventType, field.field, err))
+				}
+				members.WriteString(member)
+			}
+			judgement.Emitted = append(judgement.Emitted, Emitted{EventType: e.eventType, Data: appendMembers("{}", members.String()), rule: rule})
+		}
+	}
+	return judgement, nil
+}
+
+// evaluate returns the field's raw JSON value, which cannot be missing.
+func (c computation) evaluate(s scope) (string, error) {
+	value, err := c.value.value(s)
+	if err == nil && value == "" {
+		err = c.value.missing(s)
+	}
+	return value, err
+}
+
+// member renders the field for appendMembers.
+func (c computation) member(s scope) (string, error) {
+	value, err := c.evaluate(s)
+	if err != nil {
+		return "", err
+	}
+	name, err := json.Marshal(c.field)
+	return "," + string(name) + ":" + value, err
 }
 
 // appendMembers adds ",name:value" pairs to the end of a valid JSON object.
