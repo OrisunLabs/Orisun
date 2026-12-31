@@ -55,9 +55,13 @@ func TestEventIndexMatchesScan(t *testing.T) {
 					}
 				}
 			}
-			got, err := index.latest(criteria)
+			latest, err := index.latest(criteria)
 			require.Equal(t, wantErr, err)
-			require.Same(t, want, got)
+			if want == nil {
+				require.Equal(t, -1, latest)
+			} else {
+				require.Same(t, want, index.events[latest])
+			}
 			outcomes[fmt.Sprint(want != nil, wantErr != nil)]++
 		}
 	}

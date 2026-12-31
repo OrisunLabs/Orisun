@@ -30,7 +30,19 @@ import (
 func insertEventRequestsSQL(schema, boundary string) string {
 	return "SELECT * FROM " + pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(boundary+"_orisun_write_events") +
 		"($1::jsonb, $2::INT, $3::INT[], $4::INT[], $5::INT[], $6::BIGINT[], $7::BIGINT[], $8::text, $9::jsonb, $10::jsonb, $11::text, " +
-		"$12::BIGINT, $13::BIGINT, $14::INT[], $15::INT[], $16::INT[], $17::INT[], $18::INT[])"
+		"$12::BIGINT, $13::BIGINT, $14::TEXT)"
+}
+
+func beginWriteSQL(schema, boundary string) string {
+	return "SELECT * FROM " + pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(boundary+"_orisun_begin_write") + "($1::TEXT, $2::BIGINT, $3::BIGINT)"
+}
+
+// savedEventsSQL reads the save that holds position $1 and has commit position
+// $2. The events of a save are adjacent.
+func savedEventsSQL(schema, boundary string) string {
+	table := postgresEventTable(schema, boundary)
+	return "SELECT event_type, data::TEXT, COALESCE(metadata::TEXT, '') FROM " + table + " WHERE global_id < $2 AND global_id > COALESCE((SELECT global_id FROM " + table +
+		" WHERE global_id < $1 AND transaction_id <> $2 ORDER BY global_id DESC LIMIT 1), -1) ORDER BY global_id"
 }
 
 const selectMatchingEvents = `

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ type compiledCriterion struct {
 }
 
 type compiledCheck struct {
+	read          []eventstore.ReadCriterion
 	criteria      []compiledCriterion
 	transactionID int64
 	globalID      int64
@@ -38,6 +40,9 @@ func compileConsistencyChecks(checks []eventstore.ConsistencyCheck) ([]compiledC
 		c := &compiled[i]
 		c.transactionID = check.Position.CommitPosition
 		c.globalID = check.Position.PreparePosition
+		for _, criterion := range check.Criteria {
+			c.read = append(c.read, eventstore.ReadCriterion{Tags: slices.Clone(criterion.Tags)})
+		}
 		c.criteria = make([]compiledCriterion, len(check.Criteria))
 		for j, criterion := range eventstore.EncodeReadCriteria(check.Criteria) {
 			var err error
@@ -94,26 +99,11 @@ type postgresFlushPlan struct {
 	equalityCriteria      []byte // [[id, criterion], ...]; the database canonicalizes each criterion
 	criterionShapes       []byte // [[key, ...], ...]
 	predicateQuery        *string
-
-	// Rule checks run before their event is applied to criterion state. Check
-	// k (1-based) judges ruleCriterionOffsets[2k-1]..[2k]-1 against its
-	// outcomes at [2k]..[2k+1]-1, both indexing ruleCriterionIDs.
-	latestRule           int64
-	verified             int64
-	requestRuleOffsets   []int32
-	ruleEvents           []int32
-	ruleModes            []int32
-	ruleCriterionOffsets []int32
-	ruleCriterionIDs     []int32
-	ruleViolations       []func(eventstore.Position) error
 }
 
-func planPostgresFlush(table string, requests [][]compiledCheck, flush flushRules) postgresFlushPlan {
+func planPostgresFlush(table string, requests [][]compiledCheck) postgresFlushPlan {
 	plan := postgresFlushPlan{
 		requestCheckOffsets: make([]int32, 0, len(requests)+1),
-		requestRuleOffsets:  make([]int32, 0, len(requests)+1),
-		latestRule:          flush.latest,
-		verified:            flush.verified,
 	}
 	ids := make(map[string]int32)
 	var latest, predicates, equality []string
@@ -140,13 +130,7 @@ func planPostgresFlush(table string, requests [][]compiledCheck, flush flushRule
 		}
 		return id
 	}
-	addRuleCriteria := func(criteria []compiledCriterion) {
-		plan.ruleCriterionOffsets = append(plan.ruleCriterionOffsets, int32(len(plan.ruleCriterionIDs)+1))
-		for _, criterion := range criteria {
-			plan.ruleCriterionIDs = append(plan.ruleCriterionIDs, criterionID(criterion))
-		}
-	}
-	for request, checks := range requests {
+	for _, checks := range requests {
 		plan.requestCheckOffsets = append(plan.requestCheckOffsets, int32(len(plan.expectedTransactions)+1))
 		for _, check := range checks {
 			plan.checkCriterionOffsets = append(plan.checkCriterionOffsets, int32(len(plan.checkCriterionIDs)+1))
@@ -156,19 +140,7 @@ func planPostgresFlush(table string, requests [][]compiledCheck, flush flushRule
 				plan.checkCriterionIDs = append(plan.checkCriterionIDs, criterionID(criterion))
 			}
 		}
-		plan.requestRuleOffsets = append(plan.requestRuleOffsets, int32(len(plan.ruleEvents)+1))
-		if request < len(flush.checks) {
-			for _, check := range flush.checks[request] {
-				plan.ruleEvents = append(plan.ruleEvents, check.event)
-				plan.ruleModes = append(plan.ruleModes, check.mode)
-				plan.ruleViolations = append(plan.ruleViolations, check.violation)
-				addRuleCriteria(check.latest)
-				addRuleCriteria(check.outcomes)
-			}
-		}
 	}
-	plan.requestRuleOffsets = append(plan.requestRuleOffsets, int32(len(plan.ruleEvents)+1))
-	plan.ruleCriterionOffsets = append(plan.ruleCriterionOffsets, int32(len(plan.ruleCriterionIDs)+1))
 	plan.requestCheckOffsets = append(plan.requestCheckOffsets, int32(len(plan.expectedTransactions)+1))
 	plan.checkCriterionOffsets = append(plan.checkCriterionOffsets, int32(len(plan.checkCriterionIDs)+1))
 	plan.criterionCount = len(ids)

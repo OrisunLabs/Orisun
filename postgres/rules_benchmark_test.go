@@ -2,12 +2,20 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"io"
+	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/internal/storagecontract"
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
 	"github.com/stretchr/testify/require"
 )
 
@@ -64,6 +72,138 @@ func BenchmarkPostgres_Rules(b *testing.B) {
 				}
 				b.ReportMetric(float64(b.Elapsed().Microseconds())/float64(b.N*batch), "us/save")
 			})
+		}
+	}
+}
+
+// delayedAddress forwards connections to a database, adding delay to each
+// direction as a network would: without limiting how much is in flight.
+func delayedAddress(b *testing.B, target string, delay time.Duration) (host, port string) {
+	b.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(b, err)
+	b.Cleanup(func() { _ = listener.Close() })
+	type chunk struct {
+		due  time.Time
+		data []byte
+	}
+	forward := func(from, to net.Conn) {
+		chunks := make(chan chunk, 1024)
+		go func() {
+			defer to.Close()
+			for c := range chunks {
+				time.Sleep(time.Until(c.due))
+				if _, err := to.Write(c.data); err != nil {
+					break
+				}
+			}
+			for range chunks {
+			}
+		}()
+		defer close(chunks)
+		for {
+			data := make([]byte, 32<<10)
+			n, err := from.Read(data)
+			if n > 0 {
+				chunks <- chunk{time.Now().Add(delay), data[:n]}
+			}
+			if err != nil {
+				if err != io.EOF {
+					_ = from.Close()
+				}
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			go forward(client, server)
+			go forward(server, client)
+		}
+	}()
+	host, port, err = net.SplitHostPort(listener.Addr().String())
+	require.NoError(b, err)
+	return host, port
+}
+
+// BenchmarkPostgres_ConcurrentSaves runs 256 callers, spread over nodes, that
+// each wait for one save before sending the next.
+func BenchmarkPostgres_ConcurrentSaves(b *testing.B) {
+	const callers, accounts = 256, 1000
+	for _, roundTrip := range []time.Duration{0, time.Millisecond} {
+		for _, nodes := range []int{1, 2} {
+			for _, ruled := range []bool{false, true} {
+				b.Run(fmt.Sprintf("network=%s/nodes=%d/ledger=%v", roundTrip, nodes, ruled), func(b *testing.B) {
+					t := &testing.T{}
+					container, err := setupTestContainer(t)
+					require.NoError(b, err)
+					defer func() { _ = container.container.Terminate(context.Background()) }()
+					db, err := setupTestDatabase(t, container)
+					require.NoError(b, err)
+					defer db.Close()
+					logger, err := logging.ZapLogger("error")
+					require.NoError(b, err)
+					host, port := delayedAddress(b, net.JoinHostPort(container.host, container.port), roundTrip/2)
+					var savers []*PostgresSaveEvents
+					for range nodes {
+						nodeDB, err := sql.Open("pgx", fmt.Sprintf("host=%s port=%s user=test password=test dbname=testdb sslmode=disable", host, port))
+						require.NoError(b, err)
+						defer nodeDB.Close()
+						saver := NewPostgresSaveEvents(b.Context(), nodeDB, logger, map[string]config.BoundaryToPostgresSchemaMapping{"test_boundary": {Boundary: "test_boundary", Schema: "public"}})
+						defer saver.close()
+						savers = append(savers, saver)
+					}
+					_, err = db.Exec(`CREATE INDEX account ON public.test_boundary_orisun_es_event ((data ->> 'account'), event_type, global_id DESC);
+						CREATE INDEX journal ON public.test_boundary_orisun_es_event ((data ->> 'journal'), event_type, global_id DESC)`)
+					require.NoError(b, err)
+					if ruled {
+						var first orisun.PreparedEventBatch
+						for _, rule := range storagecontract.LedgerRules {
+							first = append(first, ruleTestEvent(rules.DefinedEventType, rule))
+						}
+						_, _, err := savers[0].SavePrepared(b.Context(), first, "test_boundary", nil)
+						require.NoError(b, err)
+						first = orisun.PreparedEventBatch{openAccount("bank")}
+						for i := range accounts {
+							first = append(first, openAccount(fmt.Sprint(i)), posting(fmt.Sprint("start-", i), "bank", fmt.Sprint(i), 1<<40))
+						}
+						_, _, err = savers[0].SavePrepared(b.Context(), first, "test_boundary", nil)
+						require.NoError(b, err)
+					}
+					var next atomic.Int64
+					run := func(until int64) {
+						var wg sync.WaitGroup
+						for caller := range callers {
+							wg.Go(func() {
+								for i := next.Add(1); i <= until; i = next.Add(1) {
+									event := posting(fmt.Sprint(i), fmt.Sprint(i%accounts), fmt.Sprint((i+7)%accounts), 1)
+									if _, _, err := savers[caller%nodes].SavePrepared(context.Background(), orisun.PreparedEventBatch{event}, "test_boundary", nil); err != nil {
+										b.Error(err)
+										return
+									}
+								}
+							})
+						}
+						wg.Wait()
+						next.Store(until)
+					}
+					run(5000)
+					_, err = db.Exec(`ANALYZE public.test_boundary_orisun_es_event`)
+					require.NoError(b, err)
+					b.ResetTimer()
+					run(5000 + int64(b.N))
+					b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "saves/s")
+				})
+			}
 		}
 	}
 }

@@ -58,7 +58,7 @@ func insertRequestsArgs(t testing.TB, boundary, schema string, payloads []postgr
 			checks[i] = append(checks[i], check)
 		}
 	}
-	args, err := insertEventRequestsArgs(payloads, planPostgresFlush(postgresEventTable(schema, boundary), checks, flushRules{latest: -1, verified: -1}))
+	args, err := insertEventRequestsArgs(payloads, planPostgresFlush(postgresEventTable(schema, boundary), checks), activeRules{latest: -1, verified: -1}, nil)
 	require.NoError(t, err)
 	return args
 }

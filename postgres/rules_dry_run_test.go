@@ -161,7 +161,7 @@ func TestPostgresDryRunMatchesCommitPath(t *testing.T) {
 			}
 			require.Positive(t, want.Rejected)
 			got := dryRunTest(t, getter, definition, 1000)
-			got.MissingIndexes = nil // covered by the index advice tests
+			got.MissingIndexes, got.UnseenFields = nil, nil // covered elsewhere
 			require.Equal(t, want, got)
 		})
 	}

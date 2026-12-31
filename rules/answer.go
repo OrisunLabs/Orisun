@@ -123,7 +123,11 @@ func (p *pendingSave) latest(criteria []criterion) (*record, error) {
 		parsed.pending = true
 		p.index.add(parsed)
 	}
-	return p.index.latest(criteria)
+	latest, err := p.index.latest(criteria)
+	if latest < 0 {
+		return nil, err
+	}
+	return p.index.events[latest], nil
 }
 
 func (p *pendingSave) lookup(rule *Rule, l *lookup, criteria []criterion) (*record, error) {
@@ -134,15 +138,20 @@ func (p *pendingSave) lookup(rule *Rule, l *lookup, criteria []criterion) (*reco
 	if event != nil {
 		return event, nil
 	}
+	return p.find.record(criteria)
+}
+
+// record returns what a lookup found as expressions see it.
+func (f Find) record(criteria []criterion) (*record, error) {
 	query := make([]orisun.ReadCriterion, len(criteria))
 	for i, c := range criteria {
 		query[i] = c.query()
 	}
-	found, err := p.find(query)
+	found, err := f(query)
 	if err != nil || found == nil {
 		return nil, err
 	}
-	event, err = newRecord(found.EventType, found.DateCreated, found.Data)
+	event, err := newRecord(found.EventType, found.DateCreated, found.Data)
 	if err == nil {
 		event.position = found.Position
 	}

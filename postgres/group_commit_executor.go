@@ -18,7 +18,8 @@ type postgresBatchPayload struct {
 }
 
 // insertEventRequestsArgs binds one planned flush to the boundary write function.
-func insertEventRequestsArgs(payloads []postgresBatchPayload, plan postgresFlushPlan) ([]any, error) {
+// A nil created leaves the time to the database.
+func insertEventRequestsArgs(payloads []postgresBatchPayload, plan postgresFlushPlan, active activeRules, created *string) ([]any, error) {
 	payloadJSON, err := json.Marshal(payloads)
 	if err != nil {
 		return nil, fmt.Errorf("marshal group commit payload: %w", err)
@@ -28,15 +29,14 @@ func insertEventRequestsArgs(payloads []postgresBatchPayload, plan postgresFlush
 		plan.requestCheckOffsets, plan.checkCriterionOffsets, plan.checkCriterionIDs,
 		plan.expectedTransactions, plan.expectedGlobals,
 		plan.latestQuery, plan.equalityCriteria, plan.criterionShapes, plan.predicateQuery,
-		plan.latestRule, plan.verified, plan.requestRuleOffsets, plan.ruleEvents, plan.ruleModes,
-		plan.ruleCriterionOffsets, plan.ruleCriterionIDs,
+		active.latest, active.verified, created,
 	}, nil
 }
 
 // executeBatch owns database execution only. It returns a complete ordered set
 // of outcomes after consuming the SQL result to completion; it never completes
-// callers. PostgreSQL owns the writer lock, CCC matching, rule evaluation, and
-// atomic commit. A batch that changes rules spans several transactions.
+// callers. PostgreSQL owns the writer lock and atomic commit, and CCC matching
+// for requests that no rule applies to. A batch that changes rules spans several transactions.
 func (s *PostgresSaveEvents) executeBatch(
 	ctx context.Context,
 	boundary string,
@@ -54,7 +54,7 @@ func (s *PostgresSaveEvents) executeBatch(
 	for len(outcomes) < len(requests) {
 		remaining := requests[len(outcomes):]
 		// A rule applies to every save after the one that defines it, so later
-		// requests must be compiled against the rules it leaves behind.
+		// requests must be judged by the rules it leaves behind.
 		size := len(remaining)
 		if change := slices.IndexFunc(remaining, func(r preparedPostgresSave) bool { return r.changesRules }); change >= 0 {
 			size = change + 1
@@ -86,7 +86,11 @@ func (s *PostgresSaveEvents) executeWithCurrentRules(
 ) ([]postgresSaveResult, error) {
 	for {
 		active := s.activeRules(boundary)
-		outcomes, rulesChanged, err := s.executeRequests(ctx, boundary, entry, active, requests)
+		execute := s.executeRequests
+		if slices.ContainsFunc(requests, active.applyTo) {
+			execute = s.executeRuledRequests
+		}
+		outcomes, rulesChanged, err := execute(ctx, boundary, entry, active, requests)
 		if err != nil {
 			return nil, err
 		}
@@ -100,7 +104,7 @@ func (s *PostgresSaveEvents) executeWithCurrentRules(
 	}
 }
 
-// executeRequests runs one transaction. It reports rulesChanged, having written
+// executeRequests runs requests that no rule applies to in one statement. It reports rulesChanged, having written
 // nothing, when active is not the boundary's current rules.
 func (s *PostgresSaveEvents) executeRequests(
 	ctx context.Context,
@@ -109,25 +113,39 @@ func (s *PostgresSaveEvents) executeRequests(
 	active activeRules,
 	requests []preparedPostgresSave,
 ) (outcomes []postgresSaveResult, rulesChanged bool, err error) {
-	flush, err := compileFlushRules(active, requests)
-	if err != nil {
-		return nil, false, err
-	}
 	payloads := make([]postgresBatchPayload, len(requests))
 	checks := make([][]compiledCheck, len(requests))
 	for i, request := range requests {
 		payloads[i] = request.payload
 		checks[i] = request.checks
 	}
-	plan := planPostgresFlush(postgresEventTable(entry.mapping.Schema, boundary), checks, flush)
-	args, err := insertEventRequestsArgs(payloads, plan)
-	if err != nil {
-		return nil, false, err
-	}
+	plan := planPostgresFlush(postgresEventTable(entry.mapping.Schema, boundary), checks)
 	if s.logger.IsDebugEnabled() {
 		s.logger.Debugf("postgres group commit: boundary=%s requests=%d", boundary, len(requests))
 	}
-	rows, err := s.db.QueryContext(ctx, entry.insertEventRequests, args...)
+	return s.writeRequests(ctx, s.db, entry, payloads, plan, active, nil)
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// writeRequests calls the write function, which is the only way that events are
+// stored, and returns an outcome for every request.
+func (s *PostgresSaveEvents) writeRequests(
+	ctx context.Context,
+	db querier,
+	entry postgresBoundary,
+	requests []postgresBatchPayload,
+	plan postgresFlushPlan,
+	active activeRules,
+	created *string,
+) (outcomes []postgresSaveResult, rulesChanged bool, err error) {
+	args, err := insertEventRequestsArgs(requests, plan, active, created)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := db.QueryContext(ctx, entry.insertEventRequests, args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -169,9 +187,7 @@ func (s *PostgresSaveEvents) executeRequests(
 		seen[index] = true
 
 		outcome := postgresSaveResult{}
-		if errorCode.String == ruleViolationCode {
-			outcome.err = plan.ruleViolationError(errorMessage)
-		} else if errorMessage.Valid {
+		if errorMessage.Valid {
 			outcome.err = s.mapSaveError(errors.New(errorMessage.String))
 		} else if !transactionID.Valid || !globalID.Valid {
 			return nil, false, fmt.Errorf(

@@ -6,8 +6,8 @@ import "strings"
 // hold thousands of events while it blocks other writers, so comparing every
 // event with every lookup would take too long.
 type eventIndex struct {
-	events    []*record
-	byPattern map[*term]*patternIndex // by the first term, which identifies a pattern
+	events []*record
+	byKeys map[string]*patternIndex // by the keys that a pattern compares
 }
 
 // patternIndex groups events by the values that one pattern compares.
@@ -22,13 +22,17 @@ func (x *eventIndex) add(event *record) { x.events = append(x.events, event) }
 
 // candidates returns two ascending lists of events that include every match.
 func (x *eventIndex) candidates(c criterion) (byValue, uncertain []int) {
-	index := x.byPattern[&c.terms[0]]
+	var keys strings.Builder
+	for _, t := range c.terms {
+		appendKey(&keys, t.key)
+	}
+	index := x.byKeys[keys.String()]
 	if index == nil {
 		index = &patternIndex{byValue: make(map[string][]int)}
-		if x.byPattern == nil {
-			x.byPattern = make(map[*term]*patternIndex)
+		if x.byKeys == nil {
+			x.byKeys = make(map[string]*patternIndex)
 		}
-		x.byPattern[&c.terms[0]] = index
+		x.byKeys[keys.String()] = index
 	}
 	for ; index.added < len(x.events); index.added++ {
 		switch key, comparable, certain := x.events[index.added].key(c.terms); {
@@ -70,9 +74,9 @@ func (r *record) key(terms pattern) (key string, comparable, certain bool) {
 	return joined.String(), true, certain
 }
 
-// latest returns the last event that matches any of the criteria, or an error if
-// a later one cannot be judged.
-func (x *eventIndex) latest(criteria []criterion) (*record, error) {
+// latest returns the last event that matches any of the criteria, or -1. It
+// returns an error if a later event cannot be judged.
+func (x *eventIndex) latest(criteria []criterion) (int, error) {
 	latest := -1
 	var failure error
 	for _, c := range criteria {
@@ -86,8 +90,8 @@ func (x *eventIndex) latest(criteria []criterion) (*record, error) {
 			}
 		}
 	}
-	if latest < 0 || failure != nil {
-		return nil, failure
+	if failure != nil {
+		return -1, failure
 	}
-	return x.events[latest], nil
+	return latest, nil
 }

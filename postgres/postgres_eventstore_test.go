@@ -528,7 +528,7 @@ func insertEventInTx(ctx context.Context, tx *sql.Tx, eventType string) (int64, 
 	var newGlobalID, latestTransactionID, latestGlobalID int64
 	args, err := insertEventRequestsArgs(
 		[]postgresBatchPayload{{Consistency: json.RawMessage(`[]`), Events: json.RawMessage(eventsJSON)}},
-		planPostgresFlush(postgresEventTable("public", "test_boundary"), [][]compiledCheck{nil}, flushRules{latest: -1, verified: -1}))
+		planPostgresFlush(postgresEventTable("public", "test_boundary"), [][]compiledCheck{nil}), activeRules{latest: -1, verified: -1}, nil)
 	if err != nil {
 		return 0, err
 	}
