@@ -3,6 +3,7 @@ package sqlite
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/OrisunLabs/Orisun/indexing"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
@@ -180,8 +181,7 @@ func saveFirstEvents(conn *sqlite.Conn, existing []eventstore.BoundaryIndex) err
 	if err := insertWriteContext(conn, lastID, "[]"); err != nil {
 		return err
 	}
-	_, err = insertEventBatch(conn, prepareEventRows(events), firstID, lastID, nil)
-	return err
+	return insertEventBatch(conn, prepareEventRows(events), nil, firstID, lastID, storedTime(time.Now()))
 }
 
 // moveIndexesIntoLog replaces the definitions that earlier releases kept in a

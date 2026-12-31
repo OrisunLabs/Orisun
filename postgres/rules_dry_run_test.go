@@ -66,17 +66,36 @@ func TestPostgresDryRunThenEnable(t *testing.T) {
 	}
 }
 
-// A dry run knows an emitted event by its metadata, which can hold any JSON.
-func TestPostgresDryRunReadsEmittingRule(t *testing.T) {
+// Everything a dry run needs from the database: chained lookups, the time of an
+// event, lists, and ids.
+func TestPostgresDryRunReadsRequests(t *testing.T) {
 	_, saver, getter := newExecutionTest(t)
-	for _, metadata := range []string{`{"$emitted_by":{"rule":"a"}}`, `{"$emitted_by":{"rule":"b"}}`, `{"$emitted_by":"a"}`, `{}`, `null`, `["a"]`} {
-		event := ruleTestEvent("Credited", `{}`)
-		event.MetadataJSON = metadata
+	forged := ruleTestEvent("Order", `{}`)
+	forged.MetadataJSON = `{"$recorded_by":{"rule":"a"}}`
+	require.Equal(t, statuscode.InvalidArgument, statuscode.CodeOf(saver.saveRuleTest(t, forged)))
+	for _, event := range []orisun.PreparedEvent{
+		ruleTestEvent("Shop", `{"shop":"s","region":"r"}`), ruleTestEvent("Region", `{"region":"r","limit":"3"}`),
+		ruleTestEvent("Order", `{"order":1,"shop":"s","lines":[{"n":1},{"n":2}]}`),
+		ruleTestEvent("Order", `{"order":2,"shop":"s","lines":[{"n":1},{"n":"3"}]}`),
+		ruleTestEvent("Order", `{"order":"1","shop":"s","lines":[]}`),
+		ruleTestEvent("Order", `{"order":3,"shop":"none","lines":[]}`),
+	} {
 		require.NoError(t, saver.saveRuleTest(t, event))
 	}
-	result := dryRunTest(t, getter, `{"rule":"credit","on":"Credited","only_emitted_by":"a"}`, 10)
-	require.Equal(t, 6, result.Evaluated)
-	require.Equal(t, 5, result.Rejected)
+	result := dryRunTest(t, getter, `{"rule":"order","on":"Order","id":"order","find":{
+		"region":[{"__eventType":"Region","region":{"$":"shop.region"}}],"shop":[{"__eventType":"Shop","shop":{"$":"event.shop"}}]},
+		"require":{"within limit":{"$at_most":[{"$sum":"event.lines.n"},{"$":"region.limit"}]},"time is known":{"$not":{"$equal":[{"$":"region.__dateCreated"},""]}}},
+		"record":[{"__eventType":"Ordered","at":{"$":"event.__dateCreated"}}]}`, 10)
+	require.Equal(t, 4, result.Evaluated)
+	var reasons []string
+	for _, violation := range result.Violations {
+		reasons = append(reasons, violation.Reason)
+	}
+	require.Len(t, reasons, 3)
+	require.Contains(t, reasons[0], `"within limit" does not hold`)
+	require.Contains(t, reasons[1], `order "1" is already used`)
+	require.Contains(t, reasons[2], `no earlier event matches "region"`)
+	require.Empty(t, result.UnseenFields)
 }
 
 // A dry run promises what enabling the rule would have done. Compare it with
@@ -86,19 +105,19 @@ func TestPostgresDryRunMatchesCommitPath(t *testing.T) {
 	db, _, getter := newExecutionTest(t)
 	values := []string{`1`, `"1"`, `11`, `"1:1"`, `""`, `true`, `"true"`, `1.0`, `100`, `"100.0"`, `null`, `{"a":1}`, `"é"`, `"\u00e9"`}
 	for i, definition := range []string{
-		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"A"]}}]}`,
-		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}]},"require":[{"$equal":[{"$latest":"found.__eventType"},"B"]}]}`,
+		`{"rule":"r","on":"A","find":{"found":[{"__eventType":"A","x":{"$":"event.x"}},{"__eventType":"B","x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"A"]}}}}`,
+		`{"rule":"r","on":"A","find":{"found":[{"__eventType":"A","x":{"$":"event.x"}},{"__eventType":"B","x":{"$":"event.x"}}]},"require":{"allowed":{"$equal":[{"$":"found.__eventType"},"B"]}}}`,
 		// No literals: every event can matter.
-		`{"rule":"r","on":"A","latest":{"found":[{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.y"},{"$event":"y"}]},{"$equal":[{"$latest":"found.y"},"1"]}]}}]}`,
+		`{"rule":"r","on":"A","find":{"found":[{"x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.y"},{"$":"event.y"}]},{"$equal":[{"$":"found.y"},"1"]}]}}}}`,
 		// One stored field compared with two references.
-		`{"rule":"r","on":"B","latest":{"found":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}]},"require":[{"$equal":[{"$latest":"found.x"},{"$event":"y"}]}]}`,
+		`{"rule":"r","on":"B","find":{"found":[{"x":{"$":"event.x"}},{"y":{"$":"event.x"}}]},"require":{"allowed":{"$equal":[{"$":"found.x"},{"$":"event.y"}]}}}`,
 		// Several references, where joined values could be confused.
-		`{"rule":"r","on":"A","latest":{"found":[{"x":{"$event":"x"},"y":{"$event":"y"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.__eventType"},"B"]},{"$equal":[{"$latest":"found.__eventType"},"C"]}]}}]}`,
+		`{"rule":"r","on":"A","find":{"found":[{"x":{"$":"event.x"},"y":{"$":"event.y"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.__eventType"},"B"]},{"$equal":[{"$":"found.__eventType"},"C"]}]}}}}`,
 		// Rule events carry an "on" field, but only the second rule names their type.
-		`{"rule":"r","on":"A","latest":{"found":[{"on":"A"},{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.on"},"A"]},{"$equal":[{"$latest":"found.x"},"1"]}]}}]}`,
-		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"$RuleDefined","on":"A"},{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.on"},"A"]},{"$equal":[{"$latest":"found.x"},"1"]}]}}]}`,
+		`{"rule":"r","on":"A","find":{"found":[{"on":"A"},{"x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.on"},"A"]},{"$equal":[{"$":"found.x"},"1"]}]}}}}`,
+		`{"rule":"r","on":"A","find":{"found":[{"__eventType":"$RuleDefined","on":"A"},{"x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.on"},"A"]},{"$equal":[{"$":"found.x"},"1"]}]}}}}`,
 		// Literals only.
-		`{"rule":"r","on":"C","latest":{"found":[{"x":1},{"y":true}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"A"]}}]}`,
+		`{"rule":"r","on":"C","find":{"found":[{"x":1},{"y":true}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"A"]}}}}`,
 	} {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			clearTestEvents(t, db)

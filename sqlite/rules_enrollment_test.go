@@ -15,18 +15,16 @@ import (
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
-const courseLookup = `"course":[{"__eventType":"CourseOpened","course":{"$event":"course"}},
-  {"__eventType":"Enrolled","course":{"$event":"course"}},{"__eventType":"Unenrolled","course":{"$event":"course"}}]`
-const studentLookup = `"student":[{"__eventType":"Enrolled","course":{"$event":"course"},"student":{"$event":"student"}},
-  {"__eventType":"Unenrolled","course":{"$event":"course"},"student":{"$event":"student"}}]`
+const enrollmentLookups = `"course":[{"__eventType":["CourseOpened","Enrolled","Unenrolled"],"course":{"$":"event.course"}}],
+  "student":[{"__eventType":["Enrolled","Unenrolled"],"course":{"$":"event.course"},"student":{"$":"event.student"}}]`
 
-const enrollRule = `{"rule":"enroll","on":"Enrolled","latest":{` + courseLookup + `,` + studentLookup + `},
- "compute":{"capacity":{"$latest":"course.capacity"},"taken":{"$add":[{"$latest":"course.taken"},1]}},
- "require":[{"$not":{"$equal":[{"$latest":"student.__eventType"},"Enrolled"]}},{"$at_most":[{"$event":"taken"},{"$event":"capacity"}]}]}`
+const enrollRule = `{"rule":"enroll","on":"Enroll","find":{` + enrollmentLookups + `},
+ "require":{"not enrolled yet":{"$not":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},"a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]}},
+ "record":[{"__eventType":"Enrolled","course":{"$":"event.course"},"student":{"$":"event.student"},"capacity":{"$":"course.capacity"},"taken":{"$add":[{"$":"course.taken"},1]}}]}`
 
-const unenrollRule = `{"rule":"unenroll","on":"Unenrolled","latest":{` + courseLookup + `,` + studentLookup + `},
- "compute":{"capacity":{"$latest":"course.capacity"},"taken":{"$subtract":[{"$latest":"course.taken"},1]}},
- "require":[{"$equal":[{"$latest":"student.__eventType"},"Enrolled"]}]}`
+const unenrollRule = `{"rule":"unenroll","on":"Unenroll","find":{` + enrollmentLookups + `},
+ "require":{"enrolled":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},
+ "record":[{"__eventType":"Unenrolled","course":{"$":"event.course"},"student":{"$":"event.student"},"capacity":{"$":"course.capacity"},"taken":{"$subtract":[{"$":"course.taken"},1]}}]}`
 
 func enrolls(eventType, course, student string) eventstore.PreparedEvent {
 	return ruleEvent(eventType, fmt.Sprintf(`{"course":%q,"student":%q}`, course, student))
@@ -37,14 +35,14 @@ func opened(course string, capacity int) eventstore.PreparedEvent {
 }
 
 // checkTotals recounts every course from its enrollments and compares each
-// event's computed total.
+// recorded total.
 func (h ruleHarness) checkTotals() map[string]int {
 	h.Helper()
 	conn, err := h.pool.Read.Take(h.Context())
 	require.NoError(h, err)
 	defer h.pool.Read.Put(conn)
 	totals := map[string]int{}
-	require.NoError(h, sqlitex.Execute(conn, "SELECT event_type, data FROM orisun_es_event WHERE event_type NOT LIKE '$%' ORDER BY global_id", &sqlitex.ExecOptions{
+	require.NoError(h, sqlitex.Execute(conn, "SELECT event_type, data FROM orisun_es_event WHERE event_type IN ('CourseOpened', 'Enrolled', 'Unenrolled') ORDER BY global_id", &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			var data struct {
 				Course          string
@@ -67,18 +65,18 @@ func (h ruleHarness) checkTotals() map[string]int {
 	return totals
 }
 
-func TestComputedFieldsWithinSaveAndFlush(t *testing.T) {
+func TestFactsWithinSaveAndFlush(t *testing.T) {
 	h := newRuleHarness(t)
 	h.accept(defineRule(enrollRule), defineRule(unenrollRule))
 	h.accept(opened("go", 2))
-	h.accept(enrolls("Enrolled", "go", "a"), enrolls("Unenrolled", "go", "a"), enrolls("Enrolled", "go", "b"))
+	h.accept(enrolls("Enroll", "go", "a"), enrolls("Unenroll", "go", "a"), enrolls("Enroll", "go", "b"))
 	errs, err := h.flush(
 		// Rejected as a whole, so its first enrollment takes no seat.
-		eventstore.PreparedEventBatch{enrolls("Enrolled", "go", "c"), enrolls("Enrolled", "go", "b")},
-		eventstore.PreparedEventBatch{enrolls("Enrolled", "go", "d")},
-		eventstore.PreparedEventBatch{enrolls("Enrolled", "go", "e")},
-		eventstore.PreparedEventBatch{enrolls("Unenrolled", "go", "b")},
-		eventstore.PreparedEventBatch{enrolls("Enrolled", "go", "e")},
+		eventstore.PreparedEventBatch{enrolls("Enroll", "go", "c"), enrolls("Enroll", "go", "b")},
+		eventstore.PreparedEventBatch{enrolls("Enroll", "go", "d")},
+		eventstore.PreparedEventBatch{enrolls("Enroll", "go", "e")},
+		eventstore.PreparedEventBatch{enrolls("Unenroll", "go", "b")},
+		eventstore.PreparedEventBatch{enrolls("Enroll", "go", "e")},
 	)
 	require.NoError(t, err)
 	for i, rejected := range []bool{true, false, true, false, false} {
@@ -91,7 +89,7 @@ func TestComputedFieldsWithinSaveAndFlush(t *testing.T) {
 	require.Equal(t, map[string]int{"go": 2}, h.checkTotals())
 
 	h.pool.activeRules = nil // the state of a newly opened boundary
-	require.Error(t, h.save(enrolls("Enrolled", "go", "f")))
+	require.Error(t, h.save(enrolls("Enroll", "go", "f")))
 
 	// History satisfies the rule that wrote it.
 	result := h.dryRun(enrollRule, 10)
@@ -107,7 +105,7 @@ func TestRaceForLastSeats(t *testing.T) {
 	var wg sync.WaitGroup
 	results := make(chan error, 64)
 	for i := range cap(results) {
-		wg.Go(func() { results <- h.save(enrolls("Enrolled", "go", fmt.Sprint(i))) })
+		wg.Go(func() { results <- h.save(enrolls("Enroll", "go", fmt.Sprint(i))) })
 	}
 	wg.Wait()
 	close(results)
@@ -147,11 +145,11 @@ func TestEnrollmentMatchesModel(t *testing.T) {
 			for range 1 + rng.Intn(3) {
 				course, student := string(rune('a'+rng.Intn(2))), string(rune('p'+rng.Intn(6)))
 				if rng.Intn(2) == 0 {
-					events = append(events, enrolls("Enrolled", course, student))
+					events = append(events, enrolls("Enroll", course, student))
 					ok = ok && !next[course][student] && len(next[course]) < capacity
 					next[course][student] = true
 				} else {
-					events = append(events, enrolls("Unenrolled", course, student))
+					events = append(events, enrolls("Unenroll", course, student))
 					ok = ok && next[course][student]
 					delete(next[course], student)
 				}
@@ -203,7 +201,7 @@ func BenchmarkSqlite_EnrollRule(b *testing.B) {
 	enroll := func(n int) {
 		events := make([]eventstore.PreparedEvent, n)
 		for i := range events {
-			events[i] = enrolls("Enrolled", fmt.Sprint(next%courses), fmt.Sprintf("s%d", next))
+			events[i] = enrolls("Enroll", fmt.Sprint(next%courses), fmt.Sprintf("s%d", next))
 			next++
 		}
 		flush(events)

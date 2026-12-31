@@ -32,8 +32,8 @@ func TestEmbeddedDryRunThenEnableRule(t *testing.T) {
 
 	rule := map[string]any{
 		"rule": "username-registered-once", "on": "UserRegistered",
-		"latest":  map[string]any{"username": []any{map[string]any{"__eventType": "UserRegistered", "username": map[string]any{"$event": "username"}}}},
-		"require": []any{map[string]any{"$not": map[string]any{"$equal": []any{map[string]any{"$latest": "username.__eventType"}, "UserRegistered"}}}},
+		"find":    map[string]any{"username": []any{map[string]any{"__eventType": "UserRegistered", "username": map[string]any{"$": "event.username"}}}},
+		"require": map[string]any{"username is free": map[string]any{"$not": map[string]any{"$equal": []any{map[string]any{"$": "username.__eventType"}, "UserRegistered"}}}},
 	}
 	definition, err := json.Marshal(rule)
 	require.NoError(t, err)
@@ -92,32 +92,29 @@ func TestEmbeddedApplicationInRules(t *testing.T) {
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return store.RequireBoundaryActive("users") == nil }, 15*time.Second, 20*time.Millisecond)
 
-	account := func(field string) string {
-		criterion := func(eventType string) string {
-			return `{"__eventType":"` + eventType + `","account":{"$event":"` + field + `"}}`
-		}
-		return `[` + criterion("Opened") + `,` + criterion("Debited") + `,` + criterion("Credited") + `]`
-	}
 	save := func(eventType, data string) error {
 		var fields map[string]any
 		require.NoError(t, json.Unmarshal([]byte(data), &fields))
 		_, err := store.SaveEventsV2(ctx, []orisun.EventWithMapTags{{EventType: eventType, Data: fields}}, "users", nil)
 		return err
 	}
+	account := func(field string) string {
+		return `"` + field + `":[{"__eventType":["Opened","Debited","Credited"],"account":{"$":"event.` + field + `"}}]`
+	}
 	for _, rule := range []string{
-		`{"rule":"open","on":"Opened","latest":{"account":` + account("account") + `},"require":[{"$not":{"$equal":[{"$latest":"account.account"},{"$event":"account"}]}}]}`,
-		`{"rule":"transfer","on":"Transferred","require":[{"$less_than":[0,{"$event":"amount"}]}],"emit":[
-			{"__eventType":"Debited","account":{"$event":"from"},"amount":{"$event":"amount"}},
-			{"__eventType":"Credited","account":{"$event":"to"},"amount":{"$event":"amount"}}]}`,
-		`{"rule":"debit","on":"Debited","latest":{"account":` + account("account") + `},"compute":{"balance":{"$subtract":[{"$latest":"account.balance"},{"$event":"amount"}]}},"require":[{"$at_most":[0,{"$event":"balance"}]}]}`,
-		`{"rule":"credit","on":"Credited","latest":{"account":` + account("account") + `},"compute":{"balance":{"$add":[{"$latest":"account.balance"},{"$event":"amount"}]}}}`,
+		`{"rule":"open","on":"Open","id":"account","record":[{"__eventType":"Opened","account":{"$":"event.account"},"balance":{"$":"event.balance"}}]}`,
+		`{"rule":"transfer","on":"Transfer","find":{` + account("from") + `,` + account("to") + `},
+		  "require":{"amount is positive":{"$less_than":[0,{"$":"event.amount"}]},"accounts differ":{"$not":{"$equal":[{"$":"event.from"},{"$":"event.to"}]}},
+		    "enough money":{"$at_most":[{"$":"event.amount"},{"$":"from.balance"}]}},
+		  "record":[{"__eventType":"Debited","account":{"$":"event.from"},"balance":{"$subtract":[{"$":"from.balance"},{"$":"event.amount"}]}},
+		    {"__eventType":"Credited","account":{"$":"event.to"},"balance":{"$add":[{"$":"to.balance"},{"$":"event.amount"}]}}]}`,
 	} {
 		require.NoError(t, save("$RuleDefined", rule))
 	}
-	require.NoError(t, save("Opened", `{"account":"a","balance":100}`))
-	require.NoError(t, save("Opened", `{"account":"b","balance":0}`))
+	require.NoError(t, save("Open", `{"account":"a","balance":100}`))
+	require.NoError(t, save("Open", `{"account":"b","balance":0}`))
 
-	// A follower sees the emitted events in order, like any others.
+	// A follower sees requests and facts in order, like any others.
 	followCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	followed := make(chan eventstore.ReadEvent, 16)
@@ -130,12 +127,12 @@ func TestEmbeddedApplicationInRules(t *testing.T) {
 			return nil
 		})
 	}()
-	require.NoError(t, save("Transferred", `{"from":"a","to":"b","amount":30}`))
-	require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(save("Transferred", `{"from":"a","to":"b","amount":71}`)))
-	require.NoError(t, save("Transferred", `{"from":"b","to":"a","amount":10}`))
+	require.NoError(t, save("Transfer", `{"from":"a","to":"b","amount":30}`))
+	require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(save("Transfer", `{"from":"a","to":"b","amount":71}`)))
+	require.NoError(t, save("Transfer", `{"from":"b","to":"a","amount":10}`))
 
 	var events []eventstore.ReadEvent
-	for _, eventType := range []string{"Opened", "Opened", "Transferred", "Debited", "Credited", "Transferred", "Debited", "Credited"} {
+	for _, eventType := range []string{"Open", "Opened", "Open", "Opened", "Transfer", "Debited", "Credited", "Transfer", "Debited", "Credited"} {
 		select {
 		case event := <-followed:
 			require.Equal(t, eventType, event.EventType)
@@ -146,7 +143,7 @@ func TestEmbeddedApplicationInRules(t *testing.T) {
 	}
 	stop()
 	require.ErrorIs(t, <-done, context.Canceled)
-	require.JSONEq(t, `{"account":"a","amount":10,"balance":80}`, string(events[7].Data))
-	require.JSONEq(t, `{"account":"b","amount":10,"balance":20}`, string(events[6].Data))
-	require.Equal(t, events[5].Position.CommitPosition, events[7].Position.CommitPosition, "one save has one commit position")
+	require.JSONEq(t, `{"account":"a","balance":80}`, string(events[9].Data))
+	require.JSONEq(t, `{"account":"b","balance":20}`, string(events[8].Data))
+	require.Equal(t, events[7].Position.CommitPosition, events[9].Position.CommitPosition, "one save has one commit position")
 }

@@ -1,0 +1,343 @@
+package storagecontract
+
+import (
+	"fmt"
+	"math/rand"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"github.com/OrisunLabs/Orisun/orisun"
+	"github.com/goccy/go-json"
+	"github.com/stretchr/testify/require"
+)
+
+// These applications come from the Ipile core banking system. Callers only send
+// requests: every decision and every fact is made by the rules.
+
+// LedgerRules open accounts and post journals. An account cannot go below zero
+// unless it is the bank's own.
+var LedgerRules = []string{
+	`{"rule":"open-account","on":"OpenAccount","id":"account",
+	  "record":[{"__eventType":"AccountOpened","account":{"$":"event.account"},"balance":"0"}]}`,
+	`{"rule":"journal-balances","on":"PostJournal","id":"journal",
+	  "require":{"debits equal credits":{"$equal":[{"$sum":"event.lines.debit"},{"$sum":"event.lines.credit"}]}}}`,
+	`{"rule":"line-amounts","on":"PostJournal","each":{"line":{"in":"event.lines"}},
+	  "require":{"debit is not negative":{"$at_most":[0,{"$":"line.debit"}]},"credit is not negative":{"$at_most":[0,{"$":"line.credit"}]}}}`,
+	`{"rule":"post-account","on":"PostJournal","each":{"line":{"in":"event.lines","by":"account"}},
+	  "find":{"account":[{"__eventType":["AccountOpened","AccountPosted"],"account":{"$":"line.account"}}]},
+	  "require":{"enough money":{"$any":[
+	    {"$at_most":[0,` + newBalance + `]},
+	    {"$at_most":[{"$sum":"line.debit"},{"$sum":"line.credit"}]},
+	    {"$equal":[{"$":"line.account"},"bank"]}]}},
+	  "record":[{"__eventType":"AccountPosted","journal":{"$":"event.journal"},"account":{"$":"line.account"},
+	    "debit":{"$sum":"line.debit"},"credit":{"$sum":"line.credit"},"balance":` + newBalance + `}]}`,
+}
+
+const newBalance = `{"$subtract":[{"$add":[{"$":"account.balance"},{"$sum":"line.credit"}]},{"$sum":"line.debit"}]}`
+
+const (
+	repaymentStages = `["LoanRepaymentProposed","LoanRepaymentSubmitted","LoanRepaymentRejected","LoanRepaymentCancelled","LoanRepaymentAuthorized","LoanRepaymentUsed"]`
+	findProposal    = `"proposal":[{"__eventType":"LoanRepaymentProposed","proposal":{"$":"event.proposal"}}]`
+	findStage       = `"stage":[{"__eventType":` + repaymentStages + `,"proposal":{"$":"event.proposal"}}]`
+	findLoan        = `"loan":[{"__eventType":["LoanStarted","LoanRepaid"],"loan":{"$":"proposal.loan"}}]`
+	owed            = `{"$add":[{"$":"loan.interest"},{"$":"loan.principal"}]}`
+	byMaker         = `{"$equal":[{"$":"proposal.by"},{"$":"event.by"}]}`
+	toInterest      = `{"$min":[{"$":"proposal.amount"},{"$":"loan.interest"}]}`
+)
+
+func stageIs(stages ...string) string {
+	var options []string
+	for _, stage := range stages {
+		options = append(options, `{"$equal":[{"$":"stage.__eventType"},"LoanRepayment`+stage+`"]}`)
+	}
+	return `{"$any":[` + strings.Join(options, ",") + `]}`
+}
+
+func recordStage(stage string) string {
+	return `{"__eventType":"LoanRepayment` + stage + `","proposal":{"$":"event.proposal"},"loan":{"$":"proposal.loan"},"by":{"$":"event.by"}}`
+}
+
+// LoanRules take a loan repayment from its proposal, through approval by a second
+// person, to the money: interest first, then principal. The last repayment
+// settles the loan, and its portfolio counts one loan fewer.
+var LoanRules = []string{
+	`{"rule":"open-portfolio","on":"OpenPortfolio","id":"portfolio",
+	  "record":[{"__eventType":"PortfolioOpened","portfolio":{"$":"event.portfolio"},"loans":0}]}`,
+	`{"rule":"start-loan","on":"StartLoan","id":"loan",
+	  "find":{"book":[{"__eventType":["PortfolioOpened","PortfolioCounted"],"portfolio":{"$":"event.portfolio"}}]},
+	  "record":[{"__eventType":"LoanStarted","loan":{"$":"event.loan"},"portfolio":{"$":"event.portfolio"},"principal":{"$":"event.principal"},"interest":{"$":"event.interest"}},
+	    {"__eventType":"PortfolioCounted","portfolio":{"$":"event.portfolio"},"loans":{"$add":[{"$":"book.loans"},1]}}]}`,
+	`{"rule":"propose","on":"ProposeLoanRepayment","id":"proposal",
+	  "find":{"loan":[{"__eventType":["LoanStarted","LoanRepaid"],"loan":{"$":"event.loan"}}],
+	    "stage":[{"__eventType":` + repaymentStages + `,"loan":{"$":"event.loan"}}]},
+	  "require":{"loan exists":{"$equal":[{"$":"loan.loan"},{"$":"event.loan"}]},
+	    "no other repayment is open":{"$not":` + stageIs("Proposed", "Submitted", "Authorized") + `},
+	    "amount is positive":{"$less_than":[0,{"$":"event.amount"}]},
+	    "amount is owed":{"$at_most":[{"$":"event.amount"},` + owed + `]}},
+	  "record":[{"__eventType":"LoanRepaymentProposed","proposal":{"$":"event.proposal"},"loan":{"$":"event.loan"},"amount":{"$":"event.amount"},"by":{"$":"event.by"}}]}`,
+	`{"rule":"submit","on":"SubmitLoanRepayment","find":{` + findProposal + `,` + findStage + `},
+	  "require":{"stage allows it":` + stageIs("Proposed") + `,"only the maker submits":` + byMaker + `},
+	  "record":[` + recordStage("Submitted") + `]}`,
+	`{"rule":"cancel","on":"CancelLoanRepayment","find":{` + findProposal + `,` + findStage + `},
+	  "require":{"stage allows it":` + stageIs("Proposed", "Submitted") + `,"only the maker cancels":` + byMaker + `},
+	  "record":[` + recordStage("Cancelled") + `]}`,
+	`{"rule":"reject","on":"RejectLoanRepayment","find":{` + findProposal + `,` + findStage + `},
+	  "require":{"stage allows it":` + stageIs("Submitted") + `,"checker is not the maker":{"$not":` + byMaker + `}},
+	  "record":[` + recordStage("Rejected") + `]}`,
+	`{"rule":"authorize","on":"AuthorizeLoanRepayment","find":{` + findLoan + `,` + findProposal + `,` + findStage + `},
+	  "require":{"stage allows it":` + stageIs("Submitted") + `,"checker is not the maker":{"$not":` + byMaker + `},
+	    "amount is still owed":{"$at_most":[{"$":"proposal.amount"},` + owed + `]}},
+	  "record":[` + recordStage("Authorized") + `]}`,
+	`{"rule":"repay","on":"RepayLoan","id":"proposal","find":{` + findLoan + `,` + findProposal + `,` + findStage + `},
+	  "require":{"repayment is authorized":` + stageIs("Authorized") + `},
+	  "record":[` + recordStage("Used") + `,
+	    {"__eventType":"LoanRepaid","loan":{"$":"proposal.loan"},"interest":{"$subtract":[{"$":"loan.interest"},` + toInterest + `]},
+	     "principal":{"$subtract":[{"$":"loan.principal"},{"$subtract":[{"$":"proposal.amount"},` + toInterest + `]}]}}]}`,
+	`{"rule":"settle","on":"RepayLoan","find":{` + findProposal + `,` + findLoan + `,
+	    "start":[{"__eventType":"LoanStarted","loan":{"$":"proposal.loan"}}],
+	    "book":[{"__eventType":["PortfolioOpened","PortfolioCounted"],"portfolio":{"$":"start.portfolio"}}]},
+	  "when":{"$equal":[{"$":"proposal.amount"},` + owed + `]},
+	  "record":[{"__eventType":"LoanSettled","loan":{"$":"proposal.loan"}},
+	    {"__eventType":"PortfolioCounted","portfolio":{"$":"start.portfolio"},"loans":{"$subtract":[{"$":"book.loans"},1]}}]}`,
+}
+
+// application drives one application in an empty boundary.
+type application struct {
+	*testing.T
+	saver    orisun.EventsSaver
+	reader   orisun.EventsRetriever
+	boundary string
+	rng      *rand.Rand
+	accepted int
+	refused  int
+}
+
+// start defines the rules under random names, because the order of names must
+// not affect any outcome.
+func (a *application) start(definitions []string) {
+	a.Helper()
+	for i, order := range a.rng.Perm(len(definitions)) {
+		_, rest, _ := strings.Cut(definitions[order], ",")
+		_, _, err := a.save(orisun.RuleDefinedEventType, fmt.Sprintf(`{"rule":"%03d-%d",%s`, a.rng.Intn(1000), i, rest))
+		require.NoError(a, err)
+	}
+}
+
+func (a *application) save(eventType, data string) (string, int64, error) {
+	return a.saver.SavePrepared(a.Context(), orisun.PreparedEventBatch{{EventType: eventType, DataJSON: data, MetadataJSON: `{}`}}, a.boundary, nil)
+}
+
+// send checks one outcome. An accepted request is sometimes sent again, which
+// must succeed at the same position and store nothing if it has an id.
+func (a *application) send(want, hasID bool, eventType string, fields map[string]any) {
+	a.Helper()
+	data, err := json.Marshal(fields)
+	require.NoError(a, err)
+	commit, last, err := a.save(eventType, string(data))
+	if !want {
+		require.Equal(a, statuscode.FailedPrecondition, statuscode.CodeOf(err), "%s %s: %v", eventType, data, err)
+		a.refused++
+		return
+	}
+	require.NoError(a, err, "%s %s", eventType, data)
+	a.accepted++
+	if hasID && a.rng.Intn(3) == 0 {
+		before := a.latestPosition()
+		againCommit, againLast, err := a.save(eventType, string(data))
+		require.NoError(a, err)
+		require.Equal(a, []any{commit, last}, []any{againCommit, againLast})
+		require.Equal(a, before, a.latestPosition())
+	}
+}
+
+func (a *application) latestPosition() orisun.Position {
+	events, err := a.reader.GetBatch(a.Context(), &orisun.GetEventsRequest{Boundary: a.boundary, Count: 1, Direction: orisun.Direction_DESC})
+	require.NoError(a, err)
+	require.Len(a, events, 1)
+	return orisun.Position{CommitPosition: events[0].CommitPosition, PreparePosition: events[0].PreparePosition}
+}
+
+// latest reads a field of the latest matching event, as an application would.
+func (a *application) latest(field, key, value string, eventTypes ...string) string {
+	a.Helper()
+	var criteria []orisun.ReadCriterion
+	for _, eventType := range eventTypes {
+		criteria = append(criteria, orisun.ReadCriterion{Tags: []orisun.ReadTag{{Key: "__eventType", Value: eventType}, {Key: key, Value: value}}})
+	}
+	found, err := a.reader.GetLatestByCriteria(a.Context(), orisun.LatestByCriteriaQuery{Boundary: a.boundary, Criteria: criteria})
+	require.NoError(a, err)
+	var newest *orisun.ReadEvent
+	for i := range found.Matches {
+		match := &found.Matches[i]
+		if match.Found && (newest == nil || match.Event.PreparePosition > newest.PreparePosition) {
+			newest = &match.Event
+		}
+	}
+	require.NotNil(a, newest)
+	var fields map[string]any
+	require.NoError(a, json.Unmarshal([]byte(newest.Data), &fields))
+	return fmt.Sprint(fields[field])
+}
+
+// Ledger posts random journals and compares every outcome and balance with
+// plain bookkeeping. The boundary must be empty.
+func Ledger(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetriever, boundary string, seed int64) {
+	t.Helper()
+	a := &application{T: t, saver: saver, reader: reader, boundary: boundary, rng: rand.New(rand.NewSource(seed))}
+	a.start(LedgerRules)
+	line := func(account string, debit, credit int) map[string]any {
+		return map[string]any{"account": account, "debit": fmt.Sprint(debit), "credit": fmt.Sprint(credit)}
+	}
+	balances := map[string]int{"bank": -60, "a": 20, "b": 20, "c": 20}
+	for _, account := range []string{"bank", "a", "b", "c"} {
+		a.send(true, true, "OpenAccount", map[string]any{"account": account})
+	}
+	a.send(true, true, "PostJournal", map[string]any{"journal": "start", "lines": []any{line("bank", 60, 0), line("a", 0, 20), line("b", 0, 20), line("c", 0, 20)}})
+	a.send(false, false, "PostJournal", map[string]any{"journal": "start", "lines": []any{line("a", 0, 0)}})
+	a.send(false, false, "PostJournal", map[string]any{"journal": "x", "lines": []any{line("bank", 1, 0), line("unknown", 0, 1)}})
+	a.send(false, false, "AccountPosted", map[string]any{"account": "a", "balance": "1000"})
+
+	for journal := range 250 {
+		var lines []any
+		change := map[string]int{}
+		valid, total := true, 0
+		add := func(account string, debit, credit int) {
+			lines = append(lines, line(account, debit, credit))
+			change[account] += credit - debit
+			total += credit - debit
+			valid = valid && debit >= 0 && credit >= 0
+		}
+		for range 1 + a.rng.Intn(4) {
+			amount, account := a.rng.Intn(26), string(rune('a'+a.rng.Intn(3)))
+			if a.rng.Intn(2) == 0 {
+				add(account, amount, 0)
+			} else {
+				add(account, 0, amount)
+			}
+		}
+		if a.rng.Intn(100) < 85 {
+			add([]string{"bank", "a", "b"}[a.rng.Intn(3)], max(total, 0), max(-total, 0))
+		}
+		if a.rng.Intn(10) == 0 {
+			add("a", -1, -1)
+		}
+		valid = valid && total == 0
+		for account, by := range change {
+			valid = valid && (account == "bank" || by >= 0 || balances[account]+by >= 0)
+		}
+		a.rng.Shuffle(len(lines), func(i, j int) { lines[i], lines[j] = lines[j], lines[i] })
+		a.send(valid, true, "PostJournal", map[string]any{"journal": fmt.Sprint(journal), "lines": lines})
+		if valid {
+			for account, by := range change {
+				balances[account] += by
+			}
+			for account, balance := range balances {
+				require.Equal(t, fmt.Sprint(balance), a.latest("balance", "account", account, "AccountOpened", "AccountPosted"))
+			}
+		}
+	}
+	require.Greater(t, min(a.accepted, a.refused), 60)
+}
+
+// LoanRepayments runs random repayment requests by two people and compares every
+// outcome with a plain state machine. The boundary must be empty.
+func LoanRepayments(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetriever, boundary string, seed int64) {
+	t.Helper()
+	a := &application{T: t, saver: saver, reader: reader, boundary: boundary, rng: rand.New(rand.NewSource(seed))}
+	a.start(LoanRules)
+	const loans = 6
+	a.send(true, true, "OpenPortfolio", map[string]any{"portfolio": "p"})
+	type debt struct{ interest, principal int }
+	debts := map[string]*debt{}
+	for i := range loans {
+		loan := fmt.Sprintf("loan-%d", i)
+		debts[loan] = &debt{9, 100}
+		a.send(true, true, "StartLoan", map[string]any{"loan": loan, "portfolio": "p", "principal": "100", "interest": "9"})
+	}
+	type proposal struct {
+		loan, by, stage string
+		amount          int
+		repaidBy        string
+	}
+	proposals := map[string]*proposal{}
+	var ids []string
+	settled := 0
+	steps := []struct {
+		request string
+		from    []string
+		byMaker bool
+		stage   string
+	}{
+		{"SubmitLoanRepayment", []string{"Proposed"}, true, "Submitted"},
+		{"SubmitLoanRepayment", []string{"Proposed"}, true, "Submitted"},
+		{"CancelLoanRepayment", []string{"Proposed", "Submitted"}, true, "Cancelled"},
+		{"RejectLoanRepayment", []string{"Submitted"}, false, "Rejected"},
+		{"AuthorizeLoanRepayment", []string{"Submitted"}, false, "Authorized"},
+		{"AuthorizeLoanRepayment", []string{"Submitted"}, false, "Authorized"},
+	}
+	for range 900 {
+		by := []string{"ann", "bob"}[a.rng.Intn(2)]
+		if len(ids) == 0 || a.rng.Intn(10) < 3 {
+			loan := fmt.Sprintf("loan-%d", a.rng.Intn(loans+1))
+			owed := 0
+			if d := debts[loan]; d != nil {
+				owed = d.interest + d.principal
+			}
+			amount := a.rng.Intn(60)
+			if a.rng.Intn(2) == 0 {
+				amount = owed
+			}
+			id := fmt.Sprintf("proposal-%d", len(ids)-a.rng.Intn(2))
+			next := &proposal{loan: loan, by: by, stage: "Proposed", amount: amount}
+			want := debts[loan] != nil && amount > 0 && amount <= owed
+			for _, other := range proposals {
+				want = want && (other.loan != loan || !slices.Contains([]string{"Proposed", "Submitted", "Authorized"}, other.stage))
+			}
+			repeated := false
+			if used := proposals[id]; used != nil {
+				repeated = used.loan == loan && used.by == by && used.amount == amount
+				want = repeated
+			}
+			a.send(want, true, "ProposeLoanRepayment", map[string]any{"proposal": id, "loan": loan, "amount": fmt.Sprint(amount), "by": by})
+			if want && !repeated {
+				proposals[id], ids = next, append(ids, id)
+			}
+			continue
+		}
+		id := ids[max(0, len(ids)-1-a.rng.Intn(loans))]
+		current := proposals[id]
+		request := map[string]any{"proposal": id, "by": by}
+		if a.rng.Intn(4) == 0 {
+			if current.repaidBy != "" {
+				a.send(current.repaidBy == by, true, "RepayLoan", request)
+				continue
+			}
+			want := current.stage == "Authorized"
+			a.send(want, true, "RepayLoan", request)
+			if !want {
+				continue
+			}
+			current.stage, current.repaidBy = "Used", by
+			d := debts[current.loan]
+			toInterest := min(current.amount, d.interest)
+			d.interest, d.principal = d.interest-toInterest, d.principal-(current.amount-toInterest)
+			if d.interest+d.principal == 0 {
+				settled++
+			}
+			require.Equal(t, fmt.Sprint(d.interest), a.latest("interest", "loan", current.loan, "LoanRepaid"))
+			require.Equal(t, fmt.Sprint(d.principal), a.latest("principal", "loan", current.loan, "LoanRepaid"))
+			require.Equal(t, fmt.Sprint(loans-settled), a.latest("loans", "portfolio", "p", "PortfolioCounted"))
+			continue
+		}
+		step := steps[a.rng.Intn(len(steps))]
+		want := slices.Contains(step.from, current.stage) && (current.by == by) == step.byMaker
+		a.send(want, false, step.request, request)
+		if want {
+			current.stage = step.stage
+		}
+	}
+	require.Greater(t, min(a.accepted, a.refused), 60)
+	require.Positive(t, settled)
+}

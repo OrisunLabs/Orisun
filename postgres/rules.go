@@ -122,6 +122,10 @@ func compileFlushRules(active activeRules, requests []preparedPostgresSave) (flu
 	flush := flushRules{checks: make([][]compiledRuleCheck, len(requests)), latest: active.latest, verified: active.verified}
 	for i, request := range requests {
 		for j, event := range request.events {
+			if refusal := active.set.CheckSender(event.EventType); refusal != nil {
+				flush.checks[i] = append(flush.checks[i], compiledRuleCheck{event: int32(j + 1), mode: ruleRejectAlways,
+					violation: func(eventstore.Position) error { return refusal }})
+			}
 			for _, rule := range active.set.For(event.EventType) {
 				check := unevaluatedRule(rule)
 				check.event = int32(j + 1)

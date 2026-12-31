@@ -15,9 +15,9 @@ import (
 )
 
 const usernameRule = `{"rule":"username-registered-once","on":"UserRegistered",
- "latest":{"found":[{"__eventType":"UserRegistered","username":{"$event":"username"}},
-   {"__eventType":"UserDeregistered","username":{"$event":"username"}}]},
- "require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"UserRegistered"]}}]}`
+ "find":{"found":[{"__eventType":"UserRegistered","username":{"$":"event.username"}},
+   {"__eventType":"UserDeregistered","username":{"$":"event.username"}}]},
+ "require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"UserRegistered"]}}}}`
 
 func ruleEvent(eventType, data string) eventstore.PreparedEvent {
 	return eventstore.PreparedEvent{EventType: eventType, DataJSON: data, MetadataJSON: "{}"}
@@ -148,7 +148,7 @@ func TestRulesSurviveRestartAndReplacement(t *testing.T) {
 	h.pool.activeRules = nil // the state of a newly opened boundary
 	h.violates(h.save(registered("ada")))
 
-	h.accept(defineRule(`{"rule":"username-registered-once","on":"Other","latest":{"found":[{"a":"1"}]},"require":[{"$not":{"$equal":[{"$latest":"found.b"},"2"]}}]}`))
+	h.accept(defineRule(`{"rule":"username-registered-once","on":"Other","find":{"found":[{"a":"1"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.b"},"2"]}}}}`))
 	h.accept(registered("ada"))
 	h.pool.activeRules = nil
 	h.accept(registered("ada"))
@@ -210,8 +210,8 @@ func TestStaleObservationPrecedesRule(t *testing.T) {
 func TestRuleProtectsRule(t *testing.T) {
 	h := newRuleHarness(t)
 	h.accept(defineRule(usernameRule), defineRule(`{"rule":"permanent","on":"$RuleRetired",
- "latest":{"found":[{"__eventType":"$RuleDefined","rule":{"$event":"rule"}}]},
- "require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.rule"},"username-registered-once"]},{"$equal":[{"$latest":"found.rule"},"permanent"]}]}}]}`))
+ "find":{"found":[{"__eventType":"$RuleDefined","rule":{"$":"event.rule"}}]},
+ "require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.rule"},"username-registered-once"]},{"$equal":[{"$":"found.rule"},"permanent"]}]}}}}`))
 	for _, name := range []string{"username-registered-once", "permanent"} {
 		err := h.save(ruleEvent(rules.RetiredEventType, fmt.Sprintf(`{"rule":%q}`, name)))
 		require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(err), "%v", err)
@@ -309,8 +309,8 @@ func BenchmarkSqlite_Rules(b *testing.B) {
 				flush(users(10_000))
 				for i := range count {
 					flush([]eventstore.PreparedEvent{defineRule(fmt.Sprintf(`{"rule":"r%d","on":"UserRegistered",
- "latest":{"found":[{"__eventType":"UserRegistered","username":{"$event":"username"}}]},
- "require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"UserRegistered"]}}]}`, i))})
+ "find":{"found":[{"__eventType":"UserRegistered","username":{"$":"event.username"}}]},
+ "require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"UserRegistered"]}}}}`, i))})
 				}
 				b.ResetTimer()
 				for range b.N {
@@ -369,6 +369,19 @@ func TestSystemEvents(t *testing.T) {
 func TestSystemEventsWithinSave(t *testing.T) {
 	h := newRuleHarness(t)
 	storagecontract.SystemEventsWithinSave(t, h.saver, gcBoundary)
+}
+
+func TestApplications(t *testing.T) {
+	for seed := range int64(4) {
+		for name, application := range map[string]func(*testing.T, eventstore.EventsSaver, eventstore.EventsRetriever, string, int64){
+			"ledger": storagecontract.Ledger, "loans": storagecontract.LoanRepayments,
+		} {
+			t.Run(fmt.Sprintf("%s/%d", name, seed), func(t *testing.T) {
+				h := newRuleHarness(t)
+				application(t, h.saver, NewSqliteGetEvents(map[string]*BoundaryPools{gcBoundary: h.pool}, h.saver.logger), gcBoundary, seed)
+			})
+		}
+	}
 }
 
 func TestIndexEvents(t *testing.T) {

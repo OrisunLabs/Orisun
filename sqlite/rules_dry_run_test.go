@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"testing"
+	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
@@ -67,19 +68,21 @@ func TestDryRunErrors(t *testing.T) {
 // the commit path's own verdict, taken just before each event was stored.
 func TestDryRunMatchesCommitPath(t *testing.T) {
 	definitions := []string{
-		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"A"]}}]}`,
-		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}]},"require":[{"$equal":[{"$latest":"found.__eventType"},"B"]}]}`,
+		`{"rule":"r","on":"A","find":{"found":[{"__eventType":"A","x":{"$":"event.x"}},{"__eventType":"B","x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"A"]}}}}`,
+		`{"rule":"r","on":"A","find":{"found":[{"__eventType":"A","x":{"$":"event.x"}},{"__eventType":"B","x":{"$":"event.x"}}]},"require":{"allowed":{"$equal":[{"$":"found.__eventType"},"B"]}}}`,
 		// No literals: every event can matter.
-		`{"rule":"r","on":"A","latest":{"found":[{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.y"},{"$event":"y"}]},{"$equal":[{"$latest":"found.y"},"1"]}]}}]}`,
+		`{"rule":"r","on":"A","find":{"found":[{"x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.y"},{"$":"event.y"}]},{"$equal":[{"$":"found.y"},"1"]}]}}}}`,
 		// One stored field compared with two references.
-		`{"rule":"r","on":"B","latest":{"found":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}]},"require":[{"$equal":[{"$latest":"found.x"},{"$event":"y"}]}]}`,
+		`{"rule":"r","on":"B","find":{"found":[{"x":{"$":"event.x"}},{"y":{"$":"event.x"}}]},"require":{"allowed":{"$equal":[{"$":"found.x"},{"$":"event.y"}]}}}`,
 		// Several references, where joined values could be confused.
-		`{"rule":"r","on":"A","latest":{"found":[{"x":{"$event":"x"},"y":{"$event":"y"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.__eventType"},"B"]},{"$equal":[{"$latest":"found.__eventType"},"C"]}]}}]}`,
+		`{"rule":"r","on":"A","find":{"found":[{"x":{"$":"event.x"},"y":{"$":"event.y"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.__eventType"},"B"]},{"$equal":[{"$":"found.__eventType"},"C"]}]}}}}`,
 		// Rule events carry an "on" field, but only the second rule names their type.
-		`{"rule":"r","on":"A","latest":{"found":[{"on":"Z"},{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.on"},"Z"]},{"$equal":[{"$latest":"found.x"},"1"]}]}}]}`,
-		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"$RuleDefined","on":"Z"},{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.on"},"Z"]},{"$equal":[{"$latest":"found.x"},"1"]}]}}]}`,
+		`{"rule":"r","on":"A","find":{"found":[{"on":"Z"},{"x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.on"},"Z"]},{"$equal":[{"$":"found.x"},"1"]}]}}}}`,
+		`{"rule":"r","on":"A","find":{"found":[{"__eventType":"$RuleDefined","on":"Z"},{"x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.on"},"Z"]},{"$equal":[{"$":"found.x"},"1"]}]}}}}`,
+		// Lookups that depend on each other, and a rule that is often skipped.
+		`{"rule":"r","on":"A","find":{"last":[{"x":{"$":"first.y"}},{"__eventType":"C","y":{"$":"event.y"}}],"first":[{"__eventType":"B","x":{"$":"event.x"}}]},"when":{"$not":{"$equal":[{"$":"first.y"},"1"]}},"require":{"allowed":{"$not":{"$equal":[{"$":"last.__eventType"},"B"]}}}}`,
 		// Literals only.
-		`{"rule":"r","on":"C","latest":{"found":[{"x":1},{"y":true}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"A"]}}]}`,
+		`{"rule":"r","on":"C","find":{"found":[{"x":1},{"y":true}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"A"]}}}}`,
 	}
 	values := []string{`1`, `"1"`, `11`, `"1:1"`, `""`, `true`, `"true"`, `1.0`, `1e2`, `100`, `"100.0"`, `null`, `{"a":1}`, `"é"`, `"\u00e9"`}
 	for i, definition := range definitions {
@@ -107,12 +110,12 @@ func TestDryRunMatchesCommitPath(t *testing.T) {
 				}
 				event := ruleEvent([]string{"A", "B", "C"}[rng.Intn(3)], "{"+data+"}")
 				if rng.Intn(20) == 0 {
-					event = defineRule(`{"rule":"idle","on":"Z","latest":{"found":[{"a":"1"}]},"require":[{"$not":{"$equal":[{"$latest":"found.b"},"2"]}}]}`)
+					event = defineRule(`{"rule":"idle","on":"Z","find":{"found":[{"a":"1"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.b"},"2"]}}}}`)
 				}
 				row := prepareEventRow(event)
 				conn, err := h.pool.Write.Take(t.Context())
 				require.NoError(t, err)
-				_, verdict := active.Judge(row.eventType, row.data, findForRules(conn))
+				_, verdict := active.Answer([]rules.Request{{EventType: row.eventType, Data: row.data}}, storedTime(time.Now()), findForRules(conn))
 				h.pool.Write.Put(conn)
 				if len(active.For(event.EventType)) > 0 {
 					want.Evaluated++

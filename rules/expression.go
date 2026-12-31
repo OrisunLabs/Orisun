@@ -3,8 +3,7 @@ package rules
 import (
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
+	"math/big"
 	"strings"
 
 	"github.com/OrisunLabs/Orisun/internal/eventdata"
@@ -17,6 +16,8 @@ import (
 const (
 	opAdd      = "$add"
 	opSubtract = "$subtract"
+	opMin      = "$min"
+	opSum      = "$sum"
 	opEqual    = "$equal"
 	opLessThan = "$less_than"
 	opAtMost   = "$at_most"
@@ -25,6 +26,8 @@ const (
 
 	// maxDepth bounds the work of reading nested expressions.
 	maxDepth = 16
+	// maxDigits bounds the arithmetic that one number can cause.
+	maxDigits = 1000
 )
 
 // expression is a constant (no operator), a reference, or an operator with its
@@ -32,8 +35,8 @@ const (
 type expression struct {
 	operator string
 	constant string // raw JSON
-	lookup   string // set for latestReference
-	field    string // set for references
+	source   string // set for references and sums
+	field    string // of the source; for a sum over the request, "list.field"
 	operands []expression
 }
 
@@ -49,7 +52,7 @@ func (e expression) isCondition() bool {
 // field is known only when an event is judged.
 func (e expression) canBeNumber() bool {
 	if e.operator == "" {
-		_, err := parseInteger(e.constant)
+		_, _, err := parseNumber(e.constant)
 		return err == nil
 	}
 	return !e.isCondition()
@@ -95,26 +98,23 @@ func parseExpression(raw string, depth int) (expression, error) {
 func parseOperation(operator, raw string, depth int) (expression, error) {
 	parsed := expression{operator: operator}
 	switch operator {
-	case eventReference:
-		field, err := parseName(raw)
-		if err == nil {
-			err = validateField(field)
-		}
-		parsed.field = field
+	case reference:
+		var err error
+		parsed.source, parsed.field, err = parseReference(raw)
 		return parsed, err
-	case latestReference:
-		path, err := parseName(raw)
-		if err != nil {
+	case opSum:
+		var err error
+		if parsed.source, parsed.field, err = splitPath(raw); err != nil {
 			return parsed, err
 		}
-		var dotted bool
-		if parsed.lookup, parsed.field, dotted = strings.Cut(path, "."); !dotted || parsed.field == "" {
-			return parsed, errors.New(`must be "lookup.field"`)
+		field := parsed.field
+		if parsed.source == requestName {
+			var list string
+			if list, field, _ = strings.Cut(field, "."); list == "" || field == "" {
+				return parsed, fmt.Errorf("must name a list in the request and a field of its items, such as %q", requestName+".lines.amount")
+			}
 		}
-		if parsed.field == orisun.EventTypeKey {
-			return parsed, nil
-		}
-		return parsed, validateField(parsed.field)
+		return parsed, validateField(field)
 	case opNot:
 		operand, err := parseExpression(raw, depth+1)
 		if err == nil && !operand.isCondition() {
@@ -122,7 +122,7 @@ func parseOperation(operator, raw string, depth int) (expression, error) {
 		}
 		parsed.operands = []expression{operand}
 		return parsed, err
-	case opAdd, opSubtract, opEqual, opLessThan, opAtMost, opAny:
+	case opAdd, opSubtract, opMin, opEqual, opLessThan, opAtMost, opAny:
 	default:
 		return parsed, errors.New("unknown operator")
 	}
@@ -155,39 +155,115 @@ func parseOperation(operator, raw string, depth int) (expression, error) {
 	return parsed, nil
 }
 
-// scope is what an expression can refer to. A nil record is a lookup that found
-// nothing.
+// scope is what the names in a rule stand for. A nil record is a lookup that
+// found nothing.
 type scope struct {
-	event  *record
-	latest map[string]*record
+	request *record
+	found   map[string]*record
+	item    *group // nil unless the rule has "each"
 }
 
-// value returns raw JSON, or "" for a missing field. JSON null is missing, as
-// it is in queries.
+// group is the items for which a rule runs once.
+type group struct {
+	name  string
+	items []*record
+	by    string
+	key   string // raw JSON of the field by, which all items share
+}
+
+// read returns raw JSON, or "" for a missing field. JSON null is missing, as it
+// is in queries.
+func (s scope) read(source, field string) (string, error) {
+	switch {
+	case source == requestName:
+		return s.request.value(field)
+	case s.item != nil && source == s.item.name:
+		if s.item.by != "" {
+			return s.item.key, nil
+		}
+		return s.item.items[0].value(field)
+	}
+	return s.found[source].value(field)
+}
+
+// value returns raw JSON, or "" for a missing value.
 func (e expression) value(s scope) (string, error) {
 	switch e.operator {
 	case "":
 		return e.constant, nil
-	case eventReference:
-		return s.event.value(e.field)
-	case latestReference:
-		return s.latest[e.lookup].value(e.field)
+	case reference:
+		return s.read(e.source, e.field)
 	}
-	a, b, err := e.numbers(s)
+	result, text, err := e.calculate(s)
 	if err != nil {
 		return "", err
 	}
-	if e.operator == opSubtract {
-		// Negating the smallest integer would itself overflow.
-		if (b > 0 && a < math.MinInt64+b) || (b < 0 && a > math.MaxInt64+b) {
-			return "", fmt.Errorf("%d - %d does not fit a 64-bit integer", a, b)
+	digits := result.String()
+	switch {
+	case text && len(digits) <= maxDigits:
+		return `"` + digits + `"`, nil
+	case text:
+		return "", fmt.Errorf("%s: the result has more than %d digits", e.operator, maxDigits)
+	case !result.IsInt64():
+		return "", fmt.Errorf("%s: %s does not fit a JSON number; store amounts of this size as text", e.operator, digits)
+	}
+	return digits, nil
+}
+
+// calculate returns the exact result. It is text if any input is, because an
+// amount that callers write as text may not survive as a JSON number.
+func (e expression) calculate(s scope) (result *big.Int, text bool, err error) {
+	if e.operator == opSum {
+		return e.sum(s)
+	}
+	a, b, text, err := e.numbers(s)
+	if err != nil {
+		return nil, false, err
+	}
+	switch {
+	case e.operator == opAdd:
+		result = a.Add(a, b)
+	case e.operator == opSubtract:
+		result = a.Sub(a, b)
+	case a.Cmp(b) <= 0: // opMin
+		result = a
+	default:
+		result = b
+	}
+	return result, text, nil
+}
+
+func (e expression) sum(s scope) (*big.Int, bool, error) {
+	var items []*record
+	field := e.field
+	if e.source == requestName {
+		var list string
+		var err error
+		list, field, _ = strings.Cut(field, ".")
+		if items, err = s.request.list(list); err != nil {
+			return nil, false, err
 		}
-		return strconv.FormatInt(a-b, 10), nil
+	} else {
+		items = s.item.items
 	}
-	if (b > 0 && a > math.MaxInt64-b) || (b < 0 && a < math.MinInt64-b) {
-		return "", fmt.Errorf("%d + %d does not fit a 64-bit integer", a, b)
+	total, text := new(big.Int), false
+	for i, item := range items {
+		raw, err := item.value(field)
+		if err == nil && raw == "" {
+			err = fmt.Errorf("field %q is missing", field)
+		}
+		var number *big.Int
+		var isText bool
+		if err == nil {
+			number, isText, err = parseNumber(raw)
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("%s %q, item %d: %w", opSum, e.source+"."+e.field, i+1, err)
+		}
+		total.Add(total, number)
+		text = text || isText
 	}
-	return strconv.FormatInt(a+b, 10), nil
+	return total, text, nil
 }
 
 // holds evaluates a condition.
@@ -216,72 +292,92 @@ func (e expression) holds(s scope) (bool, error) {
 		}
 		return texts[0] == texts[1], nil
 	}
-	a, b, err := e.numbers(s)
-	if e.operator == opLessThan {
-		return a < b, err
+	a, b, _, err := e.numbers(s)
+	if err != nil {
+		return false, err
 	}
-	return a <= b, err
+	if e.operator == opLessThan {
+		return a.Cmp(b) < 0, nil
+	}
+	return a.Cmp(b) <= 0, nil
 }
 
-func (e expression) numbers(s scope) (a, b int64, err error) {
-	var numbers [2]int64
+func (e expression) numbers(s scope) (a, b *big.Int, text bool, err error) {
+	var numbers [2]*big.Int
 	for i, operand := range e.operands {
 		raw, err := operand.value(s)
 		if err != nil {
-			return 0, 0, err
+			return nil, nil, false, err
 		}
 		if raw == "" {
-			return 0, 0, operand.missing(s)
+			return nil, nil, false, operand.missing(s)
 		}
-		if numbers[i], err = parseInteger(raw); err != nil {
-			return 0, 0, operand.describe(err)
+		number, isText, err := parseNumber(raw)
+		if err != nil {
+			return nil, nil, false, operand.describe(err)
 		}
+		numbers[i], text = number, text || isText
 	}
-	return numbers[0], numbers[1], nil
+	return numbers[0], numbers[1], text, nil
 }
 
 // missing explains why a reference has no value.
 func (e expression) missing(s scope) error {
-	if e.operator == latestReference && s.latest[e.lookup] == nil {
-		return fmt.Errorf("no earlier event matches %q", e.lookup)
+	if found, ok := s.found[e.source]; ok && found == nil {
+		return fmt.Errorf("no earlier event matches %q", e.source)
 	}
 	return e.describe(errors.New("is missing"))
 }
 
 func (e expression) describe(err error) error {
-	switch e.operator {
-	case eventReference:
-		return fmt.Errorf("field %q: %w", e.field, err)
-	case latestReference:
-		return fmt.Errorf("field %q of the latest %q event: %w", e.field, e.lookup, err)
+	if e.operator == reference {
+		return fmt.Errorf("%q %w", e.source+"."+e.field, err)
 	}
 	return err
 }
 
-// parseInteger accepts only JSON numbers: text that looks like one is not.
-func parseInteger(raw string) (int64, error) {
-	if raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
-		return 0, errors.New("must be a whole number")
+// parseNumber reads a whole number, as a JSON number or as text. Text can hold
+// any size exactly. Its spelling must be the plain one, so that equal numbers
+// are also equal in queries.
+func parseNumber(raw string) (number *big.Int, text bool, err error) {
+	text = raw[0] == '"'
+	if !text && raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
+		return nil, false, errors.New("must be a whole number")
 	}
-	if _, err := scalarText(raw); err != nil {
-		return 0, err
+	digits, err := scalarText(raw)
+	if err != nil {
+		return nil, false, err
 	}
-	return strconv.ParseInt(raw, 10, 64)
+	if len(digits) > maxDigits {
+		return nil, false, fmt.Errorf("has more than %d digits", maxDigits)
+	}
+	number, ok := new(big.Int).SetString(digits, 10)
+	if !ok || number.String() != digits {
+		return nil, false, errors.New("must be a whole number")
+	}
+	return number, text, nil
 }
 
-// record is an event as expressions see it.
+// record is an event, or an item of a list, as expressions see it.
 type record struct {
-	position orisun.Position
-	members  map[string]string // raw JSON by field; "" marks a repeated field
+	eventType string // empty for an item
+	position  orisun.Position
+	pending   bool              // part of the save being judged, with no position yet
+	members   map[string]string // raw JSON by field; "" marks a repeated field
+	lists     map[string][]*record
 }
 
-func newRecord(position orisun.Position, eventType, data string) (*record, error) {
+func newRecord(eventType, dateCreated, data string) (*record, error) {
 	encoded, err := json.Marshal(eventType)
 	if err != nil {
 		return nil, err
 	}
-	r := &record{position: position, members: map[string]string{orisun.EventTypeKey: string(encoded)}}
-	return r, eventdata.VisitRootMembers(data, func(key, value string) bool {
+	r := &record{eventType: eventType, members: map[string]string{eventTypeKey: string(encoded), dateCreatedKey: `"` + dateCreated + `"`}}
+	return r, r.addMembers(data)
+}
+
+func (r *record) addMembers(data string) error {
+	return eventdata.VisitRootMembers(data, func(key, value string) bool {
 		if _, repeated := r.members[key]; repeated {
 			value = ""
 		}
@@ -302,4 +398,35 @@ func (r *record) value(field string) (string, error) {
 		return "", nil
 	}
 	return value, nil
+}
+
+// list returns the items of a list of objects.
+func (r *record) list(field string) ([]*record, error) {
+	if items, ok := r.lists[field]; ok {
+		return items, nil
+	}
+	raw, err := r.value(field)
+	if err != nil {
+		return nil, err
+	}
+	var values []json.RawMessage
+	if !strings.HasPrefix(raw, "[") || json.Unmarshal([]byte(raw), &values) != nil {
+		return nil, fmt.Errorf("field %q must be a list of objects", field)
+	}
+	items := make([]*record, len(values))
+	for i, raw := range values {
+		value := strings.TrimSpace(string(raw))
+		if !strings.HasPrefix(value, "{") {
+			return nil, fmt.Errorf("field %q must be a list of objects", field)
+		}
+		items[i] = &record{members: make(map[string]string)}
+		if err := items[i].addMembers(value); err != nil {
+			return nil, err
+		}
+	}
+	if r.lists == nil {
+		r.lists = make(map[string][]*record)
+	}
+	r.lists[field] = items
+	return items, nil
 }

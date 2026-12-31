@@ -3,6 +3,7 @@ package rules
 import (
 	"errors"
 	"fmt"
+	"math/rand"
 	"strings"
 	"testing"
 
@@ -15,11 +16,8 @@ import (
 const usernameRule = `{
   "rule": "username-registered-once",
   "on": "UserRegistered",
-  "latest": {"username": [
-    {"__eventType": "UserRegistered", "username": {"$event": "username"}},
-    {"__eventType": "UserDeregistered", "username": {"$event": "username"}}
-  ]},
-  "require": [{"$not": {"$equal": [{"$latest": "username.__eventType"}, "UserRegistered"]}}]
+  "find": {"username": [{"__eventType": ["UserRegistered", "UserDeregistered"], "username": {"$": "event.username"}}]},
+  "require": {"username is free": {"$not": {"$equal": [{"$": "username.__eventType"}, "UserRegistered"]}}}
 }`
 
 type event struct{ eventType, data string }
@@ -32,8 +30,10 @@ func (h history) find(criteria []orisun.ReadCriterion) (*FoundEvent, error) {
 		return nil, errors.New("empty criteria would match every event")
 	}
 	for i := len(h) - 1; i >= 0; i-- {
+		decoder := json.NewDecoder(strings.NewReader(h[i].data))
+		decoder.UseNumber()
 		var fields map[string]any
-		if err := json.Unmarshal([]byte(h[i].data), &fields); err != nil {
+		if err := decoder.Decode(&fields); err != nil {
 			return nil, err
 		}
 		fields["__eventType"] = h[i].eventType
@@ -44,7 +44,7 @@ func (h history) find(criteria []orisun.ReadCriterion) (*FoundEvent, error) {
 				matches = matches && ok && orisun.MatchTagValue(value, tag.Value, tag.Operator)
 			}
 			if matches {
-				return &FoundEvent{orisun.Position{CommitPosition: int64(i + 1), PreparePosition: int64(i)}, h[i].eventType, h[i].data}, nil
+				return &FoundEvent{orisun.Position{CommitPosition: int64(i + 1), PreparePosition: int64(i)}, h[i].eventType, h[i].data, "2026-01-02T03:04:05Z"}, nil
 			}
 		}
 	}
@@ -68,244 +68,219 @@ func requireViolation(t *testing.T, err error, contains string) {
 	require.ErrorContains(t, err, contains)
 }
 
-// log saves events under rules, as a storage backend does.
+const now = "2026-12-31T00:00:00Z"
+
+// log saves requests under rules, as a storage backend does.
 type log struct {
 	*testing.T
 	rules  *Set
 	events history
 }
 
-func (l *log) save(eventType, data string) error {
-	judged, err := l.rules.Judge(eventType, data, l.events.find)
+func (l *log) save(events ...event) error {
+	requests := make([]Request, len(events))
+	for i, e := range events {
+		requests[i] = Request{EventType: e.eventType, Data: e.data}
+	}
+	facts, err := l.rules.Answer(requests, now, l.events.find)
 	if err != nil {
 		return err
 	}
-	before := l.events
-	l.events = append(l.events[:len(l.events):len(l.events)], event{eventType, judged.Data})
-	for _, emitted := range judged.Emitted {
-		stored, err := l.rules.JudgeEmitted(emitted, l.events.find)
-		if err != nil {
-			l.events = before
-			return err
+	for i, e := range events {
+		l.events = append(l.events, e)
+		for _, fact := range facts[i] {
+			l.events = append(l.events, event{fact.EventType, fact.Data})
 		}
-		l.events = append(l.events, event{emitted.EventType, stored})
 	}
 	return nil
 }
 
-func (l *log) accept(eventType, data, stored string) {
+// accept saves one request and compares the facts that follow it.
+func (l *log) accept(eventType, data string, facts ...event) {
 	l.Helper()
-	require.NoError(l, l.save(eventType, data))
-	require.Equal(l, stored, l.events[len(l.events)-1].data)
+	before := len(l.events)
+	require.NoError(l, l.save(event{eventType, data}))
+	require.Equal(l, append(history{{eventType, data}}, facts...), l.events[before:])
 }
 
-func (l *log) reject(eventType, data, reason string) {
+func (l *log) refuse(eventType, data, reason string) {
 	l.Helper()
-	requireViolation(l.T, l.save(eventType, data), reason)
+	before := len(l.events)
+	requireViolation(l.T, l.save(event{eventType, data}), reason)
+	require.Len(l, l.events, before)
 }
 
 func TestUsernameRule(t *testing.T) {
 	l := &log{T: t, rules: setOf(t, usernameRule)}
 	const ada, bob = `{"username":"ada"}`, `{"username":"bob"}`
-	l.accept("UserRegistered", ada, ada)
-	l.reject("UserRegistered", ada, `requirement 1 does not hold; the latest "username" event is at position (1, 0)`)
-	l.accept("UserRegistered", bob, bob)
-	l.accept("UserDeregistered", ada, ada)
-	l.accept("UserRegistered", ada, ada)
-	l.reject("UserRegistered", ada, "username-registered-once")
-	l.reject("UserRegistered", `{}`, `field "username": is missing`)
+	l.accept("UserRegistered", ada)
+	l.refuse("UserRegistered", ada, `"username is free" does not hold; the latest "username" event is at position (1, 0)`)
+	l.accept("UserRegistered", bob)
+	l.accept("UserDeregistered", ada)
+	l.accept("UserRegistered", ada)
+	l.refuse("UserRegistered", ada, "username-registered-once")
+	l.refuse("UserRegistered", `{}`, `"event.username" is missing`)
+
+	err := l.save(event{"UserRegistered", ada})
+	coded := new(statuscode.Error)
+	require.ErrorAs(t, err, &coded)
+	require.Equal(t, statuscode.ReasonRuleViolation, coded.Reason())
+	require.Equal(t, map[string]string{"rule": "username-registered-once", "event_type": "UserRegistered", "requirement": "username is free"}, coded.Metadata())
 }
 
-const courseLatest = `"course":[{"__eventType":"CourseOpened","course":{"$event":"course"}},
-  {"__eventType":"Enrolled","course":{"$event":"course"}},{"__eventType":"Unenrolled","course":{"$event":"course"}}]`
-const studentLatest = `"student":[{"__eventType":"Enrolled","course":{"$event":"course"},"student":{"$event":"student"}},
-  {"__eventType":"Unenrolled","course":{"$event":"course"},"student":{"$event":"student"}}]`
+const findCourse = `"course":[{"__eventType":["CourseOpened","Enrolled","Unenrolled"],"course":{"$":"event.course"}}]`
+const findStudent = `"student":[{"__eventType":["Enrolled","Unenrolled"],"course":{"$":"event.course"},"student":{"$":"event.student"}}]`
 
 func TestEnrollment(t *testing.T) {
 	l := &log{T: t, rules: setOf(t,
-		`{"rule":"open-course","on":"CourseOpened","latest":{`+courseLatest+`},"compute":{"taken":0},
-		  "require":[{"$not":{"$equal":[{"$latest":"course.__eventType"},"CourseOpened"]}}]}`,
-		`{"rule":"enroll","on":"Enrolled","latest":{`+courseLatest+`,`+studentLatest+`},
-		  "compute":{"capacity":{"$latest":"course.capacity"},"taken":{"$add":[{"$latest":"course.taken"},1]}},
-		  "require":[{"$not":{"$equal":[{"$latest":"student.__eventType"},"Enrolled"]}},{"$at_most":[{"$event":"taken"},{"$event":"capacity"}]}]}`,
-		`{"rule":"unenroll","on":"Unenrolled","latest":{`+courseLatest+`,`+studentLatest+`},
-		  "compute":{"capacity":{"$latest":"course.capacity"},"taken":{"$subtract":[{"$latest":"course.taken"},1]}},
-		  "require":[{"$equal":[{"$latest":"student.__eventType"},"Enrolled"]}]}`,
+		`{"rule":"enroll","on":"Enroll","find":{`+findCourse+`,`+findStudent+`},
+		  "require":{"not enrolled yet":{"$not":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},"a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]}},
+		  "record":[{"__eventType":"Enrolled","course":{"$":"event.course"},"student":{"$":"event.student"},"capacity":{"$":"course.capacity"},"taken":{"$add":[{"$":"course.taken"},1]}}]}`,
+		`{"rule":"unenroll","on":"Unenroll","find":{`+findCourse+`,`+findStudent+`},
+		  "require":{"enrolled":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},
+		  "record":[{"__eventType":"Unenrolled","course":{"$":"event.course"},"student":{"$":"event.student"},"capacity":{"$":"course.capacity"},"taken":{"$subtract":[{"$":"course.taken"},1]}}]}`,
 	)}
-	l.reject("Enrolled", `{"course":"go","student":"a"}`, `cannot compute "capacity": no earlier event matches "course"`)
-	l.accept("CourseOpened", `{"course":"go","capacity":2}`, `{"course":"go","capacity":2,"taken":0}`)
-	l.reject("CourseOpened", `{"course":"go","capacity":9}`, "open-course")
-	l.accept("Enrolled", ` { "course":"go", "student":"a" } `, ` { "course":"go", "student":"a","capacity":2,"taken":1}`)
-	l.reject("Enrolled", `{"course":"go","student":"a"}`, "requirement 1")
-	l.reject("Enrolled", `{"course":"go","student":"b","capacity":99}`, `field "capacity" must be 2`)
-	l.reject("Enrolled", `{"course":"go","student":"b","taken":"2"}`, `field "taken" must be 2`)
-	l.accept("Enrolled", `{"course":"go","student":"b","taken":2}`, `{"course":"go","student":"b","taken":2,"capacity":2}`)
-	l.reject("Enrolled", `{"course":"go","student":"c"}`, "requirement 2")
-	l.reject("Unenrolled", `{"course":"go","student":"c"}`, "requirement 1")
-	l.accept("Unenrolled", `{"course":"go","student":"a"}`, `{"course":"go","student":"a","capacity":2,"taken":1}`)
-	l.accept("Enrolled", `{"course":"go","student":"c"}`, `{"course":"go","student":"c","capacity":2,"taken":2}`)
+	l.refuse("Enroll", `{"course":"go","student":"a"}`, `"a seat is free" cannot be checked: no earlier event matches "course"`)
+	l.accept("CourseOpened", `{"course":"go","capacity":2,"taken":0}`)
+	l.accept("Enroll", ` { "course":"go", "student":"a" } `, event{"Enrolled", `{"course":"go","student":"a","capacity":2,"taken":1}`})
+	l.refuse("Enroll", `{"course":"go","student":"a"}`, "not enrolled yet")
+	l.accept("Enroll", `{"course":"go","student":"b"}`, event{"Enrolled", `{"course":"go","student":"b","capacity":2,"taken":2}`})
+	l.refuse("Enroll", `{"course":"go","student":"c"}`, "a seat is free")
+	l.refuse("Unenroll", `{"course":"go","student":"c"}`, `"enrolled"`)
+	l.accept("Unenroll", `{"course":"go","student":"a"}`, event{"Unenrolled", `{"course":"go","student":"a","capacity":2,"taken":1}`})
+
+	// Requests of one save see each other's facts, and stand or fall together.
+	require.NoError(t, l.save(event{"Unenroll", `{"course":"go","student":"b"}`}, event{"Enroll", `{"course":"go","student":"b"}`}))
+	require.Contains(t, l.events[len(l.events)-1].data, `"taken":1`)
+	requireViolation(t, l.save(event{"Enroll", `{"course":"go","student":"c"}`}, event{"Enroll", `{"course":"go","student":"c"}`}),
+		`"not enrolled yet" does not hold; the latest "course" event is earlier in this save; the latest "student" event is earlier in this save`)
+	l.refuse("Enrolled", `{"course":"go","student":"z","capacity":9,"taken":0}`, `callers cannot save this type`)
 }
 
-func TestEmit(t *testing.T) {
-	const account = `"latest":{"account":[{"__eventType":"Opened","account":{"$event":"account"}},
-		{"__eventType":"Debited","account":{"$event":"account"}},{"__eventType":"Credited","account":{"$event":"account"}}]}`
-	definitions := []string{
-		`{"rule":"transfer","on":"Transferred","compute":{"kind":"wire"},"require":[{"$less_than":[0,{"$event":"amount"}]}],"emit":[
-			{"__eventType":"Debited","account":{"$event":"from"},"amount":{"$event":"amount"},"kind":{"$event":"kind"}},
-			{"__eventType":"Credited","account":{"$event":"to"},"amount":{"$event":"amount"}}]}`,
-		`{"rule":"debit","on":"Debited",` + account + `,"compute":{"balance":{"$subtract":[{"$latest":"account.balance"},{"$event":"amount"}]}},"require":[{"$at_most":[0,{"$event":"balance"}]}]}`,
-		`{"rule":"credit","on":"Credited",` + account + `,"compute":{"balance":{"$add":[{"$latest":"account.balance"},{"$event":"amount"}]}}}`,
-	}
-	l := &log{T: t, rules: setOf(t, definitions...)}
-	require.Equal(t, 2, l.rules.EmitCount("Transferred"))
-	require.Zero(t, l.rules.EmitCount("Debited"))
-	l.events = history{{"Opened", `{"account":"a","balance":100}`}, {"Opened", `{"account":"b","balance":0}`}}
-	require.NoError(t, l.save("Transferred", `{"from":"a","to":"b","amount":30}`))
-	require.Equal(t, history{
-		{"Transferred", `{"from":"a","to":"b","amount":30,"kind":"wire"}`},
-		{"Debited", `{"account":"a","amount":30,"kind":"wire","balance":70}`},
-		{"Credited", `{"account":"b","amount":30,"balance":30}`},
-	}, l.events[2:])
-	l.reject("Transferred", `{"from":"a","to":"b","amount":71}`, `rule "debit" rejected Debited: requirement 1`)
-	l.reject("Transferred", `{"from":"a","to":"b","amount":-1}`, `rule "transfer"`)
-	l.reject("Transferred", `{"from":"a","to":"z","amount":1}`, `rule "credit" rejected Credited: cannot compute "balance"`)
-	l.reject("Transferred", `{"from":"a","amount":1}`, `cannot emit Credited: field "account": field "to": is missing`)
-	require.Len(t, l.events, 5, "a rejected save stores nothing")
-	// The credit sees the debit before it.
-	require.NoError(t, l.save("Transferred", `{"from":"a","to":"a","amount":5}`))
-	require.Contains(t, l.events[len(l.events)-1].data, `"balance":70`)
-
-	l.rules = setOf(t, append(definitions, `{"rule":"notify","on":"Credited","emit":[{"__eventType":"Notified"}]}`)...)
-	l.reject("Transferred", `{"from":"a","to":"b","amount":1}`, `it emits Credited, for which rule "notify" would emit more events`)
+func TestWhen(t *testing.T) {
+	l := &log{T: t, rules: setOf(t, `{"rule":"r","on":"Pay","when":{"$equal":[{"$":"event.kind"},"late"]},
+		"require":{"has fee":{"$less_than":[0,{"$":"event.fee"}]}},"record":[{"__eventType":"FeeCharged","fee":{"$":"event.fee"}}]}`)}
+	l.accept("Pay", `{"kind":"early"}`)
+	l.accept("Pay", `{}`)
+	l.accept("Pay", `{"kind":"late","fee":3}`, event{"FeeCharged", `{"fee":3}`})
+	l.refuse("Pay", `{"kind":"late","fee":0}`, "has fee")
+	l.refuse("Pay", `{"kind":"late"}`, `"event.fee" is missing`)
+	l.refuse("Pay", `{"kind":{}}`, "cannot decide when it applies")
 }
 
-func TestOnlyEmittedBy(t *testing.T) {
+func TestChainedLookups(t *testing.T) {
+	// Written in an order that evaluation must not follow.
+	definition := `{"rule":"r","on":"E","find":{
+		"region":[{"__eventType":"Region","region":{"$":"shop.region"}}],
+		"shop":[{"__eventType":"Shop","shop":{"$":"order.shop"}},{"__eventType":"Shop","shop":{"$":"event.fallback"}}],
+		"order":[{"__eventType":"Order","order":{"$":"event.order"}}]},
+		"record":[{"__eventType":"F","tax":{"$":"region.tax"},"at":{"$":"region.__dateCreated"},"now":{"$":"event.__dateCreated"},"type":{"$":"region.__eventType"}}]}`
+	l := &log{T: t, rules: setOf(t, definition), events: history{
+		{"Region", `{"region":"r1","tax":5}`}, {"Region", `{"region":"r2","tax":7}`},
+		{"Shop", `{"shop":"s1","region":"r1"}`}, {"Shop", `{"shop":"s2","region":"r2"}`}, {"Shop", `{"shop":"s3"}`},
+		{"Order", `{"order":"o","shop":"s1"}`},
+	}}
+	const rest = `"at":"2026-01-02T03:04:05Z","now":"` + now + `","type":"Region"}`
+	l.accept("E", `{"order":"o","fallback":"none"}`, event{"F", `{"tax":5,` + rest})
+	// A criterion that depends on a missing event matches nothing. The others remain.
+	l.accept("E", `{"order":"gone","fallback":"s2"}`, event{"F", `{"tax":7,` + rest})
+	l.refuse("E", `{"order":"gone","fallback":"s3"}`, `no earlier event matches "region"`)
+	l.refuse("E", `{"order":"gone"}`, `"event.fallback" is missing`)
+}
+
+func TestEach(t *testing.T) {
 	l := &log{T: t, rules: setOf(t,
-		`{"rule":"a","on":"A","emit":[{"__eventType":"C"}]}`,
-		`{"rule":"b","on":"B","emit":[{"__eventType":"C"}]}`,
-		`{"rule":"c","on":"C","only_emitted_by":"a"}`,
+		`{"rule":"item","on":"E","each":{"x":{"in":"event.items"}},"require":{"positive":{"$less_than":[0,{"$":"x.n"}]}},"record":[{"__eventType":"Item","n":{"$":"x.n"},"sum":{"$sum":"event.items.n"}}]}`,
+		`{"rule":"group","on":"E","each":{"g":{"in":"event.items","by":"a.b"}},"record":[{"__eventType":"Group","key":{"$":"g.a.b"},"sum":{"$sum":"g.n"}}]}`,
 	)}
-	require.NoError(t, l.save("A", `{}`))
-	require.Len(t, l.events, 2)
-	l.reject("C", `{}`, `rule "c" rejected C: only rule "a" may emit it`)
-	l.reject("B", `{}`, `rule "c" rejected C: only rule "a" may emit it`)
-
-	run, err := NewDryRun(`{"rule":"c","on":"C","only_emitted_by":"a"}`, 3)
-	require.NoError(t, err)
-	for i, source := range []string{"a", "b", ""} {
-		require.NoError(t, run.Observe(DryRunEvent{Position: orisun.Position{PreparePosition: int64(i)}, EventType: "C", Data: `{}`, EmittedBy: source}))
-	}
-	require.Equal(t, 2, run.Result().Rejected)
-}
-
-func TestEventTypeLists(t *testing.T) {
-	const definition = `{"rule":"r","on":"E","latest":{"l":[%s]},"require":[{"$equal":[{"$latest":"l.x"},1]}]}`
-	parse := func(criteria string) *Rule {
-		rule, err := Parse(fmt.Sprintf(definition, criteria))
-		require.NoError(t, err)
-		return rule
-	}
-	require.Equal(t,
-		parse(`{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}},{"y":1}`),
-		parse(`{"x":{"$event":"x"},"__eventType":["A","B"]},{"y":1}`))
-	require.Equal(t, parse(`{"__eventType":"A"}`), parse(`{"__eventType":["A"]}`))
-}
-
-func TestEmittedMetadata(t *testing.T) {
-	change, err := ParseChange(DefinedEventType, `{"rule":"r","on":"E","emit":[{"__eventType":"F"}]}`)
-	require.NoError(t, err)
-	set := (*Set)(nil).With(change.At(orisun.Position{CommitPosition: 9, PreparePosition: 8}))
-	judged, err := set.Judge("E", `{}`, history{}.find)
-	require.NoError(t, err)
-	require.Len(t, judged.Emitted, 1)
-	require.Equal(t, `{}`, judged.Emitted[0].Data)
-	const by = `"$emitted_by":{"rule":"r","commit_position":9,"prepare_position":8}`
-	for original, want := range map[string]string{
-		`{}`: `{` + by + `}`, `null`: `{` + by + `}`, `["a"]`: `{` + by + `}`,
-		`{"user":"ada","n":{"x":[1]}}`:               `{` + by + `,"user":"ada","n":{"x":[1]}}`,
-		`{"$emitted_by":{"rule":"forged"},"a\"b":1}`: `{` + by + `,"a\"b":1}`,
+	l.accept("E", `{"items":[ {"a.b":"p","n":1}, {"a.b":"q","n":2},{"a.b":"\u0070","n":4}]}`,
+		event{"Group", `{"key":"p","sum":5}`}, event{"Group", `{"key":"q","sum":2}`},
+		event{"Item", `{"n":1,"sum":7}`}, event{"Item", `{"n":2,"sum":7}`}, event{"Item", `{"n":4,"sum":7}`})
+	l.accept("E", `{"items":[]}`)
+	for data, reason := range map[string]string{
+		`{}`:            `field "items" must be a list of objects`,
+		`{"items":{}}`:  `must be a list of objects`,
+		`{"items":[1]}`: `must be a list of objects`,
+		`{"items":[{"a.b":"p","n":1}],"items":[]}`:         `field "items" is repeated`,
+		`{"items":[{"a.b":"p","n":0}]}`:                    `"positive" does not hold`,
+		`{"items":[{"n":1}]}`:                              `"items" item 1: field "a.b" is missing`,
+		`{"items":[{"a.b":"p","n":1},{"a.b":"p"}]}`:        `item 2: field "n" is missing`,
+		`{"items":[{"a.b":"1","n":1},{"a.b":1,"n":1}]}`:    `text in some items and not in others`,
+		`{"items":[{"a.b":{},"n":1}]}`:                     `must be a string, boolean, or integer`,
+		`{"items":[{"a.b":"p","a.b":"q","n":1}]}`:          `field "a.b" is repeated`,
+		`{"items":[{"a.b":"p","n":1.5}]}`:                  `plain 64-bit integer`,
+		`{"items":[{"a.b":"p","n":"01"}]}`:                 `whole number`,
+		`{"items":[{"a.b":"p","n":1},{"a.b":null,"n":1}]}`: `field "a.b" is missing`,
 	} {
-		got, err := judged.Emitted[0].Metadata(original)
-		require.NoError(t, err)
-		require.Equal(t, want, got)
-	}
-}
-
-// Rules compute from what was sent, then check the completed event together.
-func TestRulesOnOneEventType(t *testing.T) {
-	const next = `{"rule":%q,"on":"E","latest":{"l":[{"__eventType":"E"}]},"compute":{"n":{"$add":[{"$latest":"l.n"},%d]}}}`
-	h := history{{"E", `{"n":1}`}}
-	judge := func(definitions ...string) (Judgement, error) {
-		return setOf(t, definitions...).Judge("E", `{}`, h.find)
-	}
-
-	stored, err := judge(fmt.Sprintf(next, "a", 1), fmt.Sprintf(next, "b", 1))
-	require.NoError(t, err)
-	require.Equal(t, `{"n":2}`, stored.Data, "rules may agree")
-	_, err = judge(fmt.Sprintf(next, "a", 1), fmt.Sprintf(next, "b", 2))
-	requireViolation(t, err, `rule "b" rejected E: field "n" must be 3`)
-
-	stored, err = judge(`{"rule":"a","on":"E","require":[{"$equal":[{"$event":"n"},2]}]}`, fmt.Sprintf(next, "b", 1))
-	require.NoError(t, err, "a requirement sees what a later rule computed")
-	require.Equal(t, `{"n":2}`, stored.Data)
-	for _, name := range []string{"a", "z"} {
-		_, err = judge(fmt.Sprintf(`{"rule":%q,"on":"E","compute":{"m":{"$event":"n"}}}`, name), fmt.Sprintf(next, "b", 1))
-		requireViolation(t, err, `cannot compute "m": field "n": is missing`)
+		l.refuse("E", data, reason)
 	}
 }
 
 func TestExpressions(t *testing.T) {
 	const missing, repeated, whole = "is missing", "is repeated", "whole number"
-	const found = `{"n":5,"text":"5","t":true,"null":null,"o":{"a":1},"f":1.50,"d":1,"d":2,"max":9223372036854775807,"min":-9223372036854775808,"a.b":7}`
+	big := "1" + strings.Repeat("0", 60)
+	found := `{"n":5,"text":"5","t":true,"null":null,"o":{"a":1},"f":1.50,"d":1,"d":2,"max":9223372036854775807,"min":-9223372036854775808,"a.b":7,"word":"x","zero":"007","minus":"-0","plus":"+5","big":"` + big + `","cents":"-250","long":"` + strings.Repeat("9", 1000) + `","longer":"` + strings.Repeat("9", 1001) + `"}`
 	h := history{{"L", found}}
-	l := func(field string) string { return `{"$latest":"l.` + field + `"}` }
-	e := func(field string) string { return `{"$event":"` + field + `"}` }
+	l := func(field string) string { return `{"$":"l.` + field + `"}` }
+	e := func(field string) string { return `{"$":"event.` + field + `"}` }
 	for expression, want := range map[string]string{ // "" holds, "no" does not, else an error
-		`{"$equal":[` + l("n") + `,5]}`:                                     "",
-		`{"$equal":[` + l("n") + `,"5"]}`:                                   "", // as in queries
-		`{"$equal":[` + l("t") + `,true]}`:                                  "",
-		`{"$equal":[` + l("t") + `,"true"]}`:                                "",
-		`{"$equal":["\u0061","a"]}`:                                         "",
-		`{"$equal":["a","A"]}`:                                              "no",
-		`{"$equal":[` + l("a.b") + `,7]}`:                                   "",
-		`{"$equal":[` + l("__eventType") + `,"L"]}`:                         "",
-		`{"$equal":[` + l("gone") + `,` + l("gone") + `]}`:                  "no", // missing equals nothing
-		`{"$equal":[` + l("null") + `,` + l("null") + `]}`:                  "no",
-		`{"$not":{"$equal":[` + l("gone") + `,1]}}`:                         "",
-		`{"$equal":[` + l("o") + `,1]}`:                                     "must be a string, boolean, or integer",
-		`{"$equal":[` + l("f") + `,1]}`:                                     "plain 64-bit integer",
-		`{"$equal":[` + l("d") + `,1]}`:                                     repeated,
-		`{"$less_than":[` + l("n") + `,6]}`:                                 "",
-		`{"$less_than":[` + l("n") + `,5]}`:                                 "no",
-		`{"$at_most":[` + l("n") + `,5]}`:                                   "",
-		`{"$at_most":[` + l("n") + `,4]}`:                                   "no",
-		`{"$at_most":[-10,` + e("small") + `]}`:                             "",
-		`{"$less_than":[` + l("text") + `,6]}`:                              whole,
-		`{"$less_than":[` + l("t") + `,6]}`:                                 whole,
-		`{"$less_than":[` + l("f") + `,6]}`:                                 "plain 64-bit integer",
-		`{"$less_than":[` + l("gone") + `,6]}`:                              missing,
-		`{"$not":{"$less_than":[` + e("gone") + `,6]}}`:                     missing,
-		`{"$less_than":[{"$latest":"none.n"},6]}`:                           `no earlier event matches "none"`,
-		`{"$equal":[{"$add":[` + l("n") + `,-6]},-1]}`:                      "",
-		`{"$equal":[{"$subtract":[1,` + l("n") + `]},-4]}`:                  "",
-		`{"$equal":[{"$add":[` + l("max") + `,0]},` + l("max") + `]}`:       "",
-		`{"$equal":[{"$subtract":[` + l("min") + `,0]},` + l("min") + `]}`:  "",
-		`{"$equal":[{"$add":[` + l("max") + `,1]},0]}`:                      "does not fit",
-		`{"$equal":[{"$add":[` + l("min") + `,-1]},0]}`:                     "does not fit",
-		`{"$equal":[{"$subtract":[` + l("min") + `,1]},0]}`:                 "does not fit",
-		`{"$equal":[{"$subtract":[0,` + l("min") + `]},0]}`:                 "does not fit",
-		`{"$equal":[{"$subtract":[-1,` + l("min") + `]},` + l("max") + `]}`: "",
-		`{"$any":[{"$equal":[1,2]},{"$equal":[1,1]}]}`:                      "",
-		`{"$any":[{"$equal":[1,2]},{"$equal":[1,3]}]}`:                      "no",
+		`{"$equal":[` + l("n") + `,5]}`:                                      "",
+		`{"$equal":[` + l("n") + `,"5"]}`:                                    "", // as in queries
+		`{"$equal":[` + l("t") + `,true]}`:                                   "",
+		`{"$equal":[` + l("t") + `,"true"]}`:                                 "",
+		`{"$equal":["\u0061","a"]}`:                                          "",
+		`{"$equal":["a","A"]}`:                                               "no",
+		`{"$equal":[` + l("a.b") + `,7]}`:                                    "",
+		`{"$equal":[` + l("__eventType") + `,"L"]}`:                          "",
+		`{"$equal":[` + e("__eventType") + `,"E"]}`:                          "",
+		`{"$equal":[` + l("gone") + `,` + l("gone") + `]}`:                   "no", // missing equals nothing
+		`{"$equal":[` + l("null") + `,` + l("null") + `]}`:                   "no",
+		`{"$not":{"$equal":[` + l("gone") + `,1]}}`:                          "",
+		`{"$equal":[` + l("o") + `,1]}`:                                      "must be a string, boolean, or integer",
+		`{"$equal":[` + l("f") + `,1]}`:                                      "plain 64-bit integer",
+		`{"$equal":[` + l("d") + `,1]}`:                                      repeated,
+		`{"$less_than":[` + l("n") + `,6]}`:                                  "",
+		`{"$less_than":[` + l("n") + `,5]}`:                                  "no",
+		`{"$at_most":[` + l("n") + `,5]}`:                                    "",
+		`{"$at_most":[` + l("n") + `,4]}`:                                    "no",
+		`{"$at_most":[-10,` + e("small") + `]}`:                              "",
+		`{"$less_than":[` + l("text") + `,6]}`:                               "",
+		`{"$less_than":["9","10"]}`:                                          "", // numbers, not spellings
+		`{"$less_than":[` + l("cents") + `,-249]}`:                           "",
+		`{"$less_than":[` + l("max") + `,` + l("big") + `]}`:                 "",
+		`{"$equal":[{"$subtract":[` + l("big") + `,` + l("big") + `]},0]}`:   "",
+		`{"$equal":[{"$min":[` + l("big") + `,` + l("n") + `]},5]}`:          "",
+		`{"$equal":[{"$min":[` + l("cents") + `,` + l("n") + `]},-250]}`:     "",
+		`{"$less_than":[` + l("t") + `,6]}`:                                  whole,
+		`{"$less_than":[` + l("word") + `,6]}`:                               whole,
+		`{"$less_than":[` + l("zero") + `,6]}`:                               whole,
+		`{"$less_than":[` + l("minus") + `,6]}`:                              whole,
+		`{"$less_than":[` + l("plus") + `,6]}`:                               whole,
+		`{"$less_than":[` + l("longer") + `,6]}`:                             "more than 1000 digits",
+		`{"$equal":[{"$add":[` + l("long") + `,1]},6]}`:                      "more than 1000 digits",
+		`{"$less_than":[` + l("f") + `,6]}`:                                  "plain 64-bit integer",
+		`{"$less_than":[` + l("gone") + `,6]}`:                               missing,
+		`{"$not":{"$less_than":[` + e("gone") + `,6]}}`:                      missing,
+		`{"$less_than":[{"$":"none.n"},6]}`:                                  `no earlier event matches "none"`,
+		`{"$equal":[{"$add":[` + l("n") + `,-6]},-1]}`:                       "",
+		`{"$equal":[{"$subtract":[1,` + l("n") + `]},-4]}`:                   "",
+		`{"$equal":[{"$add":[` + l("max") + `,0]},` + l("max") + `]}`:        "",
+		`{"$equal":[{"$subtract":[` + l("min") + `,0]},` + l("min") + `]}`:   "",
+		`{"$equal":[{"$add":[` + l("max") + `,1]},0]}`:                       "does not fit",
+		`{"$equal":[{"$add":[` + l("max") + `,"1"]},"9223372036854775808"]}`: "",
+		`{"$equal":[{"$subtract":[` + l("min") + `,1]},0]}`:                  "does not fit",
+		`{"$equal":[{"$subtract":[-1,` + l("min") + `]},` + l("max") + `]}`:  "",
+		`{"$any":[{"$equal":[1,2]},{"$equal":[1,1]}]}`:                       "",
+		`{"$any":[{"$equal":[1,2]},{"$equal":[1,3]}]}`:                       "no",
 	} {
-		definition := `{"rule":"r","on":"E","latest":{"l":[{"__eventType":"L"}],"none":[{"__eventType":"None"}]},"require":[` + expression + `,
-			{"$any":[{"$equal":[1,1]},{"$equal":[{"$latest":"l.x"},{"$latest":"none.x"}]}]}]}`
-		_, err := setOf(t, definition).Judge("E", `{"small":-10}`, h.find)
+		definition := `{"rule":"r","on":"E","find":{"l":[{"__eventType":"L"}],"none":[{"__eventType":"None"}]},"require":{"it":` + expression + `,
+			"rest":{"$any":[{"$equal":[1,1]},{"$equal":[{"$":"l.x"},{"$":"none.x"}]}]}}}`
+		_, err := setOf(t, definition).Answer([]Request{{EventType: "E", Data: `{"small":-10}`}}, now, h.find)
 		switch want {
 		case "":
 			require.NoError(t, err, expression)
 		case "no":
-			requireViolation(t, err, "requirement 1 does not hold")
+			requireViolation(t, err, `"it" does not hold`)
 		default:
 			requireViolation(t, err, want)
 			require.ErrorContains(t, err, "cannot be checked", expression)
@@ -313,26 +288,31 @@ func TestExpressions(t *testing.T) {
 	}
 }
 
+// Text stays text, so an amount that arrives as text never becomes a number that
+// some JSON readers would round.
+func TestArithmeticKeepsTheKindOfNumber(t *testing.T) {
+	l := &log{T: t, rules: setOf(t, `{"rule":"r","on":"E","record":[{"__eventType":"F","add":{"$add":[{"$":"event.a"},{"$":"event.b"}]},"min":{"$min":[{"$":"event.a"},{"$":"event.b"}]},"sum":{"$sum":"event.l.n"}}]}`)}
+	l.accept("E", `{"a":1,"b":2,"l":[{"n":1},{"n":2}]}`, event{"F", `{"add":3,"min":1,"sum":3}`})
+	l.accept("E", `{"a":1,"b":"2","l":[{"n":1},{"n":"2"}]}`, event{"F", `{"add":"3","min":"1","sum":"3"}`})
+	l.accept("E", `{"a":"90071992547409930000","b":"1","l":[]}`, event{"F", `{"add":"90071992547409930001","min":"1","sum":0}`})
+}
+
 // Copying is not comparing, so any value keeps its exact form.
-func TestComputedValuesAreCopiedExactly(t *testing.T) {
-	const definition = `{"rule":"r","on":"E","latest":{"l":[{"__eventType":"L"}]},"compute":{"a\"b":{"$latest":"l.v"}}}`
+func TestRecordedValuesAreCopiedExactly(t *testing.T) {
+	const definition = `{"rule":"r","on":"E","find":{"l":[{"__eventType":"L"}]},"record":[{"__eventType":"F","a\"b":{"$":"l.v"}}]}`
 	for _, value := range []string{`1.50`, `1e2`, `{"x":[1,{"y":"}"}]}`, `[]`, `"\u0061\"}"`, `false`} {
-		stored, err := setOf(t, definition).Judge("E", `{"z":"{"}`, history{{"L", `{"v":` + value + `}`}}.find)
-		require.NoError(t, err)
-		require.Equal(t, `{"z":"{","a\"b":`+value+`}`, stored.Data)
+		l := &log{T: t, rules: setOf(t, definition), events: history{{"L", `{"v":` + value + `}`}}}
+		l.accept("E", `{}`, event{"F", `{"a\"b":` + value + `}`})
 	}
-	_, err := setOf(t, definition).Judge("E", `{}`, history{{"L", `{"v":null}`}}.find)
-	requireViolation(t, err, "is missing")
-	// The same text in another spelling is the same value.
-	_, err = setOf(t, definition).Judge("E", `{"a\"b":"a"}`, history{{"L", `{"v":"\u0061"}`}}.find)
-	require.NoError(t, err)
-	_, err = setOf(t, definition).Judge("E", `{"a\"b":"a","a\"b":"a"}`, history{{"L", `{"v":"a"}`}}.find)
-	requireViolation(t, err, "must be")
+	for _, value := range []string{`{"v":null}`, `{}`} {
+		l := &log{T: t, rules: setOf(t, definition), events: history{{"L", value}}}
+		l.refuse("E", `{}`, `cannot record F: field "a\"b": "l.v" is missing`)
+	}
 }
 
 func TestLookupErrorIsNotAViolation(t *testing.T) {
 	failure := errors.New("disk failed")
-	_, err := setOf(t, usernameRule).Judge("UserRegistered", `{"username":"ada"}`, func([]orisun.ReadCriterion) (*FoundEvent, error) {
+	_, err := setOf(t, usernameRule).Answer([]Request{{EventType: "UserRegistered", Data: `{"username":"ada"}`}}, now, func([]orisun.ReadCriterion) (*FoundEvent, error) {
 		return nil, failure
 	})
 	require.ErrorIs(t, err, failure)
@@ -345,138 +325,391 @@ func TestLookupValues(t *testing.T) {
 		`true`: "true", `false`: "false", `0`: "0", `-12`: "-12", `9223372036854775807`: "9223372036854775807",
 	} {
 		data := `{"before":[{"username":"nested"}], "username" : ` + value + ` , "after":1}`
-		stored, err := set.Judge("UserRegistered", data, func(criteria []orisun.ReadCriterion) (*FoundEvent, error) {
+		_, err := set.Answer([]Request{{EventType: "UserRegistered", Data: data}}, now, func(criteria []orisun.ReadCriterion) (*FoundEvent, error) {
 			require.Equal(t, orisun.ReadTag{Key: "username", Value: want}, criteria[0].Tags[1], value)
 			return nil, nil
 		})
 		require.NoError(t, err, value)
-		require.Equal(t, data, stored.Data)
 	}
 	for _, data := range []string{
 		`{}`, `{"nested":{"username":"ada"}}`,
 		`{"username":null}`, `{"username":{}}`, `{"username":[1]}`,
 		`{"username":1.0}`, `{"username":1e2}`, `{"username":-0}`, `{"username":9223372036854775808}`,
-		`{"username":"a\u0000"}`, `{"username":"\ud800"}`,
+		`{"username":"a\u0000"}`, `{"username":"\ud800"}`, "{\"username\":\"\xff\"}",
 		`{"username":"ada","username":"bob"}`, `{"username":"ada","usern\u0061me":"bob"}`,
 	} {
-		_, err := set.Judge("UserRegistered", data, history{}.find)
+		_, err := set.Answer([]Request{{EventType: "UserRegistered", Data: data}}, now, history{}.find)
 		requireViolation(t, err, "username-registered-once")
 	}
 }
 
+// Events of the same save are compared in Go, and stored ones by a database.
+// Where those could differ, the rule must refuse rather than guess.
+func TestLookupsWithinOneSave(t *testing.T) {
+	for _, tc := range []struct{ first, second, reason string }{
+		{`{"x":1}`, `{"x":1}`, "does not hold"},
+		{`{"x":1}`, `{"x":"1"}`, "does not hold"},
+		{`{"x":"\u0061"}`, `{"x":"a"}`, "does not hold"},
+		{`{"x":true}`, `{"x":"true"}`, "does not hold"},
+		{`{"x":1}`, `{"x":2}`, ""},
+		{`{"x":null}`, `{"x":"null"}`, ""},
+		{`{}`, `{"x":""}`, ""},
+		{`{"x":1.0}`, `{"x":"a"}`, ""},
+		{`{"x":{"a":1}}`, `{"x":"a"}`, ""},
+		{`{"x":1.0}`, `{"x":1}`, "to be compared"},
+		{`{"x":{"a":1}}`, `{"x":"{\"a\":1}"}`, "to be compared"},
+		{`{"x":1,"x":2}`, `{"x":1}`, "is repeated"},
+	} {
+		l := &log{T: t, rules: setOf(t, `{"rule":"r","on":"B","find":{"a":[{"__eventType":"A","x":{"$":"event.x"}}]},"require":{"new":{"$not":{"$equal":[{"$":"a.__eventType"},"A"]}}}}`)}
+		err := l.save(event{"A", tc.first}, event{"B", tc.second})
+		if tc.reason == "" {
+			require.NoError(t, err, "%v", tc)
+		} else {
+			requireViolation(t, err, tc.reason)
+		}
+	}
+}
+
+// post is the ledger as two rules, which do not see each other's facts.
+func post(credit, debit string) []string {
+	side := func(name, list, fact, operator string) string {
+		return fmt.Sprintf(`{"rule":%q,"on":"Post","each":{"line":{"in":"event.%s"}},"find":{"account":[{"__eventType":["Opened","Credited","Debited"],"account":{"$":"line.account"}}]},
+			"record":[{"__eventType":%q,"account":{"$":"line.account"},"balance":{%q:[{"$":"account.balance"},{"$":"line.amount"}]}}]}`, name, list, fact, operator)
+	}
+	return []string{side(credit, "credits", "Credited", "$add"), side(debit, "debits", "Debited", "$subtract")}
+}
+
+func TestConflictingFacts(t *testing.T) {
+	for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} {
+		l := &log{T: t, rules: setOf(t, post(names[0], names[1])...), events: history{
+			{"Opened", `{"account":"x","balance":20}`}, {"Opened", `{"account":"y","balance":20}`},
+		}}
+		// Each would replace the other's balance.
+		l.refuse("Post", `{"credits":[{"account":"x","amount":10}],"debits":[{"account":"x","amount":8}]}`,
+			`rules "a" and "b" each record an event that lookup "account" finds, so the result would depend on their order`)
+		l.refuse("Post", `{"credits":[{"account":"x","amount":1},{"account":"x","amount":2}],"debits":[]}`,
+			`records, for more than one item, an event that lookup "account" finds`)
+		require.NoError(t, l.save(event{"Post", `{"credits":[{"account":"x","amount":10}],"debits":[{"account":"y","amount":10}]}`}))
+	}
+	// Facts that no lookup finds can share a type, and one rule orders its own.
+	l := &log{T: t, rules: setOf(t,
+		`{"rule":"a","on":"E","record":[{"__eventType":"F"}]}`, `{"rule":"b","on":"E","record":[{"__eventType":"F"}]}`,
+		`{"rule":"c","on":"E","find":{"g":[{"__eventType":"G"}]},"require":{"few":{"$not":{"$equal":[{"$":"g.n"},9]}}},"record":[{"__eventType":"G","n":1},{"__eventType":"G","n":2}]}`)}
+	l.accept("E", `{}`, event{"F", `{}`}, event{"F", `{}`}, event{"G", `{"n":1}`}, event{"G", `{"n":2}`})
+}
+
+// Whatever the rules are called, a request has the same outcome and facts.
+func TestRuleNamesDoNotMatter(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261231))
+	outcomes := map[bool]int{}
+	for range 200 {
+		var logs []*log
+		for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} {
+			logs = append(logs, &log{T: t, rules: setOf(t, post(names[0], names[1])...), events: history{
+				{"Opened", `{"account":"0","balance":0}`}, {"Opened", `{"account":"1","balance":0}`}, {"Opened", `{"account":"2","balance":0}`},
+			}})
+		}
+		lines := func() string {
+			var items []string
+			for range rng.Intn(3) {
+				items = append(items, fmt.Sprintf(`{"account":"%d","amount":%d}`, rng.Intn(3), rng.Intn(9)))
+			}
+			return "[" + strings.Join(items, ",") + "]"
+		}
+		for range 10 {
+			request := event{"Post", `{"credits":` + lines() + `,"debits":` + lines() + `}`}
+			first, second := logs[0].save(request), logs[1].save(request)
+			require.Equal(t, first == nil, second == nil, "%v, %v", first, second)
+			outcomes[first == nil]++
+			require.ElementsMatch(t, logs[0].events, logs[1].events)
+		}
+	}
+	require.Greater(t, min(outcomes[true], outcomes[false]), 200)
+}
+
+func TestRequestsAndFactsStayApart(t *testing.T) {
+	change := func(eventType, data string) Request {
+		parsed, err := ParseChange(eventType, data)
+		require.NoError(t, err)
+		return Request{EventType: eventType, Data: data, Change: &parsed}
+	}
+	define := func(on, records string) Request {
+		return change(DefinedEventType, fmt.Sprintf(`{"rule":"on-%s","on":%q,"record":[{"__eventType":%q}]}`, on, on, records))
+	}
+	apply := func(set *Set, requests ...Request) (*Set, error) {
+		if _, err := set.Answer(requests, now, history{}.find); err != nil {
+			return set, err
+		}
+		for _, request := range requests {
+			set = set.With(*request.Change)
+		}
+		return set, nil
+	}
+	set, err := apply(nil, define("A", "B"))
+	require.NoError(t, err)
+	_, err = apply(set, define("B", "C"))
+	requireViolation(t, err, `rule "on-B" cannot answer B, because rule "on-A" records it`)
+	_, err = apply(set, define("Z", "A"))
+	requireViolation(t, err, `rule "on-A" cannot answer A, because rule "on-Z" records it`)
+	_, err = apply(nil, define("A", "B"), define("B", "C"))
+	requireViolation(t, err, `"on-B" cannot answer B`)
+
+	// Retiring or replacing a rule does not open the types it recorded.
+	for _, end := range []Request{change(RetiredEventType, `{"rule":"on-A"}`), define("A", "Other")} {
+		ended, err := apply(set, end)
+		require.NoError(t, err)
+		_, err = ended.Answer([]Request{{EventType: "B", Data: `{}`}}, now, history{}.find)
+		requireViolation(t, err, `rule "on-A" refuses B: callers cannot save this type, because rules record it`)
+		_, err = apply(ended, define("B", "C"))
+		requireViolation(t, err, `"on-B" cannot answer B`)
+	}
+}
+
+func TestMetadata(t *testing.T) {
+	change, err := ParseChange(DefinedEventType, `{"rule":"r","on":"E","record":[{"__eventType":"F"}]}`)
+	require.NoError(t, err)
+	set := (*Set)(nil).With(change.At(orisun.Position{CommitPosition: 9, PreparePosition: 8}))
+	facts, err := set.Answer([]Request{{EventType: "E", Data: `{}`}}, now, history{}.find)
+	require.NoError(t, err)
+	require.Len(t, facts[0], 1)
+	const by = `"$recorded_by":{"rule":"r","commit_position":9,"prepare_position":8}`
+	for original, want := range map[string]string{
+		`{}`: `{` + by + `}`, `null`: `{` + by + `}`, `["a"]`: `{` + by + `}`,
+		`{"user":"ada","n":{"x":[1]}}`: `{` + by + `,"user":"ada","n":{"x":[1]}}`,
+	} {
+		require.NoError(t, ValidateMetadata(original))
+		got, err := facts[0][0].Metadata(original)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.Equal(t, statuscode.InvalidArgument, statuscode.CodeOf(ValidateMetadata(" "+got)))
+	}
+	require.Error(t, ValidateMetadata(`{"a":1,"\u0024recorded_by":null}`))
+	require.NoError(t, ValidateMetadata(`{"a":{"$recorded_by":1}}`))
+}
+
+func TestOriginal(t *testing.T) {
+	set := setOf(t,
+		`{"rule":"a","on":"A","id":"id","record":[{"__eventType":"F"}]}`,
+		`{"rule":"b","on":"B","id":"key","require":{"ok":{"$equal":[1,1]}}}`,
+		`{"rule":"c","on":"C","record":[{"__eventType":"F"}]}`)
+	const fact = `{"$recorded_by":{"rule":"a"},"user":"ada"}`
+	saves := map[int64][]SavedEvent{
+		1: {{"A", `{"id": 1, "n":[1,{"x":2.0}]}`, `{"user":"ada"}`}, {"F", `{}`, fact}, {"C", `{}`, `null`}, {"F", `{}`, fact}},
+		2: {{"B", `{"key":"k"}`, ``}},
+	}
+	find := func(criteria []orisun.ReadCriterion) (*FoundEvent, error) {
+		require.Len(t, criteria, 1)
+		tags := criteria[0].Tags
+		switch {
+		case tags[0].Value == "A" && tags[1] == orisun.ReadTag{Key: "id", Value: "1"}:
+			return &FoundEvent{Position: orisun.Position{CommitPosition: 1}}, nil
+		case tags[0].Value == "B" && tags[1] == orisun.ReadTag{Key: "key", Value: "k"}:
+			return &FoundEvent{Position: orisun.Position{CommitPosition: 2}}, nil
+		}
+		return nil, nil
+	}
+	first := Request{EventType: "A", Data: `{"n":[1.0,{"x":2}],"id":1}`}
+	other := Request{EventType: "C", Data: `{}`}
+	for name, tc := range map[string]struct {
+		requests []Request
+		position int64 // 0 for a new save, -1 for a refused one
+	}{
+		"same":            {[]Request{first, other}, 1},
+		"fewer":           {[]Request{first}, -1},
+		"more":            {[]Request{first, other, other}, -1},
+		"other order":     {[]Request{other, first}, -1},
+		"other data":      {[]Request{{EventType: "A", Data: `{"id":1,"n":[1,{"x":3}]}`}, other}, -1},
+		"other type":      {[]Request{first, {EventType: "D", Data: `{}`}}, -1},
+		"new id":          {[]Request{{EventType: "A", Data: `{"id":2}`}, other}, 0},
+		"no id in rules":  {[]Request{other}, 0},
+		"one id is new":   {[]Request{{EventType: "A", Data: `{"id":2}`}, {EventType: "B", Data: `{"key":"k"}`}}, -1},
+		"id is missing":   {[]Request{{EventType: "A", Data: `{}`}}, -1},
+		"id is an object": {[]Request{{EventType: "A", Data: `{"id":{}}`}}, -1},
+	} {
+		got, err := set.Original(tc.requests, find, func(position orisun.Position) ([]SavedEvent, error) { return saves[position.CommitPosition], nil })
+		switch tc.position {
+		case -1:
+			requireViolation(t, err, "")
+		case 0:
+			require.NoError(t, err, name)
+			require.Nil(t, got, name)
+		default:
+			require.NoError(t, err, name)
+			require.EqualValues(t, tc.position, got.CommitPosition, name)
+		}
+	}
+	_, err := set.Answer([]Request{first, first}, now, history{}.find)
+	requireViolation(t, err, `id "1" appears twice in this save`)
+}
+
 func TestParseRejectsUnreadableRules(t *testing.T) {
 	const names = `"rule":"r","on":"E"`
-	const latest = `"latest":{"l":[{"a":"1"}]}`
-	const holds = `"require":[{"$equal":[{"$latest":"l.b"},"2"]}]`
-	requires := func(expression string) string { return `{` + names + `,"require":[` + expression + `]}` }
-	computes := func(compute string) string { return `{` + names + `,"compute":` + compute + `}` }
+	const find = `"find":{"l":[{"a":"1"}]}`
+	const holds = `"require":{"c":{"$equal":[{"$":"l.b"},"2"]}}`
+	requires := func(expression string) string { return `{` + names + `,"require":{"c":` + expression + `}}` }
+	records := func(facts string) string { return `{` + names + `,"record":` + facts + `}` }
+	finds := func(lookups string) string { return `{` + names + `,"find":` + lookups + `,` + holds + `}` }
+	each := func(each, value string) string {
+		return `{` + names + `,"each":` + each + `,"record":[{"__eventType":"F","a":` + value + `}]}`
+	}
+	const items, groups = `{"x":{"in":"event.l"}}`, `{"x":{"in":"event.l","by":"k"}}`
 	for _, definition := range []string{
-		`{` + names + `,` + latest + `,` + holds + `}`,
-		`{` + holds + `,` + latest + `,` + names + `}`,
-		computes(`{"a":1}`),
-		requires(`{"$less_than":[0,{"$event":"amount"}]}`),
+		`{` + names + `,` + find + `,` + holds + `}`,
+		`{` + holds + `,` + find + `,` + names + `}`,
+		`{` + names + `,"id":"key"}`,
+		records(`[{"__eventType":"F","a":1}]`),
+		requires(`{"$less_than":[0,{"$":"event.amount"}]}`),
+		requires(`{"$at_most":["1",2]}`),
+		each(items, `{"$":"x.a.b"}`), each(groups, `{"$":"x.k"}`), each(groups, `{"$sum":"x.a.b"}`), each(groups, `{"$sum":"event.l.a.b"}`),
 	} {
 		_, err := Parse(definition)
 		require.NoError(t, err, definition)
 	}
 	for name, definition := range map[string]string{
-		"not JSON":               `{`,
-		"not an object":          `[]`,
-		"no name":                `{"on":"E",` + latest + `,` + holds + `}`,
-		"empty name":             `{"rule":"","on":"E",` + latest + `,` + holds + `}`,
-		"name not text":          `{"rule":1,"on":"E",` + latest + `,` + holds + `}`,
-		"no trigger":             `{"rule":"r",` + latest + `,` + holds + `}`,
-		"no effect":              `{` + names + `,` + latest + `}`,
-		"unknown field":          `{` + names + `,` + latest + `,` + holds + `,"when":1}`,
-		"earlier shape":          `{` + names + `,"latest":[{"a":"1"}],"reject_if":[{"b":"2"}]}`,
-		"wrong case":             `{"Rule":"r","on":"E",` + latest + `,` + holds + `}`,
-		"repeated field":         `{` + names + `,"on":"F",` + latest + `,` + holds + `}`,
-		"empty latest":           `{` + names + `,"latest":{},` + holds + `}`,
-		"latest not an object":   `{` + names + `,"latest":[{"a":"1"}],` + holds + `}`,
-		"empty lookup":           `{` + names + `,"latest":{"l":[]},` + holds + `}`,
-		"dotted lookup name":     `{` + names + `,"latest":{"l":[{"a":"1"}],"l.b":[{"a":"1"}]},` + holds + `}`,
-		"unused lookup":          `{` + names + `,"latest":{"l":[{"a":"1"}],"m":[{"a":"1"}]},` + holds + `}`,
-		"unknown lookup":         `{` + names + `,` + holds + `}`,
-		"empty criterion":        `{` + names + `,"latest":{"l":[{}]},` + holds + `}`,
-		"criterion not object":   `{` + names + `,"latest":{"l":["a"]},` + holds + `}`,
-		"repeated key":           `{` + names + `,"latest":{"l":[{"a":"1","a":"2"}]},` + holds + `}`,
-		"null in criterion":      `{` + names + `,"latest":{"l":[{"a":null}]},` + holds + `}`,
-		"inexact number":         `{` + names + `,"latest":{"l":[{"a":1.5}]},` + holds + `}`,
-		"operator in criterion":  `{` + names + `,"latest":{"l":[{"a":[{"operator":"gt","value":"1"}]}]},` + holds + `}`,
-		"unknown reference":      `{` + names + `,"latest":{"l":[{"a":{"$env":"x"}}]},` + holds + `}`,
-		"empty reference":        `{` + names + `,"latest":{"l":[{"a":{}}]},` + holds + `}`,
-		"reserved reference":     `{` + names + `,"latest":{"l":[{"a":{"$event":"__eventType"}}]},` + holds + `}`,
-		"reference not a field":  `{` + names + `,"latest":{"l":[{"a":{"$event":1}}]},` + holds + `}`,
-		"lookup by computed":     `{` + names + `,"latest":{"l":[{"a":{"$event":"n"}}]},"compute":{"n":{"$latest":"l.n"}}}`,
-		"computed from computed": computes(`{"n":1,"m":{"$add":[{"$event":"n"},1]}}`),
-		"compute nothing":        computes(`{}`),
-		"compute reserved":       computes(`{"__eventType":"x"}`),
-		"compute empty name":     computes(`{"":1}`),
-		"compute condition":      computes(`{"a":{"$equal":[1,1]}}`),
-		"compute null":           computes(`{"a":null}`),
-		"compute rule events":    `{"rule":"r","on":"$RuleDefined","compute":{"a":1}}`,
-		"compute index events":   `{"rule":"r","on":"$IndexReady","compute":{"a":1}}`,
-		"no source":              `{` + names + `,"only_emitted_by":""}`,
-		"source not text":        `{` + names + `,"only_emitted_by":["a"]}`,
-		"no event types":         `{` + names + `,"latest":{"l":[{"__eventType":[]}]},` + holds + `}`,
-		"repeated event type":    `{` + names + `,"latest":{"l":[{"__eventType":["A","A"]}]},` + holds + `}`,
-		"event type reference":   `{` + names + `,"latest":{"l":[{"__eventType":["A",{"$event":"t"}]}]},` + holds + `}`,
-		"list of values":         `{` + names + `,"latest":{"l":[{"a":["1","2"]}]},` + holds + `}`,
-		"emit nothing":           `{` + names + `,"emit":[]}`,
-		"emit not an array":      `{` + names + `,"emit":{"__eventType":"F"}}`,
-		"emit without type":      `{` + names + `,"emit":[{"a":1}]}`,
-		"emit empty type":        `{` + names + `,"emit":[{"__eventType":""}]}`,
-		"emit computed type":     `{` + names + `,"emit":[{"__eventType":{"$event":"type"}}]}`,
-		"emit system type":       `{` + names + `,"emit":[{"__eventType":"$RuleRetired","rule":"r"}]}`,
-		"emit reserved field":    `{` + names + `,"emit":[{"__eventType":"F","__writeId":1}]}`,
-		"emit condition":         `{` + names + `,"emit":[{"__eventType":"F","a":{"$equal":[1,1]}}]}`,
-		"emit unknown lookup":    `{` + names + `,"emit":[{"__eventType":"F","a":{"$latest":"l.a"}}]}`,
-		"emit repeated field":    `{` + names + `,"emit":[{"__eventType":"F","a":1,"a":2}]}`,
-		"require nothing":        `{` + names + `,"require":[]}`,
-		"require not an array":   `{` + names + `,"require":{"$equal":[1,1]}}`,
-		"require value":          requires(`{"$event":"a"}`),
-		"require constant":       requires(`true`),
-		"no operator":            requires(`{}`),
-		"two operators":          requires(`{"$equal":[1,1],"$at_most":[1,1]}`),
-		"unknown operator":       requires(`{"$greater":[1,1]}`),
-		"one operand":            requires(`{"$equal":[1]}`),
-		"three operands":         requires(`{"$equal":[1,1,1]}`),
-		"operands not an array":  requires(`{"$equal":1}`),
-		"equal conditions":       requires(`{"$equal":[{"$equal":[1,1]},true]}`),
-		"order text":             requires(`{"$at_most":["1",2]}`),
-		"order true":             requires(`{"$at_most":[true,2]}`),
-		"add condition":          requires(`{"$equal":[{"$add":[{"$equal":[1,1]},1]},1]}`),
-		"decimal constant":       requires(`{"$less_than":[1.5,2]}`),
-		"not a value":            requires(`{"$not":{"$event":"a"}}`),
-		"not an array":           requires(`{"$not":[{"$equal":[1,1]}]}`),
-		"any of nothing":         requires(`{"$any":[]}`),
-		"any value":              requires(`{"$any":[1]}`),
-		"latest without field":   requires(`{"$equal":[{"$latest":"l"},1]}`),
-		"latest reserved":        `{` + names + `,` + latest + `,"require":[{"$equal":[{"$latest":"l.__writeId"},1]}]}`,
-		"event reserved":         requires(`{"$equal":[{"$event":"__eventType"},1]}`),
-		"nested too deep":        requires(strings.Repeat(`{"$not":`, 20) + `{"$equal":[1,1]}` + strings.Repeat(`}`, 20)),
+		"not JSON":              `{`,
+		"not an object":         `[]`,
+		"no name":               `{"on":"E",` + find + `,` + holds + `}`,
+		"empty name":            `{"rule":"","on":"E",` + find + `,` + holds + `}`,
+		"name not text":         `{"rule":1,"on":"E",` + find + `,` + holds + `}`,
+		"no trigger":            `{"rule":"r",` + find + `,` + holds + `}`,
+		"no effect":             `{` + names + `}`,
+		"only a lookup":         `{` + names + `,` + find + `}`,
+		"id with only when":     `{` + names + `,"id":"k","when":{"$equal":[1,1]}}`,
+		"id with only each":     `{` + names + `,"id":"k","each":` + items + `}`,
+		"unknown field":         `{` + names + `,` + find + `,` + holds + `,"unless":1}`,
+		"wrong case":            `{"Rule":"r","on":"E",` + find + `,` + holds + `}`,
+		"repeated field":        `{` + names + `,"on":"F",` + find + `,` + holds + `}`,
+		"id not text":           `{` + names + `,"id":1}`,
+		"empty id":              `{` + names + `,"id":""}`,
+		"reserved id":           `{` + names + `,"id":"__eventType"}`,
+		"when is a value":       `{` + names + `,"when":true,"require":{"c":{"$equal":[1,1]}}}`,
+		"when unknown name":     `{` + names + `,"when":{"$equal":[{"$":"l.a"},1]},"require":{"c":{"$equal":[1,1]}}}`,
+		"empty find":            finds(`{}`),
+		"find not an object":    finds(`[{"a":"1"}]`),
+		"empty lookup":          finds(`{"l":[]}`),
+		"dotted lookup name":    finds(`{"l":[{"a":"1"}],"l.b":[{"a":"1"}]}`),
+		"lookup named event":    finds(`{"l":[{"a":"1"}],"event":[{"a":"1"}]}`),
+		"unused lookup":         finds(`{"l":[{"a":"1"}],"m":[{"a":"1"}]}`),
+		"unknown lookup":        `{` + names + `,` + holds + `}`,
+		"lookup of itself":      finds(`{"l":[{"a":{"$":"l.a"}}]}`),
+		"lookups in a circle":   finds(`{"l":[{"a":{"$":"m.a"}}],"m":[{"a":{"$":"l.a"}}]}`),
+		"lookup by unknown":     finds(`{"l":[{"a":{"$":"m.a"}}]}`),
+		"empty criterion":       finds(`{"l":[{}]}`),
+		"criterion not object":  finds(`{"l":["a"]}`),
+		"repeated key":          finds(`{"l":[{"a":"1","a":"2"}]}`),
+		"null in criterion":     finds(`{"l":[{"a":null}]}`),
+		"inexact number":        finds(`{"l":[{"a":1.5}]}`),
+		"operator in criterion": finds(`{"l":[{"a":[{"operator":"gt","value":"1"}]}]}`),
+		"sum in criterion":      finds(`{"l":[{"a":{"$sum":"event.l.a"}}]}`),
+		"empty reference":       finds(`{"l":[{"a":{}}]}`),
+		"reserved reference":    finds(`{"l":[{"a":{"$":"event.__writeId"}}]}`),
+		"reference not a field": finds(`{"l":[{"a":{"$":1}}]}`),
+		"no event types":        finds(`{"l":[{"__eventType":[]}]}`),
+		"repeated event type":   finds(`{"l":[{"__eventType":["A","A"]}]}`),
+		"event type reference":  finds(`{"l":[{"__eventType":["A",{"$":"event.t"}]}]}`),
+		"list of values":        finds(`{"l":[{"a":["1","2"]}]}`),
+		"each nothing":          each(`{}`, `1`),
+		"each two lists":        each(`{"x":{"in":"event.l"},"y":{"in":"event.l"}}`, `1`),
+		"each named event":      each(`{"event":{"in":"event.l"}}`, `1`),
+		"each without list":     each(`{"x":{"by":"k"}}`, `1`),
+		"each nested list":      each(`{"x":{"in":"event.a.b"}}`, `1`),
+		"each found list":       `{` + names + `,"each":{"x":{"in":"l.b"}},` + find + `,` + holds + `}`,
+		"each unknown part":     each(`{"x":{"in":"event.l","where":1}}`, `1`),
+		"each named as lookup":  `{` + names + `,"each":{"l":{"in":"event.l"}},` + find + `,` + holds + `}`,
+		"item type":             each(items, `{"$":"x.__eventType"}`),
+		"sum of one item":       each(items, `{"$sum":"x.a"}`),
+		"field of a group":      each(groups, `{"$":"x.a"}`),
+		"sum without field":     each(groups, `{"$sum":"event.l"}`),
+		"sum of a lookup":       `{` + names + `,` + find + `,"require":{"c":{"$equal":[{"$sum":"l.b.c"},"2"]}}}`,
+		"record nothing":        records(`[]`),
+		"record not an array":   records(`{"__eventType":"F"}`),
+		"record without type":   records(`[{"a":1}]`),
+		"record empty type":     records(`[{"__eventType":""}]`),
+		"record computed type":  records(`[{"__eventType":{"$":"event.type"}}]`),
+		"record system type":    records(`[{"__eventType":"$RuleRetired","rule":"r"}]`),
+		"record the request":    records(`[{"__eventType":"E"}]`),
+		"record reserved field": records(`[{"__eventType":"F","__writeId":1}]`),
+		"record empty field":    records(`[{"__eventType":"F","":1}]`),
+		"record condition":      records(`[{"__eventType":"F","a":{"$equal":[1,1]}}]`),
+		"record null":           records(`[{"__eventType":"F","a":null}]`),
+		"record unknown lookup": records(`[{"__eventType":"F","a":{"$":"l.a"}}]`),
+		"record repeated field": records(`[{"__eventType":"F","a":1,"a":2}]`),
+		"require nothing":       `{` + names + `,"require":{}}`,
+		"require a list":        `{` + names + `,"require":[{"$equal":[1,1]}]}`,
+		"require without name":  `{` + names + `,"require":{"":{"$equal":[1,1]}}}`,
+		"require name twice":    `{` + names + `,"require":{"c":{"$equal":[1,1]},"c":{"$equal":[1,1]}}}`,
+		"require value":         requires(`{"$":"event.a"}`),
+		"require constant":      requires(`true`),
+		"no operator":           requires(`{}`),
+		"two operators":         requires(`{"$equal":[1,1],"$at_most":[1,1]}`),
+		"unknown operator":      requires(`{"$greater":[1,1]}`),
+		"earlier reference":     requires(`{"$equal":[{"$event":"a"},1]}`),
+		"one operand":           requires(`{"$equal":[1]}`),
+		"three operands":        requires(`{"$equal":[1,1,1]}`),
+		"operands not an array": requires(`{"$equal":1}`),
+		"equal conditions":      requires(`{"$equal":[{"$equal":[1,1]},true]}`),
+		"order words":           requires(`{"$at_most":["a",2]}`),
+		"order true":            requires(`{"$at_most":[true,2]}`),
+		"add condition":         requires(`{"$equal":[{"$add":[{"$equal":[1,1]},1]},1]}`),
+		"decimal constant":      requires(`{"$less_than":[1.5,2]}`),
+		"not a value":           requires(`{"$not":{"$":"event.a"}}`),
+		"not an array":          requires(`{"$not":[{"$equal":[1,1]}]}`),
+		"any of nothing":        requires(`{"$any":[]}`),
+		"any value":             requires(`{"$any":[1]}`),
+		"reference no field":    requires(`{"$equal":[{"$":"event"},1]}`),
+		"reference empty field": requires(`{"$equal":[{"$":"event."},1]}`),
+		"found reserved":        `{` + names + `,` + find + `,"require":{"c":{"$equal":[{"$":"l.__writeId"},1]}}}`,
+		"nested too deep":       requires(strings.Repeat(`{"$not":`, 20) + `{"$equal":[1,1]}` + strings.Repeat(`}`, 20)),
 	} {
 		_, err := Parse(definition)
 		require.Error(t, err, name)
 	}
 }
 
+func TestEventTypeLists(t *testing.T) {
+	parse := func(criteria string) *Rule {
+		rule, err := Parse(`{"rule":"r","on":"E","find":{"l":[` + criteria + `]},"require":{"c":{"$equal":[{"$":"l.x"},1]}}}`)
+		require.NoError(t, err)
+		return rule
+	}
+	require.Equal(t,
+		parse(`{"__eventType":"A","x":{"$":"event.x"}},{"__eventType":"B","x":{"$":"event.x"}},{"y":1}`),
+		parse(`{"x":{"$":"event.x"},"__eventType":["A","B"]},{"y":1}`))
+	require.Equal(t, parse(`{"__eventType":"A"}`), parse(`{"__eventType":["A"]}`))
+}
+
+// observe feeds events to a dry run, whose keys must all be __eventType.
+func observe(t *testing.T, run *DryRun, events history) DryRunResult {
+	t.Helper()
+	for i, e := range events {
+		values := make([]DryRunValue, len(run.Keys()))
+		for j, key := range run.Keys() {
+			require.Equal(t, eventTypeKey, key)
+			values[j] = DryRunValue{Text: e.eventType, Found: true}
+		}
+		require.NoError(t, run.Observe(DryRunEvent{Position: orisun.Position{PreparePosition: int64(i)}, EventType: e.eventType, Data: e.data, DateCreated: now, Values: values}))
+	}
+	return run.Result()
+}
+
 func TestDryRunNamesUnseenFields(t *testing.T) {
-	run, err := NewDryRun(`{"rule":"r","on":"E","latest":{"l":[{"__eventType":"L"}],"never":[{"__eventType":"Never"}]},
-		"compute":{"n":{"$latest":"l.n"}},
-		"require":[{"$not":{"$equal":[{"$latest":"l.typo"},{"$event":"typo"}]}},{"$not":{"$equal":[{"$latest":"never.x"},{"$event":"n"}]}},
-		           {"$not":{"$equal":[{"$event":"a"},{"$latest":"l.__eventType"}]}}]}`, 1)
+	run, err := NewDryRun(`{"rule":"r","on":"E","each":{"x":{"in":"event.items"}},"find":{"l":[{"__eventType":"L"}],"never":[{"__eventType":"Never"}]},
+		"require":{"a":{"$not":{"$equal":[{"$":"l.typo"},{"$":"event.typo"}]}},"b":{"$not":{"$equal":[{"$":"never.x"},{"$":"x.typo"}]}},
+		           "c":{"$not":{"$equal":[{"$":"event.a"},{"$":"l.__eventType"}]}},"d":{"$less_than":[{"$":"x.n"},{"$":"l.n"}]}}}`, 1)
 	require.NoError(t, err)
 	require.True(t, run.NeedsAllData())
 	require.Empty(t, run.Result().UnseenFields, "an empty history says nothing")
-	for i, e := range (history{{"L", `{"n":1}`}, {"E", `{"a":1}`}}) {
-		values := make([]DryRunValue, len(run.Keys()))
-		for j := range values {
-			values[j] = DryRunValue{Text: e.eventType, Found: true} // every key is __eventType
-		}
-		require.NoError(t, run.Observe(DryRunEvent{orisun.Position{PreparePosition: int64(i)}, e.eventType, e.data, "", values}))
-	}
-	result := run.Result()
+	result := observe(t, run, history{{"L", `{"n":2}`}, {"E", `{"a":1,"items":[{"n":1}]}`}})
 	require.Zero(t, result.Rejected)
-	require.Equal(t, []string{"l.typo", "typo"}, result.UnseenFields)
+	require.Equal(t, []string{"l.typo", "event.typo", "x.typo"}, result.UnseenFields)
+}
+
+func TestDryRunFindsRepeatedIDs(t *testing.T) {
+	run, err := NewDryRun(`{"rule":"r","on":"E","id":"id"}`, 5)
+	require.NoError(t, err)
+	result := observe(t, run, history{{"E", `{"id":"a"}`}, {"E", `{"id":1}`}, {"E", `{"id":"1"}`}, {"E", `{}`}, {"E", `{"id":"b"}`}})
+	require.Equal(t, 5, result.Evaluated)
+	require.Equal(t, 2, result.Rejected)
+	require.Contains(t, result.Violations[0].Reason, `id "1" is already used at position (0, 1)`)
+	require.Contains(t, result.Violations[1].Reason, "is missing")
 }

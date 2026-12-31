@@ -24,6 +24,9 @@ func prepareEventRow(event eventstore.PreparedEvent) preparedEventRow {
 	row := preparedEventRow{eventType: event.EventType, data: event.DataJSON}
 	row.metadata, row.err = compactMetadata(event.MetadataJSON)
 	if row.err == nil {
+		row.err = rules.ValidateMetadata(row.metadata)
+	}
+	if row.err == nil {
 		row.err = eventdata.ValidateObject(event.DataJSON)
 	}
 	if row.err == nil {

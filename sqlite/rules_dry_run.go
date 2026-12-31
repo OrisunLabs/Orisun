@@ -46,11 +46,11 @@ func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition s
 				values[i] = rules.DryRunValue{Text: stmt.ColumnText(column), Found: !stmt.ColumnIsNull(column)}
 			}
 			return run.Observe(rules.DryRunEvent{
-				Position:  orisun.Position{CommitPosition: stmt.ColumnInt64(0), PreparePosition: stmt.ColumnInt64(1)},
-				EventType: stmt.ColumnText(2),
-				Data:      stmt.ColumnText(3),
-				EmittedBy: stmt.ColumnText(4),
-				Values:    values,
+				Position:    orisun.Position{CommitPosition: stmt.ColumnInt64(0), PreparePosition: stmt.ColumnInt64(1)},
+				EventType:   stmt.ColumnText(2),
+				Data:        stmt.ColumnText(3),
+				DateCreated: stmt.ColumnText(4),
+				Values:      values,
 			})
 		},
 	})
@@ -80,7 +80,7 @@ func dryRunQuery(run *rules.DryRun) (string, error) {
 		}
 	}
 	var query strings.Builder
-	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN ?2 OR event_type = ?1 THEN data END, metadata ->> '$.\"$emitted_by\".rule'")
+	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN ?2 OR event_type = ?1 THEN data END, date_created")
 	for _, key := range run.Keys() {
 		query.WriteString(", " + sqliteJSONScalarTextExpr(key))
 	}

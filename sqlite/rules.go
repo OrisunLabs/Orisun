@@ -1,7 +1,9 @@
 package sqlite
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/orisun"
@@ -31,8 +33,8 @@ func loadActiveRules(conn *sqlite.Conn) (*rules.Set, error) {
 	return (*rules.Set)(nil).With(changes...), nil
 }
 
-// findForRules answers rule lookups from the writer's current state: history,
-// earlier accepted requests, and earlier events of the save being written.
+// findForRules answers rule lookups from the writer's current state: history and
+// earlier accepted saves of the same group.
 func findForRules(conn *sqlite.Conn) rules.Find {
 	return func(criteria []orisun.ReadCriterion) (*rules.FoundEvent, error) {
 		commit, prepare, err := latestCriteriaPosition(conn, criteria)
@@ -40,10 +42,10 @@ func findForRules(conn *sqlite.Conn) rules.Find {
 			return nil, err
 		}
 		found := &rules.FoundEvent{Position: orisun.Position{CommitPosition: commit, PreparePosition: prepare}}
-		err = sqlitex.Execute(conn, "SELECT event_type, data FROM orisun_es_event WHERE global_id = ?1", &sqlitex.ExecOptions{
+		err = sqlitex.Execute(conn, "SELECT event_type, data, date_created FROM orisun_es_event WHERE global_id = ?1", &sqlitex.ExecOptions{
 			Args: []any{prepare},
 			ResultFunc: func(stmt *sqlite.Stmt) error {
-				found.EventType, found.Data = stmt.ColumnText(0), stmt.ColumnText(1)
+				found.EventType, found.Data, found.DateCreated = stmt.ColumnText(0), stmt.ColumnText(1), stmt.ColumnText(2)
 				return nil
 			},
 		})
@@ -52,6 +54,44 @@ func findForRules(conn *sqlite.Conn) rules.Find {
 		}
 		return found, nil
 	}
+}
+
+// savedEvents returns a function that reads whole saves, given the position of
+// any of their events.
+func savedEvents(conn *sqlite.Conn) func(orisun.Position) ([]rules.SavedEvent, error) {
+	return func(position orisun.Position) (events []rules.SavedEvent, err error) {
+		// The commit position is that of the save's last event, and a save's events
+		// are adjacent, so this reads one more row than it needs.
+		stmt, err := conn.Prepare("SELECT transaction_id, event_type, data, metadata FROM orisun_es_event WHERE global_id <= ?1 ORDER BY global_id DESC")
+		if err != nil {
+			return nil, err
+		}
+		defer func() { err = errors.Join(err, stmt.Reset(), stmt.ClearBindings()) }()
+		stmt.BindInt64(1, position.CommitPosition)
+		for {
+			found, err := stmt.Step()
+			if err != nil {
+				return nil, fmt.Errorf("read an earlier save: %w", err)
+			}
+			if !found || stmt.ColumnInt64(0) != position.CommitPosition {
+				slices.Reverse(events)
+				return events, nil
+			}
+			events = append(events, rules.SavedEvent{EventType: stmt.ColumnText(1), Data: stmt.ColumnText(2), Metadata: stmt.ColumnText(3)})
+		}
+	}
+}
+
+// requestsOf fails for an event that could not be prepared.
+func requestsOf(events []preparedEventRow) ([]rules.Request, error) {
+	requests := make([]rules.Request, len(events))
+	for i := range events {
+		if events[i].err != nil {
+			return nil, events[i].err
+		}
+		requests[i] = rules.Request{EventType: events[i].eventType, Data: events[i].data, Change: events[i].ruleChange}
+	}
+	return requests, nil
 }
 
 // ruleChangeOf parses a rule event before writer ownership. Other events have

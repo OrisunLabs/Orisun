@@ -172,18 +172,18 @@ func prepare(eventType string, data any) (orisun.PreparedEvent, error) {
 // index must be. $IndexDefined also accepts an index with no events. It may
 // follow $IndexFailed, which is how a failed build is retried.
 var transitions = []struct {
-	rule, on string
-	after    []string
+	rule, on, law string
+	after         []string
 }{
-	{"index-defined-once", orisun.IndexDefinedEventType,
+	{"index-defined-once", orisun.IndexDefinedEventType, "no index with this name is building or ready",
 		[]string{orisun.IndexFailedEventType, orisun.IndexDropRequestedEventType, orisun.IndexDroppedEventType}},
-	{"index-ready-after-defined", orisun.IndexReadyEventType,
+	{"index-ready-after-defined", orisun.IndexReadyEventType, "the index is building",
 		[]string{orisun.IndexDefinedEventType}},
-	{"index-failed-after-defined-or-ready", orisun.IndexFailedEventType,
+	{"index-failed-after-defined-or-ready", orisun.IndexFailedEventType, "the index is building or ready",
 		[]string{orisun.IndexDefinedEventType, orisun.IndexReadyEventType}},
-	{"index-drop-requested-after-defined", orisun.IndexDropRequestedEventType,
+	{"index-drop-requested-after-defined", orisun.IndexDropRequestedEventType, "the index exists and is not being dropped",
 		[]string{orisun.IndexDefinedEventType, orisun.IndexReadyEventType, orisun.IndexFailedEventType}},
-	{"index-dropped-after-requested", orisun.IndexDroppedEventType,
+	{"index-dropped-after-requested", orisun.IndexDroppedEventType, "the index is being dropped",
 		[]string{orisun.IndexDropRequestedEventType}},
 }
 
@@ -192,7 +192,7 @@ var transitions = []struct {
 // which holds for every writer.
 func Rules() (orisun.PreparedEventBatch, error) {
 	type object = map[string]any
-	latest := []object{{orisun.EventTypeKey: eventTypes, "index": object{"$event": "index"}}}
+	lookup := []object{{orisun.EventTypeKey: eventTypes, "index": object{"$": "event.index"}}}
 	var batch orisun.PreparedEventBatch
 	for _, transition := range transitions {
 		// Forbidding what may not come before also accepts an index with no
@@ -201,7 +201,7 @@ func Rules() (orisun.PreparedEventBatch, error) {
 		var isListed []object
 		for _, eventType := range eventTypes {
 			if slices.Contains(transition.after, eventType) != first {
-				isListed = append(isListed, object{"$equal": []any{object{"$latest": "index." + orisun.EventTypeKey}, eventType}})
+				isListed = append(isListed, object{"$equal": []any{object{"$": "latest." + orisun.EventTypeKey}, eventType}})
 			}
 		}
 		condition := object{"$any": isListed}
@@ -210,8 +210,8 @@ func Rules() (orisun.PreparedEventBatch, error) {
 		}
 		event, err := prepare(rules.DefinedEventType, object{
 			"rule": transition.rule, "on": transition.on,
-			"latest":  object{"index": latest},
-			"require": []object{condition},
+			"find":    object{"latest": lookup},
+			"require": object{transition.law: condition},
 		})
 		if err != nil {
 			return nil, err
