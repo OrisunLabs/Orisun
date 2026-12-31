@@ -26,6 +26,7 @@ type Store struct {
 
 	indexManager    orisun.BoundaryIndexManager
 	dryRunRule      rules.DryRunner
+	storageClosed   <-chan struct{}
 	adminBoundary   string
 	boundaryEvents  *eventstoreadapter.Adapter
 	cancel          context.CancelFunc
@@ -57,7 +58,7 @@ func WithJetStream(js jetstream.JetStream) StartOption {
 	}
 }
 
-func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...StartOption) (*Store, error) {
+func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...StartOption) (_ *Store, err error) {
 	config.Backend.Type = "sqlite"
 	if config.Nats.Cluster.Enabled {
 		return nil, fmt.Errorf("embedded sqlite does not support NATS clustering")
@@ -90,6 +91,14 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		natsRuntime.Close()
 		return nil, err
 	}
+
+	// Every failure below cancels runCtx. Wait for the files to close, so that
+	// the caller can start again on the same directory.
+	defer func() {
+		if err != nil {
+			<-runtime.Closed
+		}
+	}()
 
 	store, err := orisun.NewOrisunServer(runCtx, runtime.SaveEvents, runtime.GetEvents, runtime.LockProvider, js, logger)
 	if err != nil {
@@ -193,6 +202,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		OrisunServer:    store,
 		indexManager:    runtime.AdminDB,
 		dryRunRule:      runtime.DryRunRule,
+		storageClosed:   runtime.Closed,
 		adminBoundary:   config.Admin.Boundary,
 		boundaryEvents:  boundaryEvents,
 		cancel:          cancel,
@@ -282,6 +292,8 @@ func (s *Store) JetStream() jetstream.JetStream {
 	return s.natsRuntime.JetStream
 }
 
+// Close stops the store and returns once its files are closed, after which
+// another store may open the same directory.
 func (s *Store) Close() {
 	if s == nil {
 		return
@@ -297,5 +309,8 @@ func (s *Store) Close() {
 	}
 	if s.natsRuntime != nil {
 		s.natsRuntime.Close()
+	}
+	if s.storageClosed != nil {
+		<-s.storageClosed
 	}
 }

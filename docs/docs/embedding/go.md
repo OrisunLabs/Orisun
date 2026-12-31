@@ -106,6 +106,12 @@ store, err := embeddedsqlite.Start(
 
 SQLite remains single-node only. Keep `cfg.Nats.Cluster.Enabled = false`.
 
+One store at a time can use a SQLite directory. While it runs, `Start` returns
+`ErrDirectoryInUse` from `github.com/OrisunLabs/Orisun/sqlite` for any other
+store on that directory, in this process or another. An application that runs
+several worker processes needs one process that owns the store, or the PostgreSQL
+backend. After `Close` returns, the directory can be opened again.
+
 ## Embedded boundary management
 
 The examples below use:

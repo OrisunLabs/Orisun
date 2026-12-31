@@ -1218,6 +1218,9 @@ type DatabaseRuntime struct {
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
 	DryRunRule        rules.DryRunner
+	// Closed is closed once the runtime's context has ended and every file is
+	// closed. Only then can another runtime open the same directory.
+	Closed <-chan struct{}
 }
 
 func InitializeSqliteDatabaseRuntimeWithLockProvider(
@@ -1226,18 +1229,29 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	adminCfg config.AdminConfig,
 	lockProvider eventstore.LockProvider,
 	logger logging.Logger,
-) (*DatabaseRuntime, error) {
+) (_ *DatabaseRuntime, err error) {
 	if !sqliteCfg.InMemory && sqliteCfg.Dir == "" {
 		return nil, errors.New("sqlite dir is empty")
 	}
 	if lockProvider == nil {
 		return nil, errors.New("sqlite lock provider is nil")
 	}
+	unlock := func() {}
 	if !sqliteCfg.InMemory {
 		if err := os.MkdirAll(sqliteCfg.Dir, 0o755); err != nil {
 			return nil, fmt.Errorf("create sqlite dir: %w", err)
 		}
+		lock, err := lockDirectory(sqliteCfg.Dir)
+		if err != nil {
+			return nil, err
+		}
+		unlock = func() { _ = lock.Close() }
 	}
+	defer func() {
+		if err != nil {
+			unlock()
+		}
+	}()
 
 	adminBoundary := adminCfg.Boundary
 	if err := validateIdentifier(adminBoundary); err != nil {
@@ -1268,7 +1282,9 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	admin := newSqliteAdminDBWithRegistry(registry, adminCfg.Boundary, logger)
 	provisioner := NewSqliteBoundaryProvisioner(sqliteCfg, adminCfg, registry, saver)
 
+	closed := make(chan struct{})
 	go func() {
+		defer close(closed)
 		<-ctx.Done()
 		// Stop the group-commit workers before the pools close so no flush
 		// runs against a closed pool.
@@ -1276,6 +1292,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		eventPools, metadataPools := registry.snapshots()
 		closeAll(eventPools)
 		closeAll(metadataPools)
+		unlock()
 	}()
 
 	return &DatabaseRuntime{
@@ -1284,6 +1301,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		ProvisionBoundary: provisioner.ProvisionBoundary,
 		InstallBoundary:   provisioner.InstallBoundary,
 		DryRunRule:        getter.DryRunRule,
+		Closed:            closed,
 	}, nil
 }
 

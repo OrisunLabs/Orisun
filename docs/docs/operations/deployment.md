@@ -94,6 +94,7 @@ thousands of events per second on their stated machine and workload; those
 historical measurements are not a capacity guarantee for this release. Before adding infrastructure:
 
 - batch writes, because the per-transaction cost dominates the per-event cost
+- give each server its own `ORISUN_SQLITE_DIR`: a server locks the directory through `orisun.lock` while it runs, and a second one refuses to start. The lock ends with the process, so never delete the file
 - keep `ORISUN_SQLITE_DIR` on local NVMe, never on NFS or other network filesystems (file locking is unreliable there)
 - raise `LimitNOFILE` and give the node enough memory for the page cache
 
