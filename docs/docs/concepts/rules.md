@@ -153,7 +153,8 @@ As soon as a rule that records `Enrolled` is saved, every caller that still save
 - The name in `each` is the current item.
 
 `__eventType` and `__dateCreated` can be read from any event. All events of one
-save share a `__dateCreated`, which the server sets.
+save share a `__dateCreated`, which Orisun sets. An embedding application can
+[supply the clock](../embedding/go.md#supplying-the-clock).
 
 ### Lookups
 

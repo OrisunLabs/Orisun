@@ -300,6 +300,8 @@ type SqliteSaveEvents struct {
 	registry *BoundaryRegistry
 	logger   logging.Logger
 	notifier *eventstore.CommitNotifier
+	// now dates every save. It is set before the first one.
+	now func() time.Time
 
 	gc *groupcommit.Coordinator[preparedSQLiteSave, sqliteSaveResult]
 
@@ -357,7 +359,7 @@ func newSqliteSaveEventsWithRegistry(
 	if err != nil {
 		return nil, err
 	}
-	s := &SqliteSaveEvents{registry: registry, logger: logger}
+	s := &SqliteSaveEvents{registry: registry, logger: logger, now: time.Now}
 	s.initGroupCommit(gcCfg)
 	return s, nil
 }
@@ -394,7 +396,7 @@ func (s *SqliteSaveEvents) saveEventsOnConn(
 	if err != nil {
 		return "", 0, nil, asSaveError(err)
 	}
-	dateCreated := storedTime(time.Now())
+	dateCreated := storedTime(s.now())
 	facts, err := active.Answer(requests, dateCreated, findForRules(conn))
 	if err != nil {
 		return "", 0, nil, asSaveError(err)
@@ -1082,13 +1084,36 @@ type DatabaseRuntime struct {
 	Closed <-chan struct{}
 }
 
+// RuntimeOption adjusts a DatabaseRuntime.
+type RuntimeOption func(*runtimeOptions)
+
+type runtimeOptions struct {
+	now func() time.Time
+}
+
+// WithClock makes now the source of every stored event's date, which rules read
+// as __dateCreated. Positions still define the order of events. Saves call now
+// concurrently. A nil now keeps the default, the system time.
+func WithClock(now func() time.Time) RuntimeOption {
+	return func(o *runtimeOptions) {
+		if now != nil {
+			o.now = now
+		}
+	}
+}
+
 func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	ctx context.Context,
 	sqliteCfg config.SqliteConfig,
 	adminCfg config.AdminConfig,
 	lockProvider eventstore.LockProvider,
 	logger logging.Logger,
+	opts ...RuntimeOption,
 ) (_ *DatabaseRuntime, err error) {
+	options := runtimeOptions{now: time.Now}
+	for _, apply := range opts {
+		apply(&options)
+	}
 	if !sqliteCfg.InMemory && sqliteCfg.Dir == "" {
 		return nil, errors.New("sqlite dir is empty")
 	}
@@ -1116,7 +1141,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	if err := validateIdentifier(adminBoundary); err != nil {
 		return nil, fmt.Errorf("invalid admin boundary %q: %w", adminBoundary, err)
 	}
-	bp, err := OpenBoundaryPoolsWithConfig(ctx, sqliteCfg, adminBoundary)
+	bp, err := openEventPools(ctx, sqliteCfg, adminBoundary, options.now)
 	if err != nil {
 		return nil, err
 	}
@@ -1137,6 +1162,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		return nil, fmt.Errorf("init sqlite saver: %w", err)
 	}
 	saver.notifier = notifier
+	saver.now = options.now
 	getter := newSqliteGetEventsWithRegistry(registry, logger)
 	admin := newSqliteAdminDBWithRegistry(registry, adminCfg.Boundary, logger)
 	provisioner := NewSqliteBoundaryProvisioner(sqliteCfg, adminCfg, registry, saver)

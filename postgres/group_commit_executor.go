@@ -123,7 +123,7 @@ func (s *PostgresSaveEvents) executeRequests(
 	if s.logger.IsDebugEnabled() {
 		s.logger.Debugf("postgres group commit: boundary=%s requests=%d", boundary, len(requests))
 	}
-	return s.writeRequests(ctx, s.db, entry, payloads, plan, active, nil)
+	return s.writeRequests(ctx, s.db, entry, payloads, plan, active, s.now.created())
 }
 
 type querier interface {

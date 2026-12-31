@@ -15,12 +15,13 @@ import (
 var accountFreezeRules = []string{
 	`{"rule":"freeze-account","on":"FreezeCustomerAccount","id":"customerAccountFrozenId","find":{
 	    "account":[{"__eventType":"CustomerAccountOpened","customerAccountOpenedId":{"$":"event.customerAccountOpenedId"}}],
-	    "change":[{"__eventType":["CustomerAccountFrozen","CustomerAccountUnfrozen","CustomerAccountClosed"],
-	               "scopes.customerAccountOpenedId":{"$":"event.customerAccountOpenedId"}}]},
+	    "change":[{"__eventType":["CustomerAccountFrozen","CustomerAccountUnfrozen"],
+	               "scopes.customerAccountOpenedId":{"$":"event.customerAccountOpenedId"}}],
+	    "closure":[{"__eventType":"CustomerAccountClosed","scopes.customerAccountOpenedId":{"$":"event.customerAccountOpenedId"}}]},
 	  "require":{
 	    "effect is known":{"$any":[{"$equal":[{"$":"event.effect"},"debit_block"]},{"$equal":[{"$":"event.effect"},"full_block"]}]},
 	    "account exists":{"$equal":[{"$":"account.customerAccountOpenedId"},{"$":"event.customerAccountOpenedId"}]},
-	    "account is not closed":{"$not":{"$equal":[{"$":"change.__eventType"},"CustomerAccountClosed"]}},
+	    "account is not closed":{"$not":{"$equal":[{"$":"closure.__eventType"},"CustomerAccountClosed"]}},
 	    "account is not frozen":{"$not":{"$equal":[{"$":"change.__eventType"},"CustomerAccountFrozen"]}}},
 	  "record":[{"__eventType":"CustomerAccountFrozen","customerAccountFrozenId":{"$":"event.customerAccountFrozenId"},"effect":{"$":"event.effect"},
 	    "reason":{"$":"event.reason"},"frozenBy":{"$":"event.staff"},"frozenAt":{"$":"event.__dateCreated"},"scopes.customerAccountOpenedId":{"$":"event.customerAccountOpenedId"}}]}`,
@@ -72,6 +73,9 @@ func TestAccountFreezeApplication(t *testing.T) {
 	h.accept(freeze("f4", account, "full_block"))
 
 	h.accept(ruleEvent("CustomerAccountClosed", fmt.Sprintf(`{"customerAccountClosedId":"c1","scopes.customerAccountOpenedId":%q}`, other)))
+	h.rejected(h.save(freeze("f5", other, "full_block")), "account is not closed")
+	// An account can be closed while frozen, and unfrozen after that.
+	h.accept(unfreeze("u3", "f3"))
 	h.rejected(h.save(freeze("f5", other, "full_block")), "account is not closed")
 	for _, rule := range accountFreezeRules {
 		require.Empty(t, h.dryRun(rule, 10).Violations)

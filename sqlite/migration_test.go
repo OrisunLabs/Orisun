@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 
@@ -126,7 +127,7 @@ func TestStorageRejectsOlderFormatsWithoutChangingData(t *testing.T) {
 
 func TestSchemaInitializationFailureRollsBack(t *testing.T) {
 	conn := openMigrationTestConn(t, filepath.Join(t.TempDir(), "failed.db"))
-	if err := initializeSchema(conn, "CREATE TABLE example(id INTEGER); INVALID SQL;", eventSchemaVersion); err == nil {
+	if err := initializeSchema(conn, "CREATE TABLE example(id INTEGER); INVALID SQL;", eventSchemaVersion, time.Now); err == nil {
 		t.Fatal("expected failure")
 	}
 	if got := connSchemaVersion(t, conn); got != 0 {

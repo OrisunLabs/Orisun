@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/groupcommit"
 
@@ -60,6 +61,7 @@ type PostgresSaveEvents struct {
 	gc            *groupcommit.Coordinator[preparedPostgresSave, postgresSaveResult]
 	notifier      *eventstore.CommitNotifier
 	testFlushHook func(int)
+	now           clock // set before the first save
 
 	rulesMu sync.Mutex
 	rules   map[string]activeRules
@@ -479,13 +481,48 @@ type DatabaseRuntime struct {
 	Indexes           indexing.Physical
 }
 
+// RuntimeOption adjusts a DatabaseRuntime.
+type RuntimeOption func(*runtimeOptions)
+
+type runtimeOptions struct {
+	now clock
+}
+
+// WithClock makes now the source of every stored event's date, which rules read
+// as __dateCreated. Positions still define the order of events. Saves call now
+// concurrently. A nil now keeps the default, the database's time.
+func WithClock(now func() time.Time) RuntimeOption {
+	return func(o *runtimeOptions) {
+		o.now = now
+	}
+}
+
+// clock dates the events of one transaction. A nil clock leaves that to the
+// database, whose time all nodes share.
+type clock func() time.Time
+
+// created is the text of date_created, or nil for the database's time. Readers
+// get microseconds, so rules must not see more.
+func (c clock) created() *string {
+	if c == nil {
+		return nil
+	}
+	created := c().UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+	return &created
+}
+
 func InitializePostgresDatabaseRuntime(
 	ctx context.Context,
 	postgresDBConfig config.PostgresDBConfig,
 	adminConfig config.AdminConfig,
 	js jetstream.JetStream,
 	logger logging.Logger,
+	opts ...RuntimeOption,
 ) *DatabaseRuntime {
+	options := runtimeOptions{}
+	for _, apply := range opts {
+		apply(&options)
+	}
 	// Create database connection string
 	connStr := fmt.Sprintf(
 		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
@@ -578,7 +615,7 @@ func InitializePostgresDatabaseRuntime(
 	// Initialize tables for each boundary
 	for boundary, mapping := range postgesBoundarySchemaMappings {
 		// Use write pool for database migrations (schema changes)
-		if err = RunDbScripts(writeDB, boundary, mapping.Schema, ctx); err != nil {
+		if err = runDbScripts(writeDB, boundary, mapping.Schema, ctx, options.now); err != nil {
 			logger.Fatalf("Failed to run database migrations for boundary %s in schema %s: %v", boundary, mapping.Schema, err)
 		}
 
@@ -603,6 +640,7 @@ func InitializePostgresDatabaseRuntime(
 	}
 	notifier := eventstore.NewCommitNotifier(0)
 	saveEvents.notifier = notifier
+	saveEvents.now = options.now
 	getEvents := NewPostgresGetEventsWithRegistry(readDB, logger, boundaryRegistry)
 	lockProvider, err := eventstore.NewJetStreamLockProvider(ctx, js, logger)
 	if err != nil {
@@ -618,7 +656,9 @@ func InitializePostgresDatabaseRuntime(
 		boundaryRegistry,
 	)
 
-	provisioner := NewPostgresBoundaryProvisioner(writeDB, boundaryRegistry)
+	provisioner := newPostgresBoundaryProvisioner(boundaryRegistry, func(ctx context.Context, boundary, schema string) error {
+		return runDbScripts(writeDB, boundary, schema, ctx, options.now)
+	})
 
 	return &DatabaseRuntime{
 		SaveEvents:        saveEvents,

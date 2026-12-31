@@ -75,7 +75,7 @@ func requireBoundaryStorage(ctx context.Context, tx *sql.Tx, schema, boundary st
 // makes it usable, so no save can ever precede them. An upgraded log also takes
 // over the definitions that earlier releases kept in a table of their own. It
 // records what the database holds and builds nothing.
-func saveFirstEvents(ctx context.Context, tx *sql.Tx, schema, boundary string) error {
+func saveFirstEvents(ctx context.Context, tx *sql.Tx, schema, boundary string, created *string) error {
 	// Positions may only be drawn under the write lock.
 	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", schema+"."+boundary+"::position_draw"); err != nil {
 		return err
@@ -115,8 +115,8 @@ func saveFirstEvents(ctx context.Context, tx *sql.Tx, schema, boundary string) e
 )
 INSERT INTO `+event+` (global_id, transaction_id, write_id, date_created, event_type, metadata, data)
 SELECT position + ordinality, position + jsonb_array_length($1::JSONB) + 1, position + jsonb_array_length($1::JSONB),
-       orisun_date_created(statement_timestamp()), item ->> 'event_type', item -> 'metadata', item -> 'data'
-FROM tail, jsonb_array_elements($1::JSONB) WITH ORDINALITY AS events(item, ordinality)`, string(encoded)); err != nil {
+       COALESCE($2, orisun_date_created(statement_timestamp())), item ->> 'event_type', item -> 'metadata', item -> 'data'
+FROM tail, jsonb_array_elements($1::JSONB) WITH ORDINALITY AS events(item, ordinality)`, string(encoded), created); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, "DROP TABLE IF EXISTS "+metadata)

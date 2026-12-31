@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"time"
 
 	boundarycatalog "github.com/OrisunLabs/Orisun/admin/slices/boundary_catalog"
 	boundaryprovisioning "github.com/OrisunLabs/Orisun/admin/slices/boundary_provisioning"
@@ -39,6 +40,14 @@ type StartOption func(*startOptions)
 
 type startOptions struct {
 	natsOptions []natsruntime.Option
+	now         func() time.Time
+}
+
+// WithClock makes now the source of every stored event's date, which rules read
+// as __dateCreated. Positions still define the order of events. Saves call now
+// concurrently. The default is the database's time.
+func WithClock(now func() time.Time) StartOption {
+	return func(o *startOptions) { o.now = now }
 }
 
 func WithNATSURL(url string, opts ...natsgo.Option) StartOption {
@@ -74,7 +83,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		return nil, err
 	}
 	js := natsRuntime.JetStream
-	database := pg.InitializePostgresDatabaseRuntime(runCtx, config.Postgres, config.Admin, js, logger)
+	database := pg.InitializePostgresDatabaseRuntime(runCtx, config.Postgres, config.Admin, js, logger, pg.WithClock(startOpts.now))
 	saveEvents := database.SaveEvents
 	getEvents := database.GetEvents
 	lockProvider := database.LockProvider

@@ -68,6 +68,9 @@ func (s *PostgresSaveEvents) executeRuledRequests(
 		stored: make(map[string]*rules.FoundEvent),
 		saves:  make(map[int64][]rules.SavedEvent),
 	}
+	if created := s.now.created(); created != nil {
+		w.created = *created
+	}
 	sent := make([][]rules.Request, len(requests))
 	for i, request := range requests {
 		if sent[i], err = ruleRequests(request.events); err != nil {
@@ -204,7 +207,8 @@ func (w *ruledWrite) read(criteria map[string]eventstore.ReadCriterion, expected
 		case id < 0:
 			return true, nil
 		case id == 0:
-			// Later reads must not move a time that rules have seen.
+			// Later reads must not move a time that rules have seen, and a
+			// supplied clock overrides the database's.
 			w.created = cmp.Or(w.created, created.String)
 			if len(w.accepted) == 0 {
 				w.tail = position.Int64

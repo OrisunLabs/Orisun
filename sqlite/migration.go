@@ -66,7 +66,10 @@ CREATE TABLE IF NOT EXISTS projector_checkpoint (
 );
 `
 
-func applyMigrations(conn *sqlite.Conn) (err error) {
+func applyMigrations(conn *sqlite.Conn) error { return applyMigrationsAt(conn, time.Now) }
+
+// applyMigrationsAt dates the events that it adds to the log with now.
+func applyMigrationsAt(conn *sqlite.Conn, now func() time.Time) (err error) {
 	version, err := schemaVersion(conn)
 	if err != nil {
 		return err
@@ -82,7 +85,7 @@ func applyMigrations(conn *sqlite.Conn) (err error) {
 			}
 		}()
 	}
-	return initializeSchema(conn, eventDDL, eventSchemaVersion)
+	return initializeSchema(conn, eventDDL, eventSchemaVersion, now)
 }
 
 func eventUpgradePending(version int) bool {
@@ -110,11 +113,11 @@ func spillTempStoreToFile(conn *sqlite.Conn) (func() error, error) {
 }
 
 func applyMetadataMigrations(conn *sqlite.Conn) error {
-	return initializeSchema(conn, metadataDDL, metadataSchemaVersion)
+	return initializeSchema(conn, metadataDDL, metadataSchemaVersion, time.Now)
 }
 
 // Upgrade supported storage schemas in one savepoint, so failure keeps the old format.
-func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) {
+func initializeSchema(conn *sqlite.Conn, ddl string, supported int, now func() time.Time) (err error) {
 	release := sqlitex.Save(conn)
 	defer release(&err)
 	version, err := schemaVersion(conn)
@@ -131,7 +134,7 @@ func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) 
 		if err := refuseReservedEventTypes(conn); err != nil {
 			return fmt.Errorf("upgrade event storage: %w", err)
 		}
-		if err := moveIndexesIntoLog(conn); err != nil {
+		if err := moveIndexesIntoLog(conn, now); err != nil {
 			return fmt.Errorf("upgrade event storage: %w", err)
 		}
 		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
@@ -159,7 +162,7 @@ DELETE FROM events_count;`, nil); err != nil {
 		return err
 	}
 	if supported == eventSchemaVersion {
-		if err := saveFirstEvents(conn, nil); err != nil {
+		if err := saveFirstEvents(conn, nil, now); err != nil {
 			return err
 		}
 	}
@@ -168,7 +171,7 @@ DELETE FROM events_count;`, nil); err != nil {
 
 // saveFirstEvents puts the index rules into the log in the transaction that
 // makes it usable, so no save can ever precede them.
-func saveFirstEvents(conn *sqlite.Conn, existing []eventstore.BoundaryIndex) error {
+func saveFirstEvents(conn *sqlite.Conn, existing []eventstore.BoundaryIndex, now func() time.Time) error {
 	events, err := indexing.FirstEvents(existing)
 	if err != nil {
 		return err
@@ -181,12 +184,12 @@ func saveFirstEvents(conn *sqlite.Conn, existing []eventstore.BoundaryIndex) err
 	if err := insertWriteContext(conn, lastID, "[]"); err != nil {
 		return err
 	}
-	return insertEventBatch(conn, prepareEventRows(events), nil, firstID, lastID, storedTime(time.Now()))
+	return insertEventBatch(conn, prepareEventRows(events), nil, firstID, lastID, storedTime(now()))
 }
 
 // moveIndexesIntoLog replaces the definitions that earlier releases kept in a
 // table of their own. It records what the database holds and builds nothing.
-func moveIndexesIntoLog(conn *sqlite.Conn) error {
+func moveIndexesIntoLog(conn *sqlite.Conn, now func() time.Time) error {
 	indexes, err := managedBoundaryIndexes(conn)
 	if err != nil {
 		return err
@@ -208,7 +211,7 @@ func moveIndexesIntoLog(conn *sqlite.Conn) error {
 			index.State = eventstore.BoundaryIndexStateFailed
 		}
 	}
-	if err := saveFirstEvents(conn, indexes); err != nil {
+	if err := saveFirstEvents(conn, indexes, now); err != nil {
 		return err
 	}
 	return sqlitex.ExecuteTransient(conn, "DROP TABLE orisun_boundary_index_metadata", nil)

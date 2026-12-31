@@ -14,6 +14,11 @@ var sqlScripts embed.FS
 // It validates the boundary name, creates the schema if needed, and calls
 // the PostgreSQL initialization functions to create boundary-prefixed tables.
 func RunDbScripts(db *sql.DB, boundary string, schema string, ctx context.Context) error {
+	return runDbScripts(db, boundary, schema, ctx, nil)
+}
+
+// runDbScripts dates the events that a new or upgraded log starts with by now.
+func runDbScripts(db *sql.DB, boundary string, schema string, ctx context.Context, now clock) error {
 	// Validate boundary name
 	if err := validateBoundaryName(boundary); err != nil {
 		return fmt.Errorf("invalid boundary name %s: %w", boundary, err)
@@ -35,7 +40,7 @@ func RunDbScripts(db *sql.DB, boundary string, schema string, ctx context.Contex
 	}
 
 	// Initialize boundary-specific tables by calling the PostgreSQL functions
-	if err := initializeBoundaryTables(db, boundary, schema, ctx); err != nil {
+	if err := initializeBoundaryTables(db, boundary, schema, ctx, now); err != nil {
 		fmt.Printf("Error: %v", err)
 		return fmt.Errorf("failed to initialize tables for boundary %s: %w", boundary, err)
 	}
@@ -150,7 +155,7 @@ func executeSQLScripts(db *sql.DB, schema string, ctx context.Context) error {
 
 // initializeBoundaryTables calls the PostgreSQL initialization functions
 // to create all boundary-prefixed tables for a given boundary
-func initializeBoundaryTables(db *sql.DB, boundary string, schema string, ctx context.Context) error {
+func initializeBoundaryTables(db *sql.DB, boundary string, schema string, ctx context.Context, now clock) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
@@ -174,7 +179,7 @@ func initializeBoundaryTables(db *sql.DB, boundary string, schema string, ctx co
 		return fmt.Errorf("failed to initialize boundary tables: %w", err)
 	}
 	if needsFirstEvents {
-		if err := saveFirstEvents(ctx, tx, schema, boundary); err != nil {
+		if err := saveFirstEvents(ctx, tx, schema, boundary, now.created()); err != nil {
 			return fmt.Errorf("save the first events: %w", err)
 		}
 	}

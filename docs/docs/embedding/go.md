@@ -112,6 +112,25 @@ store on that directory, in this process or another. An application that runs
 several worker processes needs one process that owns the store, or the PostgreSQL
 backend. After `Close` returns, the directory can be opened again.
 
+## Supplying the clock
+
+Orisun sets each stored event's date. Rules read it as `__dateCreated`. By default
+it is the system time on SQLite and the database's time on PostgreSQL. To use your
+application's clock instead, for example to create sample data with dates in the
+past, pass it at startup:
+
+```go
+store, err := embeddedsqlite.Start(ctx, cfg, logger, embeddedsqlite.WithClock(clock.Now))
+```
+
+`embeddedpg.WithClock` does the same for PostgreSQL. The clock dates all events,
+including those Orisun saves itself. Saves call it concurrently. Leases and
+timeouts keep using the system time.
+
+Events are ordered by position, not by date, so a clock that moves backwards does
+not reorder them. If several processes write to one PostgreSQL database, give them
+all the same clock.
+
 ## Embedded boundary management
 
 The examples below use:
