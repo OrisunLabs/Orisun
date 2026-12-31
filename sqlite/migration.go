@@ -5,12 +5,16 @@ import (
 	"strings"
 
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
 // Event per-boundary tables: event log, write contexts, and index metadata.
-const eventSchemaVersion = 11
+//
+// Version 12 changes no tables. It marks logs whose rule events are enforced, so
+// that earlier releases, which would silently ignore them, refuse to open one.
+const eventSchemaVersion = 12
 const metadataSchemaVersion = 3
 
 // eventTableDDL keeps the envelope in typed columns and application JSON in
@@ -133,6 +137,9 @@ func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) 
 		if err := upgradeEventStorage(conn, version); err != nil {
 			return fmt.Errorf("upgrade event storage: %w", err)
 		}
+		if err := refuseUnenforcedRules(conn); err != nil {
+			return fmt.Errorf("upgrade event storage: %w", err)
+		}
 		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
 	}
 	if supported == metadataSchemaVersion && (version == 1 || version == 2) {
@@ -160,9 +167,23 @@ DELETE FROM events_count;`, nil); err != nil {
 	return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
 }
 
+// refuseUnenforcedRules stops an upgrade from giving force to events that an
+// earlier release stored as ordinary application data.
+func refuseUnenforcedRules(conn *sqlite.Conn) error {
+	position, found, err := queryInt64(conn, "SELECT global_id FROM orisun_es_event WHERE event_type IN (?, ?) ORDER BY global_id LIMIT 1",
+		rules.DefinedEventType, rules.RetiredEventType)
+	if err == nil && found {
+		err = fmt.Errorf("the event at position %d uses the type %s or %s, which is now reserved for rules", position, rules.DefinedEventType, rules.RetiredEventType)
+	}
+	return err
+}
+
 func upgradeEventStorage(conn *sqlite.Conn, version int) error {
 	if version <= 8 {
 		return splitEventEnvelope(conn)
+	}
+	if version == 11 {
+		return nil
 	}
 	if version == 9 {
 		if err := dropEventIDColumn(conn); err != nil {

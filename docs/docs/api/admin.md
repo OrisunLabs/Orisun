@@ -40,8 +40,10 @@ append commits; physical provisioning continues asynchronously.
 Do not send EventStore requests until `GetBoundary` reports `ACTIVE`. A
 successful definition RPC is not proof that provisioning succeeded. In a
 cluster, a node can briefly return `FAILED_PRECONDITION` after the shared
-catalog becomes `ACTIVE` while that node finishes its local runtime install;
-retry that request or temporarily remove the lagging node from routing. Failed
+catalog becomes `ACTIVE` while that node finishes its local runtime install.
+The status then carries an `ErrorInfo` detail with domain `orisun` and reason
+`BOUNDARY_NOT_ACTIVE`. Retry only that reason, or temporarily remove the lagging
+node from routing; other `FAILED_PRECONDITION` errors are not transient. Failed
 definitions remain in the catalog and cannot be re-created under the same name;
 the existing definition continues to be retried and may later transition from
 `FAILED` to `ACTIVE`.

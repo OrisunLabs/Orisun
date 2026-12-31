@@ -260,5 +260,7 @@ func scalarText(raw string) (string, error) {
 // violation is the error for an event that a rule does not allow. It differs
 // from a stale CCC observation, which asks the caller to reload and decide again.
 func (r *Rule) violation(reason string) error {
-	return statuscode.Errorf(statuscode.FailedPrecondition, "rule %q rejected %s: %s", r.name, r.on, reason)
+	return statuscode.WithReason(statuscode.FailedPrecondition, statuscode.ReasonRuleViolation,
+		map[string]string{"rule": r.name, "event_type": r.on},
+		fmt.Sprintf("rule %q rejected %s: %s", r.name, r.on, reason))
 }

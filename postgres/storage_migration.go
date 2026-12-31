@@ -10,11 +10,14 @@ import (
 	"strings"
 
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
 	"github.com/goccy/go-json"
 	"github.com/lib/pq"
 )
 
-const boundarySchemaVersion = 6
+// Version 7 changes no tables. It marks logs whose rule events are enforced, so
+// that earlier releases, which would silently ignore them, refuse to open one.
+const boundarySchemaVersion = 7
 
 // Upgrade the supported preceding schemas in the initialization transaction.
 func requireBoundaryStorage(ctx context.Context, tx *sql.Tx, schema, boundary string) error {
@@ -31,15 +34,20 @@ func requireBoundaryStorage(ctx context.Context, tx *sql.Tx, schema, boundary st
 		if err := tx.QueryRowContext(ctx, "SELECT version FROM "+versions+" WHERE id = 1 FOR UPDATE").Scan(&version); err != nil {
 			return err
 		}
-		if version == 4 || version == 5 {
+		if version >= 4 && version < boundarySchemaVersion {
 			if version == 4 {
 				// 0.13.0 also kept publisher state that is now retired.
 				if _, err := tx.ExecContext(ctx, "DROP TABLE IF EXISTS "+table("_orisun_last_published_event_position")); err != nil {
 					return err
 				}
 			}
-			if err := splitEventEnvelope(ctx, tx, schema, boundary); err != nil {
-				return fmt.Errorf("upgrade event envelope: %w", err)
+			if version < 6 {
+				if err := splitEventEnvelope(ctx, tx, schema, boundary); err != nil {
+					return fmt.Errorf("upgrade event envelope: %w", err)
+				}
+			}
+			if err := refuseUnenforcedRules(ctx, tx, table("_orisun_es_event")); err != nil {
+				return err
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE "+versions+" SET version = $1 WHERE id = 1", boundarySchemaVersion)
 			return err
@@ -60,6 +68,20 @@ func requireBoundaryStorage(ctx context.Context, tx *sql.Tx, schema, boundary st
 	}
 	_, err := tx.ExecContext(ctx, "INSERT INTO "+versions+" VALUES (1, $1)", boundarySchemaVersion)
 	return err
+}
+
+// refuseUnenforcedRules stops an upgrade from giving force to events that an
+// earlier release stored as ordinary application data.
+func refuseUnenforcedRules(ctx context.Context, tx *sql.Tx, eventTable string) error {
+	var position sql.NullInt64
+	if err := tx.QueryRowContext(ctx, "SELECT MIN(global_id) FROM "+eventTable+" WHERE event_type IN ($1, $2)",
+		rules.DefinedEventType, rules.RetiredEventType).Scan(&position); err != nil {
+		return err
+	}
+	if position.Valid {
+		return fmt.Errorf("the event at position %d uses the type %s or %s, which is now reserved for rules", position.Int64, rules.DefinedEventType, rules.RetiredEventType)
+	}
+	return nil
 }
 
 // Envelope keys held in version 4 and 5 documents. Events written before

@@ -120,7 +120,8 @@ func (s *EventStore) RequireBoundaryActive(boundary string) error {
 		return statuscode.Errorf(statuscode.InvalidArgument, "invalid boundary %q: %v", boundary, err)
 	}
 	if !active {
-		return statuscode.Errorf(statuscode.FailedPrecondition, "boundary %q is not active", boundary)
+		return statuscode.WithReason(statuscode.FailedPrecondition, statuscode.ReasonBoundaryNotActive,
+			map[string]string{"boundary": boundary}, fmt.Sprintf("boundary %q is not active", boundary))
 	}
 	return nil
 }

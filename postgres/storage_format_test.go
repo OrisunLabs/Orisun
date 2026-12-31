@@ -19,7 +19,7 @@ func TestBoundaryStorageRejectsOlderFormatsWithoutConversion(t *testing.T) {
 	db, err := setupTestDatabase(t, container)
 	require.NoError(t, err)
 	defer db.Close()
-	for _, version := range []int{0, 1, 3, 7} {
+	for _, version := range []int{0, 1, 3, boundarySchemaVersion + 1} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			boundary := fmt.Sprintf("old_format_%d", version)
 			table := "public." + boundary + "_orisun_es_event"

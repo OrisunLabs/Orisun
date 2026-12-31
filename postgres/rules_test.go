@@ -352,3 +352,26 @@ func TestPostgresInitializationRemovesRulelessWriteFunction(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM pg_proc WHERE proname = 'test_boundary_orisun_write_events'`).Scan(&functions))
 	require.Equal(t, 1, functions)
 }
+
+// Storage without rules differs from the preceding release only by its version,
+// which keeps that release from opening a log whose rules it would ignore.
+func TestPostgresRuleStorageUpgrade(t *testing.T) {
+	db, saver, _ := newExecutionTest(t)
+	require.NoError(t, saver.saveRuleTest(t, registered("ada")))
+	setVersion := func(version int) {
+		_, err := db.Exec("UPDATE public.test_boundary_orisun_schema_version SET version = $1", version)
+		require.NoError(t, err)
+	}
+	version := func() (stored int) {
+		require.NoError(t, db.QueryRow("SELECT version FROM public.test_boundary_orisun_schema_version").Scan(&stored))
+		return stored
+	}
+	setVersion(6)
+	require.NoError(t, RunDbScripts(db, "test_boundary", "public", t.Context()))
+	require.Equal(t, boundarySchemaVersion, version())
+
+	require.NoError(t, saver.saveRuleTest(t, ruleTestEvent(rules.DefinedEventType, usernameRule)))
+	setVersion(6)
+	require.ErrorContains(t, RunDbScripts(db, "test_boundary", "public", t.Context()), "reserved for rules")
+	require.Equal(t, 6, version())
+}

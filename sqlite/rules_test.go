@@ -320,3 +320,27 @@ func BenchmarkSqlite_Rules(b *testing.B) {
 		}
 	}
 }
+
+// Storage without rules differs from the preceding release only by its version,
+// which keeps that release from opening a log whose rules it would ignore.
+func TestRuleStorageUpgrade(t *testing.T) {
+	h := newRuleHarness(t)
+	h.accept(registered("ada"))
+	upgrade := func() (int, error) {
+		h.exec("PRAGMA user_version = 11")
+		conn, err := h.pool.Write.Take(t.Context())
+		require.NoError(t, err)
+		defer h.pool.Write.Put(conn)
+		err = applyMigrations(conn)
+		return connSchemaVersion(t, conn), err
+	}
+	version, err := upgrade()
+	require.NoError(t, err)
+	require.Equal(t, eventSchemaVersion, version)
+	require.EqualValues(t, 1, h.count())
+
+	h.accept(defineRule(usernameRule))
+	version, err = upgrade()
+	require.ErrorContains(t, err, "position 2")
+	require.Equal(t, 11, version)
+}

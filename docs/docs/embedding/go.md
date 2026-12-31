@@ -153,7 +153,7 @@ for {
 	switch boundary.Status {
 	case boundarymodel.StatusActive:
 		// Shared provisioning completed; the local runtime may still be installing.
-		// Retry a brief FAILED_PRECONDITION from event operations.
+		// Retry a brief BOUNDARY_NOT_ACTIVE error from event operations.
 		goto ready
 	case boundarymodel.StatusFailed:
 		// Provisioning is retried automatically; expose the current cause.
