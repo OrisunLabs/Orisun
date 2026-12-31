@@ -230,6 +230,13 @@ func (s *E2ETestSuite) createBoundary(t *testing.T, name, backend, namespace str
 			response.Boundary != nil &&
 			response.Boundary.Status == pb.BoundaryLifecycleStatus_BOUNDARY_LIFECYCLE_STATUS_ACTIVE
 	}, 10*time.Second, 25*time.Millisecond)
+	// The catalog can report a boundary active shortly before this node serves it.
+	require.Eventually(t, func() bool {
+		_, getErr := s.eventStoreClient.GetEvents(ctx, &pb.GetEventsRequest{
+			Boundary: name, Count: 1, Direction: pb.Direction_ASC,
+		})
+		return getErr == nil
+	}, 10*time.Second, 25*time.Millisecond)
 }
 
 func (s *E2ETestSuite) teardown(t *testing.T) {
@@ -606,13 +613,7 @@ func TestE2E_SQLite_CreateBoundary(t *testing.T) {
 		return getErr == nil && response.Boundary.Status == pb.BoundaryLifecycleStatus_BOUNDARY_LIFECYCLE_STATUS_ACTIVE
 	}, 5*time.Second, 25*time.Millisecond)
 
-	_, err = suite.eventStoreClient.SaveEventsV2(ctx, &pb.SaveEventsV2Request{
-		Boundary: "dynamic_sales",
-		Events: []*pb.EventToSave{{
-			EventType: "SaleOpened", Data: `{"sale_id":"1"}`, Metadata: `{}`,
-		}},
-	})
-	require.NoError(t, err)
+	require.NoError(t, saveOnceActive(suite, ctx, "dynamic_sales", "SaleOpened", `{"sale_id":"1"}`))
 	require.FileExists(t, filepath.Join(suite.sqliteDir, "dynamic_sales.db"))
 }
 
