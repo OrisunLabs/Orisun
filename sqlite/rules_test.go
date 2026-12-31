@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"github.com/OrisunLabs/Orisun/internal/storagecontract"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
 	"github.com/stretchr/testify/require"
@@ -343,4 +344,24 @@ func TestRuleStorageUpgrade(t *testing.T) {
 	version, err = upgrade()
 	require.ErrorContains(t, err, "position 2")
 	require.Equal(t, 11, version)
+}
+
+func TestSystemEvents(t *testing.T) {
+	h := newRuleHarness(t)
+	pools := map[string]*BoundaryPools{gcBoundary: h.pool}
+	getter := NewSqliteGetEvents(pools, h.saver.logger)
+	storagecontract.SystemEvents(t, h.saver, getter, gcBoundary)
+
+	// The count agrees with what an unfiltered reader sees.
+	events, err := getter.GetBatch(t.Context(), &eventstore.GetEventsRequest{Boundary: gcBoundary, Count: 100})
+	require.NoError(t, err)
+	count, err := countEventsThrough(t.Context(), h.pool, h.count())
+	require.NoError(t, err)
+	require.EqualValues(t, len(events), count)
+	require.Less(t, count, h.count())
+}
+
+func TestSystemEventsWithinSave(t *testing.T) {
+	h := newRuleHarness(t)
+	storagecontract.SystemEventsWithinSave(t, h.saver, gcBoundary)
 }

@@ -36,7 +36,7 @@ func TestBuiltInEventTypeIndexForFreshAndUpgradedStorage(t *testing.T) {
 				}
 				for _, query := range queries {
 					var plan []string
-					err := sqlitex.ExecuteTransient(conn, "EXPLAIN QUERY PLAN "+query, &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error { plan = append(plan, stmt.ColumnText(3)); return nil }})
+					err := sqlitex.ExecuteTransient(conn, "EXPLAIN QUERY PLAN "+query.sql(false), &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error { plan = append(plan, stmt.ColumnText(3)); return nil }})
 					if err != nil {
 						t.Fatal(err)
 					}

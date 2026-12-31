@@ -24,7 +24,7 @@ func missingRuleIndexes(conn *sqlite.Conn, rule *rules.Rule) ([][]orisun.Boundar
 			return nil, err
 		}
 		for _, query := range queries {
-			narrowed, err := fieldsNarrowedByIndex(conn, query)
+			narrowed, err := fieldsNarrowedByIndex(conn, query.sql(false))
 			if err != nil {
 				return nil, err
 			}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,11 +33,11 @@ func insertEventRequestsSQL(schema, boundary string) string {
 }
 
 const selectMatchingEvents = `
-SELECT * FROM %s.get_matching_events_v5($1::text, $2::text, $3::jsonb, $4::jsonb, $5, $6::INT)
+SELECT * FROM %s.get_matching_events_v5($1::text, $2::text, $3::jsonb, $4::jsonb, $5, $6::INT, $7::BOOLEAN)
 `
 
 const selectLatestByCriteria = `
-SELECT * FROM %s.get_latest_by_criteria_v3($1::text, $2::text, $3::jsonb)
+SELECT * FROM %s.get_latest_by_criteria_v3($1::text, $2::text, $3::jsonb, $4::BOOLEAN)
 `
 
 const invalidIndexCleanupTimeout = 30 * time.Second
@@ -195,35 +196,41 @@ func (s *PostgresGetEvents) GetBatch(ctx context.Context, req *eventstore.GetEve
 	}
 
 	var paramsJSON *[]byte = nil
-	if req.Query != nil && len(req.Query.Criteria) > 0 {
-		criteriaList := getCriteriaAsList(req.Query)
-		if len(criteriaList) > 0 {
-			globalQuery := map[string]any{
-				"criteria": criteriaList,
-			}
-			paramsBytes, err := json.Marshal(globalQuery)
-			if err != nil {
-				return nil, statuscode.Errorf(statuscode.Internal, "failed to marshal params: %v", err)
-			}
-			paramsJSON = &paramsBytes
+	criteriaList := getCriteriaAsList(req.Query)
+	if len(criteriaList) > 0 {
+		globalQuery := map[string]any{
+			"criteria": criteriaList,
 		}
+		paramsBytes, err := json.Marshal(globalQuery)
+		if err != nil {
+			return nil, statuscode.Errorf(statuscode.Internal, "failed to marshal params: %v", err)
+		}
+		paramsJSON = &paramsBytes
 	}
 
+	read := func(hideSystemEvents bool) (eventstore.ReadEventBatch, error) {
+		return s.readEvents(ctx, entry.selectEvents, count,
+			req.Boundary, schema, paramsJSON, fromPositionMarshaled, req.Direction.String(), count, hideSystemEvents)
+	}
+	if eventstore.CanHideSystemEventsLate(criteriaList) {
+		batch, err := read(false)
+		if err != nil || !slices.ContainsFunc(batch, func(event eventstore.ReadEvent) bool {
+			return eventstore.IsSystemEventType(event.EventType)
+		}) {
+			return batch, err
+		}
+	}
+	return read(true)
+}
+
+func (s *PostgresGetEvents) readEvents(ctx context.Context, query string, count uint32, args ...any) (eventstore.ReadEventBatch, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, statuscode.Errorf(statuscode.Internal, "failed to begin transaction: %v", err)
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.Query(
-		entry.selectEvents,
-		req.Boundary,
-		schema,
-		paramsJSON,
-		fromPositionMarshaled,
-		req.Direction.String(),
-		count,
-	)
+	rows, err := tx.Query(query, args...)
 	if err != nil {
 		return nil, statuscode.Errorf(statuscode.Internal, "failed to execute query: %v", err)
 	}
@@ -281,14 +288,31 @@ func (s *PostgresGetEvents) GetLatestByCriteria(ctx context.Context, query event
 		return eventstore.LatestByCriteriaBatch{}, statuscode.Errorf(statuscode.Internal, "failed to marshal criteria: %v", err)
 	}
 
-	rows, err := s.db.QueryContext(ctx, entry.selectLatest, query.Boundary, schema, paramsBytes)
+	read := func(hideSystemEvents bool) (eventstore.LatestByCriteriaBatch, error) {
+		return s.readLatest(ctx, entry.selectLatest, len(query.Criteria), query.Boundary, schema, paramsBytes, hideSystemEvents)
+	}
+	if eventstore.CanHideSystemEventsLate(criteriaList) {
+		batch, err := read(false)
+		if err != nil || !slices.ContainsFunc(batch.Matches, func(match eventstore.LatestCriterionMatch) bool {
+			return eventstore.IsSystemEventType(match.Event.EventType)
+		}) {
+			return batch, err
+		}
+	}
+	return read(true)
+}
+
+// readLatest runs the lookup of every criterion in one statement, and
+// therefore one snapshot.
+func (s *PostgresGetEvents) readLatest(ctx context.Context, query string, criteria int, args ...any) (eventstore.LatestByCriteriaBatch, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return eventstore.LatestByCriteriaBatch{}, statuscode.Errorf(statuscode.Internal, "failed to execute query: %v", err)
 	}
 	defer rows.Close()
 
 	batch := eventstore.LatestByCriteriaBatch{
-		Matches:                make([]eventstore.LatestCriterionMatch, len(query.Criteria)),
+		Matches:                make([]eventstore.LatestCriterionMatch, criteria),
 		ContextCommitPosition:  -1,
 		ContextPreparePosition: -1,
 	}

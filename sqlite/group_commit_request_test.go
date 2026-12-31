@@ -13,7 +13,7 @@ func TestSQLitePreparedSaveOwnsInput(t *testing.T) {
 	prepared, err := prepareSQLiteSave(t.Context(), events, checks)
 	require.NoError(t, err)
 	originalEvent := prepared.inserts[0]
-	originalQueries := append([]string(nil), prepared.preparedChecks[0].queries...)
+	originalQueries := append([]latestQuery(nil), prepared.preparedChecks[0].queries...)
 	originalContext := prepared.consistencyJSON
 	events[0] = orisun.PreparedEvent{DataJSON: `{}`}
 	checks[0].Position = orisun.Position{CommitPosition: 42, PreparePosition: 42}

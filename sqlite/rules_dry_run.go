@@ -75,13 +75,12 @@ const dryRunFixedColumns = 4
 // dryRunQuery renders fields with the expression that criteria compare, so a
 // dry run and a commit cannot disagree about equality.
 func dryRunQuery(run *rules.DryRun) (string, error) {
-	criteria := make([]map[string]any, 0, len(run.Criteria()))
-	for _, criterion := range run.Criteria() {
-		criteria = append(criteria, orisun.EncodeCriterion(criterion.Tags))
-	}
-	where, err := buildCriteriaSQL(criteria)
-	if err != nil {
-		return "", err
+	where := "1"
+	if selected := run.Criteria(); selected != nil {
+		var err error
+		if where, err = buildCriteriaSQL(orisun.EncodeReadCriteria(selected)); err != nil {
+			return "", err
+		}
 	}
 	var query strings.Builder
 	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN event_type = ?1 THEN data END")

@@ -9,6 +9,7 @@ import (
 
 	"github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"github.com/OrisunLabs/Orisun/internal/storagecontract"
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
@@ -90,12 +91,14 @@ type memoryLog []struct {
 func (l memoryLog) latest(criteria []orisun.ReadCriterion) (orisun.Position, error) {
 	for i := len(l) - 1; i >= 0; i-- {
 		for _, criterion := range criteria {
-			matches := true
+			matches, named := true, false
 			for _, tag := range criterion.Tags {
+				named = named || tag.Key == "__eventType" && (tag.Operator == "" || tag.Operator == "eq")
 				value, ok := l[i].fields[tag.Key]
 				matches = matches && ok && orisun.MatchTagValue(value, tag.Value, tag.Operator)
 			}
-			if matches {
+			system := l[i].fields["__eventType"] == rules.DefinedEventType || l[i].fields["__eventType"] == rules.RetiredEventType
+			if matches && (named || !system) {
 				return l[i].position, nil
 			}
 		}
@@ -110,6 +113,9 @@ func TestPostgresRulesMatchSerialModel(t *testing.T) {
 		`{"rule":"after","on":"B","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_unless":[{"__eventType":"A"}]}`,
 		`{"rule":"any","on":"C","latest":[{"x":{"$event":"x"}}],"reject_if":[{"y":{"$event":"y"}},{"y":"1"}]}`,
 		`{"rule":"cross","on":"C","latest":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}],"reject_unless":[{"x":{"$event":"y"}},{"__eventType":"A"}]}`,
+		// Rule events carry an "on" field, but only the second rule names their type.
+		`{"rule":"unnamed","on":"A","latest":[{"on":"B"}],"reject_if":[{"on":"B"}]}`,
+		`{"rule":"named","on":"D","latest":[{"__eventType":"$RuleDefined","on":"B"}],"reject_if":[{"on":"B"}]}`,
 		// Replaces an earlier rule of the same name.
 		`{"rule":"once","on":"B","latest":[{"y":{"$event":"y"}}],"reject_if":[{"__eventType":"C"}]}`,
 	}
@@ -137,12 +143,12 @@ func TestPostgresRulesMatchSerialModel(t *testing.T) {
 						data += fmt.Sprintf(`%q:%s`, field, values[rng.Intn(len(values))])
 					}
 				}
-				event := ruleTestEvent([]string{"A", "B", "C"}[rng.Intn(3)], "{"+data+"}")
+				event := ruleTestEvent([]string{"A", "B", "C", "D"}[rng.Intn(4)], "{"+data+"}")
 				switch pick := rng.Intn(60); {
 				case pick < 3:
 					event = ruleTestEvent(rules.DefinedEventType, definitions[rng.Intn(len(definitions))])
 				case pick == 3:
-					event = ruleTestEvent(rules.RetiredEventType, fmt.Sprintf(`{"rule":%q}`, []string{"once", "after", "any", "cross"}[rng.Intn(4)]))
+					event = ruleTestEvent(rules.RetiredEventType, fmt.Sprintf(`{"rule":%q}`, []string{"once", "after", "any", "cross", "named", "unnamed"}[rng.Intn(6)]))
 				}
 				request.events = append(request.events, event)
 			}
@@ -374,4 +380,14 @@ func TestPostgresRuleStorageUpgrade(t *testing.T) {
 	setVersion(6)
 	require.ErrorContains(t, RunDbScripts(db, "test_boundary", "public", t.Context()), "reserved for rules")
 	require.Equal(t, 6, version())
+}
+
+func TestPostgresSystemEvents(t *testing.T) {
+	_, saver, getter := newExecutionTest(t)
+	storagecontract.SystemEvents(t, saver, getter, "test_boundary")
+}
+
+func TestPostgresSystemEventsWithinSave(t *testing.T) {
+	_, saver, _ := newExecutionTest(t)
+	storagecontract.SystemEventsWithinSave(t, saver, "test_boundary")
 }

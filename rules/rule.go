@@ -21,9 +21,9 @@ import (
 
 const (
 	// DefinedEventType starts or replaces the rule named in its data.
-	DefinedEventType = "$RuleDefined"
+	DefinedEventType = orisun.RuleDefinedEventType
 	// RetiredEventType stops the rule named in its data.
-	RetiredEventType = "$RuleRetired"
+	RetiredEventType = orisun.RuleRetiredEventType
 
 	// eventReference marks a value taken from the event being saved, as in
 	// {"$event": "username"}.

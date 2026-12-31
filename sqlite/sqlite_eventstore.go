@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,7 +59,7 @@ func jsonPathLiteral(key string) string {
 
 // buildCriteriaSQL ports the PL/pgSQL criteria builder (db_scripts_1.sql:165-180) to SQLite.
 // Each inner map ANDs key=value pairs; criteria OR across the outer slice.
-// Returns "1" (always-true) for empty input so callers can append to a WHERE.
+// Empty input matches every event except system events.
 //
 // Values are inlined as escaped SQL literals (PG parity: format('%L') in PL/pgSQL),
 // not bound parameters: SQLite's theorem prover only matches partial-index predicates
@@ -66,9 +67,12 @@ func jsonPathLiteral(key string) string {
 // Callers must execute the resulting SQL transiently — literal inlining gives the
 // statements unbounded cardinality, which would bloat the per-conn prepared-stmt cache.
 func buildCriteriaSQL(criteria []map[string]any) (string, error) {
-	if len(criteria) == 0 {
-		return "1", nil
-	}
+	return renderCriteriaSQL(criteria, true)
+}
+
+// renderCriteriaSQL excludes system events only if hide is set. Callers that
+// leave it unset must follow the protocol of CanHideSystemEventsLate.
+func renderCriteriaSQL(criteria []map[string]any, hide bool) (string, error) {
 	orParts := make([]string, 0, len(criteria))
 	for _, c := range criteria {
 		keys := make([]string, 0, len(c))
@@ -85,14 +89,24 @@ func buildCriteriaSQL(criteria []map[string]any) (string, error) {
 			andParts = append(andParts, predicate)
 		}
 		if len(andParts) > 0 {
+			if hide && !eventstore.RequiresEventType(c) {
+				andParts = append(andParts, visibleEventSQL)
+			}
 			orParts = append(orParts, "("+strings.Join(andParts, " AND ")+")")
 		}
 	}
 	if len(orParts) == 0 {
-		return "1", nil
+		if !hide {
+			return "1", nil
+		}
+		return visibleEventSQL, nil
 	}
 	return strings.Join(orParts, " OR "), nil
 }
+
+// visibleEventSQL excludes system events, which only a criterion that names their
+// type may match.
+var visibleEventSQL = "event_type NOT IN ('" + strings.Join(eventstore.SystemEventTypes(), "', '") + "')"
 
 // renderCriterionPredicate owns content-query comparison for reads and CCC.
 // Index metadata must never change which events a content query observes.
@@ -471,21 +485,32 @@ func (s *SqliteGetEvents) GetBatch(ctx context.Context, req *eventstore.GetEvent
 	}
 	defer pool.Read.Put(conn)
 
+	criteria := criteriaAsList(req.Query)
+	if eventstore.CanHideSystemEventsLate(criteria) {
+		batch, err := readEvents(conn, req, criteria, false)
+		if err != nil || !slices.ContainsFunc(batch, isSystemEvent) {
+			return batch, err
+		}
+	}
+	return readEvents(conn, req, criteria, true)
+}
+
+func isSystemEvent(event eventstore.ReadEvent) bool {
+	return eventstore.IsSystemEventType(event.EventType)
+}
+
+// readEvents runs one read statement. See renderCriteriaSQL for hide.
+func readEvents(conn *sqlite.Conn, req *eventstore.GetEventsRequest, criteria []map[string]any, hide bool) (eventstore.ReadEventBatch, error) {
 	var (
 		whereParts []string
 		args       []any
 	)
 
-	if req.Query != nil && len(req.Query.Criteria) > 0 {
-		critList := criteriaAsList(req.Query)
-		if len(critList) > 0 {
-			where, buildErr := buildCriteriaSQL(critList)
-			if buildErr != nil {
-				return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid criteria: %v", buildErr)
-			}
-			whereParts = append(whereParts, "("+where+")")
-		}
+	where, buildErr := renderCriteriaSQL(criteria, hide)
+	if buildErr != nil {
+		return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid criteria: %v", buildErr)
 	}
+	whereParts = append(whereParts, "("+where+")")
 
 	dirSQL, positionSQL := "ASC", fromPositionAscSQL
 	if req.Direction == eventstore.Direction_DESC {
@@ -497,10 +522,7 @@ func (s *SqliteGetEvents) GetBatch(ctx context.Context, req *eventstore.GetEvent
 		args = append(args, req.FromPosition.CommitPosition, req.FromPosition.PreparePosition)
 	}
 
-	whereSQL := "1"
-	if len(whereParts) > 0 {
-		whereSQL = strings.Join(whereParts, " AND ")
-	}
+	whereSQL := strings.Join(whereParts, " AND ")
 
 	count := req.Count
 	if count == 0 {
@@ -578,35 +600,48 @@ func (s *SqliteGetEvents) GetLatestByCriteria(ctx context.Context, query eventst
 		if len(anded) == 0 {
 			return eventstore.LatestByCriteriaBatch{}, statuscode.Errorf(statuscode.InvalidArgument, "criterion has no tags")
 		}
-		where, buildErr := buildCriteriaSQL([]map[string]any{anded})
-		if buildErr != nil {
-			return eventstore.LatestByCriteriaBatch{}, statuscode.Errorf(statuscode.InvalidArgument, "invalid criteria: %v", buildErr)
+		match, err := latestMatch(conn, anded)
+		if err != nil {
+			return eventstore.LatestByCriteriaBatch{}, err
 		}
-		q := "SELECT " + eventReadColumns + " FROM orisun_es_event WHERE " + where +
-			" ORDER BY global_id DESC LIMIT 1"
-
-		// Transient: criteria literals are inlined (see buildCriteriaSQL).
-		if err := sqlitex.ExecuteTransient(conn, q, &sqlitex.ExecOptions{
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				event, scanErr := scanReadEventRow(stmt)
-				if scanErr != nil {
-					return scanErr
-				}
-				batch.Matches[i] = eventstore.LatestCriterionMatch{Event: event, Found: true}
-				if !found || (event.CommitPosition > batch.ContextCommitPosition ||
-					(event.CommitPosition == batch.ContextCommitPosition &&
-						event.PreparePosition > batch.ContextPreparePosition)) {
-					batch.ContextCommitPosition = event.CommitPosition
-					batch.ContextPreparePosition = event.PreparePosition
-					found = true
-				}
-				return nil
-			},
-		}); err != nil {
-			return eventstore.LatestByCriteriaBatch{}, statuscode.Errorf(statuscode.Internal, "query latest by criteria: %v", err)
+		batch.Matches[i] = match
+		event := match.Event
+		if match.Found && (!found || event.CommitPosition > batch.ContextCommitPosition ||
+			(event.CommitPosition == batch.ContextCommitPosition &&
+				event.PreparePosition > batch.ContextPreparePosition)) {
+			batch.ContextCommitPosition = event.CommitPosition
+			batch.ContextPreparePosition = event.PreparePosition
+			found = true
 		}
 	}
 	return batch, nil
+}
+
+func latestMatch(conn *sqlite.Conn, criterion map[string]any) (eventstore.LatestCriterionMatch, error) {
+	criteria := []map[string]any{criterion}
+	read := func(hide bool) (match eventstore.LatestCriterionMatch, err error) {
+		where, err := renderCriteriaSQL(criteria, hide)
+		if err != nil {
+			return match, statuscode.Errorf(statuscode.InvalidArgument, "invalid criteria: %v", err)
+		}
+		// Transient: criteria literals are inlined (see buildCriteriaSQL).
+		err = sqlitex.ExecuteTransient(conn, "SELECT "+eventReadColumns+" FROM orisun_es_event WHERE "+where+
+			" ORDER BY global_id DESC LIMIT 1", &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) (err error) {
+			match.Event, err = scanReadEventRow(stmt)
+			match.Found = err == nil
+			return err
+		}})
+		if err != nil {
+			return match, statuscode.Errorf(statuscode.Internal, "query latest by criteria: %v", err)
+		}
+		return match, nil
+	}
+	if eventstore.CanHideSystemEventsLate(criteria) {
+		if match, err := read(false); err != nil || !isSystemEvent(match.Event) {
+			return match, err
+		}
+	}
+	return read(true)
 }
 
 // endReadTransaction closes the snapshot before conn returns to its pool. The
@@ -776,7 +811,7 @@ func (a *SqliteAdminDB) GetEventsCount(ctx context.Context, boundary string) (in
 		return 0, err
 	}
 	defer eventPool.Read.Put(conn)
-	err = sqlitex.Execute(conn, "SELECT COUNT(*) FROM orisun_es_event", &sqlitex.ExecOptions{
+	err = sqlitex.Execute(conn, "SELECT COUNT(*) FROM orisun_es_event WHERE "+visibleEventSQL, &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			total = stmt.ColumnInt64(0)
 			return nil
@@ -850,7 +885,7 @@ func countEventsThrough(ctx context.Context, pool *BoundaryPools, globalID int64
 		return 0, err
 	}
 	defer pool.Read.Put(conn)
-	count, _, err := queryInt64(conn, "SELECT COUNT(*) FROM orisun_es_event WHERE global_id <= ?", globalID)
+	count, _, err := queryInt64(conn, "SELECT COUNT(*) FROM orisun_es_event WHERE global_id <= ? AND "+visibleEventSQL, globalID)
 	return count, err
 }
 

@@ -9,8 +9,7 @@ import (
 	"github.com/OrisunLabs/Orisun/orisun"
 )
 
-// eventTypeKey is the content-query key of an event's type.
-const eventTypeKey = "__eventType"
+const eventTypeKey = orisun.EventTypeKey
 
 // DryRunResult reports how a proposed rule judges existing events.
 type DryRunResult struct {
@@ -100,7 +99,8 @@ func (d *DryRun) prepare(patterns []pattern) []replayPattern {
 // Keys lists the fields that Observe needs from every event.
 func (d *DryRun) Keys() []string { return d.keys }
 
-// Criteria selects every event that can affect the result. Nil selects all.
+// Criteria selects every event that can affect the result. Nil selects all
+// events, including system events.
 func (d *DryRun) Criteria() []orisun.ReadCriterion {
 	criteria := []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: eventTypeKey, Value: d.rule.on}}}}
 	for _, terms := range d.rule.latest {
@@ -132,8 +132,12 @@ func (d *DryRun) Observe(event DryRunEvent) error {
 			}
 		}
 	}
+	system := orisun.IsSystemEventType(event.EventType)
 	for _, patterns := range [][]replayPattern{d.latest, d.outcomes} {
 		for _, p := range patterns {
+			if system && !p.requiresEventType() {
+				continue
+			}
 			if key, ok := p.storedKey(event.Values); ok {
 				p.latest[key] = event.Position
 			}
@@ -162,6 +166,12 @@ func (d *DryRun) judge(data string) error {
 		}
 	}
 	return d.rule.evaluate(lookup(d.latest), lookup(d.outcomes))
+}
+
+// requiresEventType reports whether the bound criterion names an event type,
+// without which it cannot match system events.
+func (p replayPattern) requiresEventType() bool {
+	return slices.ContainsFunc(p.terms, func(t term) bool { return t.key == eventTypeKey })
 }
 
 // storedKey identifies the reference values under which an event matches. It

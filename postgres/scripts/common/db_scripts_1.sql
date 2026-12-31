@@ -55,12 +55,21 @@ BEGIN
 END;
 $$;
 
+-- System events describe the boundary itself. Only a criterion that names their
+-- type matches them; every other query applies this predicate. The Go compiler
+-- renders the same list (criterion_sql.go).
+CREATE OR REPLACE FUNCTION orisun_visible_event_sql(row_prefix TEXT DEFAULT '')
+RETURNS TEXT LANGUAGE SQL IMMUTABLE AS $$
+ SELECT format('((%sevent_type) NOT IN (''$RuleDefined'', ''$RuleRetired''))', row_prefix)
+$$;
+
 -- Stored rows keep the envelope in typed columns and application fields in
 -- data. Reserved criterion keys resolve to those columns. The Go CCC compiler
 -- renders identically (criterion_sql.go); a parity test pins both renderers.
 -- row_prefix is supplied only by the storage implementation, never a query.
 DROP FUNCTION IF EXISTS orisun_criterion_sql(JSONB, TEXT);
-CREATE OR REPLACE FUNCTION orisun_stored_criterion_sql(criterion JSONB, row_prefix TEXT DEFAULT '')
+DROP FUNCTION IF EXISTS orisun_stored_criterion_sql(JSONB, TEXT);
+CREATE OR REPLACE FUNCTION orisun_stored_criterion_sql(criterion JSONB, row_prefix TEXT DEFAULT '', hide_system_events BOOLEAN DEFAULT TRUE)
 RETURNS TEXT LANGUAGE plpgsql IMMUTABLE SET search_path FROM CURRENT AS $$
 DECLARE
     field_key TEXT;
@@ -74,6 +83,7 @@ DECLARE
     value_expression TEXT;
     field_kind TEXT;
     parts TEXT[] := '{}';
+    requires_event_type BOOLEAN := FALSE;
 BEGIN
     -- Evaluate cheap equality guards before typed comparisons when PostgreSQL
     -- retains expression order.
@@ -111,6 +121,7 @@ BEGIN
                 WHEN 'gt' THEN '>' WHEN 'gte' THEN '>=' WHEN 'lt' THEN '<' WHEN 'lte' THEN '<=' END;
             IF sql_operator IS NULL THEN RAISE EXCEPTION 'unsupported tag operator %', operator_name; END IF;
             target := predicate->>'value';
+            requires_event_type := requires_event_type OR (field_key = '__eventType' AND operator_name = 'eq');
             IF operator_name IN ('eq','ne') THEN
                 parts := parts || format('(%s %s %L)', scalar_expression, sql_operator, target);
             ELSIF field_kind = 'string' THEN
@@ -125,6 +136,9 @@ BEGIN
             END IF;
         END LOOP;
     END LOOP;
+    IF hide_system_events AND cardinality(parts) > 0 AND NOT requires_event_type THEN
+        parts := parts || orisun_visible_event_sql(row_prefix);
+    END IF;
     RETURN CASE WHEN cardinality(parts) = 0 THEN 'TRUE' ELSE '(' || array_to_string(parts, ' AND ') || ')' END;
 END;
 $$;
@@ -525,6 +539,9 @@ BEGIN
 
                     FOREACH criterion_shape IN ARRAY shapes
                         LOOP
+                            -- System events match only criteria naming their type.
+                            CONTINUE WHEN event_record.document ->> '__eventType' IN ('$RuleDefined', '$RuleRetired')
+                                AND NOT criterion_shape ? '__eventType';
                             SELECT jsonb_object_agg(key, event_record.document ->> key)
                             INTO event_criterion
                             FROM jsonb_array_elements_text(criterion_shape) AS keys(key);
@@ -636,6 +653,9 @@ $install$;
 --   after_position (JSONB): Optional {"transaction_id": ..., "global_id": ...}
 --   sort_dir (TEXT): Sort direction ('ASC' or 'DESC')
 --   max_count (INT): Maximum number of events to return, clamped to [1, 10000]
+--   hide_system_events (BOOLEAN): Exclude system events from criteria that do
+--     not name their type. A caller that passes FALSE must repeat the read with
+--     TRUE if it receives a system event that no criterion named.
 --
 -- Position filtering is inclusive: ASC reads from >= after_position and DESC
 -- reads from <= after_position. Every snapshot is a stable committed prefix
@@ -644,13 +664,17 @@ $install$;
 -- v5 drops event_id from the result row; v4 is superseded.
 DROP FUNCTION IF EXISTS get_matching_events_v4(TEXT, TEXT, JSONB, JSONB, TEXT, INT);
 
+-- The earlier form of v5 returned system events to every query.
+DROP FUNCTION IF EXISTS get_matching_events_v5(TEXT, TEXT, JSONB, JSONB, TEXT, INT);
+
 CREATE OR REPLACE FUNCTION get_matching_events_v5(
     boundary_name TEXT,
     schema TEXT,
     criteria JSONB DEFAULT NULL,
     after_position JSONB DEFAULT NULL,
     sort_dir TEXT DEFAULT 'ASC',
-    max_count INT DEFAULT 1000
+    max_count INT DEFAULT 1000,
+    hide_system_events BOOLEAN DEFAULT TRUE
 )
     RETURNS TABLE
             (
@@ -695,14 +719,17 @@ BEGIN
         FOR crit IN SELECT jsonb_array_elements(criteria_array)
             LOOP
                 IF crit <> '{}'::JSONB THEN
-                    all_parts := all_parts || orisun_stored_criterion_sql(crit);
+                    all_parts := all_parts || orisun_stored_criterion_sql(crit, '', hide_system_events);
                 END IF;
             END LOOP;
         criteria_sql := CASE
                             WHEN array_length(all_parts, 1) > 0
                                 THEN '(' || array_to_string(all_parts, ' OR ') || ')'
+                            WHEN hide_system_events THEN orisun_visible_event_sql()
                             ELSE 'TRUE'
             END;
+    ELSIF hide_system_events THEN
+        criteria_sql := orisun_visible_event_sql();
     ELSE
         criteria_sql := 'TRUE';
     END IF;
@@ -756,10 +783,15 @@ $$;
 -- v3 drops event_id from the result row; v2 is superseded.
 DROP FUNCTION IF EXISTS get_latest_by_criteria_v2(TEXT, TEXT, JSONB);
 
+-- The earlier form of v3 returned system events to every criterion. See
+-- get_matching_events_v5 for hide_system_events.
+DROP FUNCTION IF EXISTS get_latest_by_criteria_v3(TEXT, TEXT, JSONB);
+
 CREATE OR REPLACE FUNCTION get_latest_by_criteria_v3(
     boundary_name TEXT,
     schema TEXT,
-    criteria JSONB
+    criteria JSONB,
+    hide_system_events BOOLEAN DEFAULT TRUE
 )
     RETURNS TABLE
             (
@@ -800,7 +832,7 @@ BEGIN
             END IF;
             selects := selects || format(
                     '(SELECT %s AS criterion_idx, e.transaction_id, e.global_id, e.event_type, e.data, e.metadata, e.date_created::timestamptz, COALESCE(e.transaction_id::TEXT || '':'' || e.write_id::TEXT, '''') FROM %s e WHERE %s ORDER BY e.global_id DESC LIMIT 1)',
-                    idx, qualified_table_name, orisun_stored_criterion_sql(crit, 'e.'));
+                    idx, qualified_table_name, orisun_stored_criterion_sql(crit, 'e.', hide_system_events));
             idx := idx + 1;
         END LOOP;
 

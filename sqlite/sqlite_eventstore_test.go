@@ -1254,22 +1254,24 @@ func TestBuildCriteriaSQL(t *testing.T) {
 	caseExpr := func(k string) string {
 		return `CASE json_type(data, '$."` + k + `"') WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(json_extract(data, '$."` + k + `"') AS TEXT) END`
 	}
+	const visible = "event_type NOT IN ('$RuleDefined', '$RuleRetired')"
 	cases := []struct {
 		name  string
 		input []map[string]any
 		want  string
 	}{
-		{"empty", nil, "1"},
+		{"empty", nil, visible},
 		{"single criterion", []map[string]any{{"k": "v"}},
-			"(" + caseExpr("k") + " = 'v')"},
+			"(" + caseExpr("k") + " = 'v' AND " + visible + ")"},
+		{"named event type", []map[string]any{{"__eventType": "$RuleDefined"}}, "(event_type = '$RuleDefined')"},
 		{"multi-key AND", []map[string]any{{"a": "1", "b": "2"}},
-			"(" + caseExpr("a") + " = '1' AND " + caseExpr("b") + " = '2')"},
+			"(" + caseExpr("a") + " = '1' AND " + caseExpr("b") + " = '2' AND " + visible + ")"},
 		{"multi-criterion OR", []map[string]any{{"a": "1"}, {"b": "2"}},
-			"(" + caseExpr("a") + " = '1') OR (" + caseExpr("b") + " = '2')"},
+			"(" + caseExpr("a") + " = '1' AND " + visible + ") OR (" + caseExpr("b") + " = '2' AND " + visible + ")"},
 		{"quote escaped", []map[string]any{{"k": "it's"}},
-			"(" + caseExpr("k") + " = 'it''s')"},
+			"(" + caseExpr("k") + " = 'it''s' AND " + visible + ")"},
 		{"inf not treated as numeric", []map[string]any{{"k": "inf"}},
-			"(" + caseExpr("k") + " = 'inf')"},
+			"(" + caseExpr("k") + " = 'inf' AND " + visible + ")"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

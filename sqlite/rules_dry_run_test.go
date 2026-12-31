@@ -75,6 +75,9 @@ func TestDryRunMatchesCommitPath(t *testing.T) {
 		`{"rule":"r","on":"B","latest":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}],"reject_unless":[{"x":{"$event":"y"}}]}`,
 		// Several references, where joined values could be confused.
 		`{"rule":"r","on":"A","latest":[{"x":{"$event":"x"},"y":{"$event":"y"}}],"reject_if":[{"__eventType":"B"},{"__eventType":"C"}]}`,
+		// Rule events carry an "on" field, but only the second rule names their type.
+		`{"rule":"r","on":"A","latest":[{"on":"Z"},{"x":{"$event":"x"}}],"reject_if":[{"on":"Z"},{"x":"1"}]}`,
+		`{"rule":"r","on":"A","latest":[{"__eventType":"$RuleDefined","on":"Z"},{"x":{"$event":"x"}}],"reject_if":[{"on":"Z"},{"x":"1"}]}`,
 		// Literals only.
 		`{"rule":"r","on":"C","latest":[{"x":1},{"y":true}],"reject_if":[{"__eventType":"A"}]}`,
 	}
@@ -103,6 +106,9 @@ func TestDryRunMatchesCommitPath(t *testing.T) {
 					}
 				}
 				event := ruleEvent([]string{"A", "B", "C"}[rng.Intn(3)], "{"+data+"}")
+				if rng.Intn(20) == 0 {
+					event = defineRule(`{"rule":"idle","on":"Z","latest":[{"a":"1"}],"reject_if":[{"b":"2"}]}`)
+				}
 				row := prepareEventRow(event)
 				conn, err := h.pool.Write.Take(t.Context())
 				require.NoError(t, err)

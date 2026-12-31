@@ -59,6 +59,9 @@ func (s criterionSource) field(key string) (scalar string, kind fieldKind, value
 	return "(" + p + "data ->> " + literal + ")", jsonField, p + "data -> " + literal
 }
 
+// systemEventTypeList must match orisun_visible_event_sql.
+var systemEventTypeList = "'" + strings.Join(eventstore.SystemEventTypes(), "', '") + "'"
+
 // criterionSQL renders one AND criterion. Equality fields come first so cheap
 // guards run before typed comparisons where PostgreSQL retains order.
 func (s criterionSource) criterionSQL(fields map[string]any) (string, error) {
@@ -104,6 +107,10 @@ func (s criterionSource) criterionSQL(fields map[string]any) (string, error) {
 	}
 	if len(parts) == 0 {
 		return "TRUE", nil
+	}
+	if !eventstore.RequiresEventType(fields) {
+		eventType, _, _ := s.field(eventstore.EventTypeKey)
+		parts = append(parts, "("+eventType+" NOT IN ("+systemEventTypeList+"))")
 	}
 	return "(" + strings.Join(parts, " AND ") + ")", nil
 }
