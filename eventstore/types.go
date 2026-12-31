@@ -146,6 +146,47 @@ type SubscribeRequest struct {
 	Query          Query     `json:"query"`
 }
 
+// QueryRequest reads matching events once, or continuously with Follow.
+type QueryRequest struct {
+	Boundary string `json:"boundary"`
+	// Query with no criteria selects every event except the system events that
+	// describe rules and indexes.
+	Query Query `json:"query"`
+	// AfterPosition is exclusive and follows Direction: a descending read
+	// continues with the events before it. Nil starts at the first event in that
+	// direction.
+	AfterPosition *Position `json:"after_position,omitempty"`
+	Direction     Direction `json:"direction"`
+	// Limit bounds the number of events. Zero reads every match.
+	Limit uint32 `json:"limit"`
+	// LatestPerCriterion reads only the newest match of each criterion, all from
+	// one snapshot.
+	LatestPerCriterion bool `json:"latest_per_criterion"`
+	// Follow keeps delivering new events until the context ends.
+	Follow bool `json:"follow"`
+	// SubscriberName allows one follower with this name in the boundary at a
+	// time. Empty means that followers do not exclude each other.
+	SubscriberName string `json:"subscriber_name,omitempty"`
+}
+
+// QueryResponse carries exactly one of its fields.
+type QueryResponse struct {
+	Event *ReadEvent `json:"event,omitempty"`
+	// Latest arrives once per criterion, in request order, whether or not the
+	// criterion has a match.
+	Latest *LatestCriterionMatch `json:"latest,omitempty"`
+	// ContextPosition is the newest matching position, or NotExistsPosition. A
+	// save that observes the same Query at this position is rejected if a newer
+	// match exists. It arrives once, after every existing match, and never when
+	// that would be untrue: when Limit ended the read, or when a descending read
+	// began at a position and so did not see the events after it.
+	ContextPosition *Position `json:"context_position,omitempty"`
+}
+
+// QueryHandler receives one response at a time. Returning an error ends the
+// query with that error.
+type QueryHandler = func(context.Context, QueryResponse) error
+
 // EventHandler receives one event at a time in subscription order. Returning
 // an error stops the subscription.
 type EventHandler = func(context.Context, ReadEvent) error

@@ -125,6 +125,12 @@ func (c *OrisunServer) saveWithConsistency(
 	}, nil
 }
 
+// Query reads matching events once, or continuously when the request follows.
+// It covers GetEvents, GetLatestByCriteria, and SubscribeToEvents.
+func (c *OrisunServer) Query(ctx context.Context, request coreeventstore.QueryRequest, handler coreeventstore.QueryHandler) error {
+	return c.eventStore.Query(ctx, request, handler)
+}
+
 // GetEvents retrieves events from the event store based on the request.
 func (c *OrisunServer) GetEvents(ctx context.Context, req *GetEventsRequest) (ReadEventBatch, error) {
 	if req == nil {
