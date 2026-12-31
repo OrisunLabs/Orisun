@@ -81,6 +81,9 @@ type DryRunEvent struct {
 	// Data is required for events of type Rule.On, and for all events if
 	// NeedsAllData.
 	Data string
+	// EmittedBy is the rule that the event's metadata names as its source, or
+	// empty. Unlike a save, a dry run has to believe it.
+	EmittedBy string
 	// Values aligns with DryRun.Keys.
 	Values []DryRunValue
 }
@@ -259,7 +262,7 @@ func (d *DryRun) judge(event DryRunEvent) error {
 		return err
 	}
 	d.track("", judged)
-	_, err = judge([]*Rule{d.rule}, event.EventType, event.Data, func(l *lookup, fields map[string]string) (*record, error) {
+	_, err = judge([]*Rule{d.rule}, event.EventType, event.Data, event.EmittedBy, func(l *lookup, fields map[string]string) (*record, error) {
 		var latest *record
 		for _, p := range d.latest[l.name].patterns {
 			if found := p.latest[p.boundKey(fields)]; found != nil && (latest == nil || found.position.PreparePosition > latest.position.PreparePosition) {

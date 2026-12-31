@@ -49,6 +49,7 @@ func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition s
 				Position:  orisun.Position{CommitPosition: stmt.ColumnInt64(0), PreparePosition: stmt.ColumnInt64(1)},
 				EventType: stmt.ColumnText(2),
 				Data:      stmt.ColumnText(3),
+				EmittedBy: stmt.ColumnText(4),
 				Values:    values,
 			})
 		},
@@ -66,7 +67,7 @@ func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition s
 	return result, nil
 }
 
-const dryRunFixedColumns = 4
+const dryRunFixedColumns = 5
 
 // dryRunQuery renders fields with the expression that criteria compare, so a
 // dry run and a commit cannot disagree about equality.
@@ -79,7 +80,7 @@ func dryRunQuery(run *rules.DryRun) (string, error) {
 		}
 	}
 	var query strings.Builder
-	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN ?2 OR event_type = ?1 THEN data END")
+	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN ?2 OR event_type = ?1 THEN data END, metadata ->> '$.\"$emitted_by\".rule'")
 	for _, key := range run.Keys() {
 		query.WriteString(", " + sqliteJSONScalarTextExpr(key))
 	}

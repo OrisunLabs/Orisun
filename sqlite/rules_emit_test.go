@@ -14,12 +14,10 @@ import (
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
-const accountLookup = `"account":[{"__eventType":"AccountOpened","account":{"$event":"account"}},
-  {"__eventType":"AccountDebited","account":{"$event":"account"}},{"__eventType":"AccountCredited","account":{"$event":"account"}}]`
+const accountLookup = `"account":[{"__eventType":["AccountOpened","AccountDebited","AccountCredited"],"account":{"$event":"account"}}]`
 
-// transferRules are the whole logic of an application that moves money. Every
-// debit and credit names the transfer it belongs to, so saving one directly
-// cannot move money that no transfer moved, nor repeat one that did.
+// transferRules are the whole logic of an application that moves money. The
+// "bank" account lends the first money.
 var transferRules = []string{
 	`{"rule":"open-account","on":"AccountOpened","latest":{` + accountLookup + `},"compute":{"balance":0},
 	  "require":[{"$not":{"$equal":[{"$latest":"account.account"},{"$event":"account"}]}}]}`,
@@ -27,22 +25,11 @@ var transferRules = []string{
 	  "require":[{"$less_than":[0,{"$event":"amount"}]},{"$not":{"$equal":[{"$latest":"same.transfer"},{"$event":"transfer"}]}}],
 	  "emit":[{"__eventType":"AccountDebited","account":{"$event":"from"},"amount":{"$event":"amount"},"transfer":{"$event":"transfer"}},
 	          {"__eventType":"AccountCredited","account":{"$event":"to"},"amount":{"$event":"amount"},"transfer":{"$event":"transfer"}}]}`,
-	accountChange("debit", "AccountDebited", "from", "$subtract"),
-	accountChange("credit", "AccountCredited", "to", "$add"),
-}
-
-func accountChange(rule, eventType, side, operator string) string {
-	overdraft := ""
-	if operator == "$subtract" {
-		// "bank" lends the first money.
-		overdraft = `,{"$any":[{"$at_most":[0,{"$event":"balance"}]},{"$equal":[{"$event":"account"},"bank"]}]}`
-	}
-	return fmt.Sprintf(`{"rule":%q,"on":%[2]q,"latest":{`+accountLookup+`,
-	  "transfer":[{"__eventType":"MoneyTransferred","transfer":{"$event":"transfer"}}],
-	  "same":[{"__eventType":%[2]q,"transfer":{"$event":"transfer"}}]},
-	  "compute":{"balance":{%[4]q:[{"$latest":"account.balance"},{"$event":"amount"}]}},
-	  "require":[{"$equal":[{"$latest":"transfer.%[3]s"},{"$event":"account"}]},{"$equal":[{"$latest":"transfer.amount"},{"$event":"amount"}]},
-	             {"$not":{"$equal":[{"$latest":"same.transfer"},{"$event":"transfer"}]}}`+overdraft+`]}`, rule, eventType, side, operator)
+	`{"rule":"debit","on":"AccountDebited","only_emitted_by":"transfer","latest":{` + accountLookup + `},
+	  "compute":{"balance":{"$subtract":[{"$latest":"account.balance"},{"$event":"amount"}]}},
+	  "require":[{"$any":[{"$at_most":[0,{"$event":"balance"}]},{"$equal":[{"$event":"account"},"bank"]}]}]}`,
+	`{"rule":"credit","on":"AccountCredited","only_emitted_by":"transfer","latest":{` + accountLookup + `},
+	  "compute":{"balance":{"$add":[{"$latest":"account.balance"},{"$event":"amount"}]}}}`,
 }
 
 func openAccount(name string) eventstore.PreparedEvent {
@@ -126,6 +113,12 @@ func TestTransferApplication(t *testing.T) {
 	h.rejected(credit("t1", "a", 30), `rule "credit"`)
 	h.rejected(credit("t9", "a", 30), `rule "credit"`)
 	require.Equal(t, before, h.count(), "a rejected save stores nothing")
+
+	// A dry run tells emitted events from others in history.
+	for _, rule := range transferRules {
+		require.Empty(t, h.dryRun(rule, 10).Violations)
+	}
+	require.Equal(t, 3, h.dryRun(`{"rule":"credit","on":"AccountCredited","only_emitted_by":"other"}`, 10).Rejected)
 
 	h.accept(transfer("t2", "a", "a", 70))
 	require.Equal(t, 70, h.balances()["a"])

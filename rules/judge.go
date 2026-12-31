@@ -53,7 +53,7 @@ func (s *Set) EmitCount(eventType string) int {
 // error naming the rule that the event breaks. An event that cannot be shown to
 // obey a rule breaks it.
 func (s *Set) Judge(eventType, data string, find Find) (Judgement, error) {
-	return judge(s.For(eventType), eventType, data, bindAndFind(find))
+	return judge(s.For(eventType), eventType, data, "", bindAndFind(find))
 }
 
 // JudgeEmitted applies the active rules to an emitted event and returns the data
@@ -64,7 +64,7 @@ func (s *Set) JudgeEmitted(emitted Emitted, find Find) (string, error) {
 			return "", emitted.rule.violation(fmt.Sprintf("it emits %s, for which rule %q would emit more events", emitted.EventType, rule.name))
 		}
 	}
-	judgement, err := s.Judge(emitted.EventType, emitted.Data, find)
+	judgement, err := judge(s.For(emitted.EventType), emitted.EventType, emitted.Data, emitted.rule.name, bindAndFind(find))
 	return judgement.Data, err
 }
 
@@ -120,10 +120,16 @@ func bindAndFind(find Find) findRecord {
 type findRecord func(l *lookup, fields map[string]string) (*record, error)
 
 // judge lets every rule compute from the fields that were sent, then checks every
-// requirement against the completed event, and then emits.
-func judge(active []*Rule, eventType, data string, find findRecord) (Judgement, error) {
+// requirement against the completed event, and then emits. The event comes from
+// the rule named emittedBy, or from a caller if that is empty.
+func judge(active []*Rule, eventType, data, emittedBy string, find findRecord) (Judgement, error) {
 	if len(active) == 0 {
 		return Judgement{Data: data}, nil
+	}
+	for _, rule := range active {
+		if rule.onlyEmittedBy != "" && rule.onlyEmittedBy != emittedBy {
+			return Judgement{}, rule.violation(fmt.Sprintf("only rule %q may emit it, and nothing else may save it", rule.onlyEmittedBy))
+		}
 	}
 	sent, err := newRecord(orisun.Position{}, eventType, data)
 	if err != nil {

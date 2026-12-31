@@ -66,6 +66,19 @@ func TestPostgresDryRunThenEnable(t *testing.T) {
 	}
 }
 
+// A dry run knows an emitted event by its metadata, which can hold any JSON.
+func TestPostgresDryRunReadsEmittingRule(t *testing.T) {
+	_, saver, getter := newExecutionTest(t)
+	for _, metadata := range []string{`{"$emitted_by":{"rule":"a"}}`, `{"$emitted_by":{"rule":"b"}}`, `{"$emitted_by":"a"}`, `{}`, `null`, `["a"]`} {
+		event := ruleTestEvent("Credited", `{}`)
+		event.MetadataJSON = metadata
+		require.NoError(t, saver.saveRuleTest(t, event))
+	}
+	result := dryRunTest(t, getter, `{"rule":"credit","on":"Credited","only_emitted_by":"a"}`, 10)
+	require.Equal(t, 6, result.Evaluated)
+	require.Equal(t, 5, result.Rejected)
+}
+
 // A dry run promises what enabling the rule would have done. Compare it with
 // the commit path: every event is first saved with the rule in force. If it is
 // rejected, the rule is retired just long enough to store the event anyway.

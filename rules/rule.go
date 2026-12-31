@@ -43,6 +43,9 @@ type Rule struct {
 	compute []computation
 	require []expression
 	emit    []emission
+	// onlyEmittedBy names the one rule whose emitted events are allowed. Empty
+	// allows events from callers and from every rule.
+	onlyEmittedBy string
 	// position is where the log defines the rule, once a backend has said so.
 	position orisun.Position
 }
@@ -107,6 +110,8 @@ func Parse(data string) (*Rule, error) {
 			require = value
 		case "emit":
 			emit = value
+		case "only_emitted_by":
+			rule.onlyEmittedBy, err = parseName(value)
 		default:
 			return fmt.Errorf("unknown field %q", key)
 		}
@@ -145,8 +150,8 @@ func (r *Rule) validate() error {
 		return errors.New("rule is required")
 	case r.on == "":
 		return errors.New("on is required")
-	case len(r.compute) == 0 && len(r.require) == 0 && len(r.emit) == 0:
-		return errors.New("compute, require, or emit is required")
+	case len(r.compute) == 0 && len(r.require) == 0 && len(r.emit) == 0 && r.onlyEmittedBy == "":
+		return errors.New("compute, require, emit, or only_emitted_by is required")
 	case len(r.compute) > 0 && orisun.IsSystemEventType(r.on):
 		// Orisun reads these events strictly, and before rules judge them.
 		return fmt.Errorf("compute cannot change %s events", r.on)
@@ -326,21 +331,54 @@ func parsePatterns(raw string) ([]pattern, error) {
 	if err != nil {
 		return nil, err
 	}
-	patterns := make([]pattern, len(items))
+	var patterns []pattern
 	for i, item := range items {
-		err := visitObject(string(item), func(key, value string) error {
+		var terms pattern
+		var eventTypes []string
+		err := visitObject(string(item), func(key, value string) (err error) {
+			if key == eventTypeKey && strings.HasPrefix(value, "[") {
+				if eventTypes, err = parseNames(value); err != nil {
+					err = fmt.Errorf("field %q: %w", key, err)
+				}
+				return err
+			}
 			parsed, err := parseTerm(key, value)
-			patterns[i] = append(patterns[i], parsed)
+			terms = append(terms, parsed)
 			return err
 		})
 		if err != nil {
 			return nil, fmt.Errorf("criterion %d: %w", i, err)
 		}
-		if len(patterns[i]) == 0 {
+		// A list of types stands for one criterion per type.
+		for _, eventType := range eventTypes {
+			patterns = append(patterns, append(pattern{{key: eventTypeKey, value: eventType}}, terms...))
+		}
+		if len(eventTypes) > 0 {
+			continue
+		}
+		if len(terms) == 0 {
 			return nil, fmt.Errorf("criterion %d has no fields", i)
 		}
+		patterns = append(patterns, terms)
 	}
 	return patterns, nil
+}
+
+func parseNames(raw string) ([]string, error) {
+	items, err := parseArray(raw)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(items))
+	for i, item := range items {
+		if names[i], err = parseName(string(item)); err != nil {
+			return nil, err
+		}
+		if slices.Contains(names[:i], names[i]) {
+			return nil, fmt.Errorf("%q is repeated", names[i])
+		}
+	}
+	return names, nil
 }
 
 func parseTerm(key, raw string) (term, error) {

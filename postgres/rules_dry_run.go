@@ -53,7 +53,7 @@ func (s *PostgresGetEvents) dryRun(ctx context.Context, schema, boundary string,
 	var data sql.NullString
 	fields := make([]sql.NullString, len(run.Keys()))
 	event.Values = make([]rules.DryRunValue, len(fields))
-	targets := []any{&event.Position.CommitPosition, &event.Position.PreparePosition, &event.EventType, &data}
+	targets := []any{&event.Position.CommitPosition, &event.Position.PreparePosition, &event.EventType, &data, &event.EmittedBy}
 	for i := range fields {
 		targets = append(targets, &fields[i])
 	}
@@ -100,7 +100,7 @@ func dryRunQuery(table string, run *rules.DryRun) (string, error) {
 		where = strings.Join(alternatives, " OR ")
 	}
 	var query strings.Builder
-	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN $2 OR event_type = $1 THEN data::TEXT END")
+	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN $2 OR event_type = $1 THEN data::TEXT END, COALESCE(metadata #>> '{$emitted_by,rule}', '')")
 	for _, key := range run.Keys() {
 		scalar, _, _ := row.field(key)
 		query.WriteString(", " + scalar)

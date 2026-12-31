@@ -192,10 +192,7 @@ var transitions = []struct {
 // which holds for every writer.
 func Rules() (orisun.PreparedEventBatch, error) {
 	type object = map[string]any
-	var latest []object
-	for _, eventType := range eventTypes {
-		latest = append(latest, object{orisun.EventTypeKey: eventType, "index": object{"$event": "index"}})
-	}
+	latest := []object{{orisun.EventTypeKey: eventTypes, "index": object{"$event": "index"}}}
 	var batch orisun.PreparedEventBatch
 	for _, transition := range transitions {
 		// Forbidding what may not come before also accepts an index with no

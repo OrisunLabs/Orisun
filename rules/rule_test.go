@@ -179,6 +179,38 @@ func TestEmit(t *testing.T) {
 	l.reject("Transferred", `{"from":"a","to":"b","amount":1}`, `it emits Credited, for which rule "notify" would emit more events`)
 }
 
+func TestOnlyEmittedBy(t *testing.T) {
+	l := &log{T: t, rules: setOf(t,
+		`{"rule":"a","on":"A","emit":[{"__eventType":"C"}]}`,
+		`{"rule":"b","on":"B","emit":[{"__eventType":"C"}]}`,
+		`{"rule":"c","on":"C","only_emitted_by":"a"}`,
+	)}
+	require.NoError(t, l.save("A", `{}`))
+	require.Len(t, l.events, 2)
+	l.reject("C", `{}`, `rule "c" rejected C: only rule "a" may emit it`)
+	l.reject("B", `{}`, `rule "c" rejected C: only rule "a" may emit it`)
+
+	run, err := NewDryRun(`{"rule":"c","on":"C","only_emitted_by":"a"}`, 3)
+	require.NoError(t, err)
+	for i, source := range []string{"a", "b", ""} {
+		require.NoError(t, run.Observe(DryRunEvent{Position: orisun.Position{PreparePosition: int64(i)}, EventType: "C", Data: `{}`, EmittedBy: source}))
+	}
+	require.Equal(t, 2, run.Result().Rejected)
+}
+
+func TestEventTypeLists(t *testing.T) {
+	const definition = `{"rule":"r","on":"E","latest":{"l":[%s]},"require":[{"$equal":[{"$latest":"l.x"},1]}]}`
+	parse := func(criteria string) *Rule {
+		rule, err := Parse(fmt.Sprintf(definition, criteria))
+		require.NoError(t, err)
+		return rule
+	}
+	require.Equal(t,
+		parse(`{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}},{"y":1}`),
+		parse(`{"x":{"$event":"x"},"__eventType":["A","B"]},{"y":1}`))
+	require.Equal(t, parse(`{"__eventType":"A"}`), parse(`{"__eventType":["A"]}`))
+}
+
 func TestEmittedMetadata(t *testing.T) {
 	change, err := ParseChange(DefinedEventType, `{"rule":"r","on":"E","emit":[{"__eventType":"F"}]}`)
 	require.NoError(t, err)
@@ -384,6 +416,12 @@ func TestParseRejectsUnreadableRules(t *testing.T) {
 		"compute null":           computes(`{"a":null}`),
 		"compute rule events":    `{"rule":"r","on":"$RuleDefined","compute":{"a":1}}`,
 		"compute index events":   `{"rule":"r","on":"$IndexReady","compute":{"a":1}}`,
+		"no source":              `{` + names + `,"only_emitted_by":""}`,
+		"source not text":        `{` + names + `,"only_emitted_by":["a"]}`,
+		"no event types":         `{` + names + `,"latest":{"l":[{"__eventType":[]}]},` + holds + `}`,
+		"repeated event type":    `{` + names + `,"latest":{"l":[{"__eventType":["A","A"]}]},` + holds + `}`,
+		"event type reference":   `{` + names + `,"latest":{"l":[{"__eventType":["A",{"$event":"t"}]}]},` + holds + `}`,
+		"list of values":         `{` + names + `,"latest":{"l":[{"a":["1","2"]}]},` + holds + `}`,
 		"emit nothing":           `{` + names + `,"emit":[]}`,
 		"emit not an array":      `{` + names + `,"emit":{"__eventType":"F"}}`,
 		"emit without type":      `{` + names + `,"emit":[{"a":1}]}`,
@@ -436,7 +474,7 @@ func TestDryRunNamesUnseenFields(t *testing.T) {
 		for j := range values {
 			values[j] = DryRunValue{Text: e.eventType, Found: true} // every key is __eventType
 		}
-		require.NoError(t, run.Observe(DryRunEvent{orisun.Position{PreparePosition: int64(i)}, e.eventType, e.data, values}))
+		require.NoError(t, run.Observe(DryRunEvent{orisun.Position{PreparePosition: int64(i)}, e.eventType, e.data, "", values}))
 	}
 	result := run.Result()
 	require.Zero(t, result.Rejected)
