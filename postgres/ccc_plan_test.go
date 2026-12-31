@@ -118,7 +118,7 @@ func TestFlushPlanDeduplicatesCriteriaAcrossRequests(t *testing.T) {
 	secondChecks, err := compileConsistencyChecks(second)
 	require.NoError(t, err)
 
-	plan := planPostgresFlush(`"public"."b_orisun_es_event"`, [][]compiledCheck{firstChecks, nil, secondChecks})
+	plan := planPostgresFlush(`"public"."b_orisun_es_event"`, [][]compiledCheck{firstChecks, nil, secondChecks}, flushRules{latest: -1, verified: -1})
 	require.Equal(t, 3, plan.criterionCount)
 	require.Equal(t, []int32{1, 2, 2, 4}, plan.requestCheckOffsets)
 	require.Equal(t, []int32{1, 2, 4, 5}, plan.checkCriterionOffsets)
@@ -133,7 +133,7 @@ func TestFlushPlanDeduplicatesCriteriaAcrossRequests(t *testing.T) {
 }
 
 func TestFlushPlanWithoutCriteria(t *testing.T) {
-	plan := planPostgresFlush(`"public"."b_orisun_es_event"`, [][]compiledCheck{nil, nil})
+	plan := planPostgresFlush(`"public"."b_orisun_es_event"`, [][]compiledCheck{nil, nil}, flushRules{latest: -1, verified: -1})
 	require.Zero(t, plan.criterionCount)
 	require.Equal(t, []int32{1, 1, 1}, plan.requestCheckOffsets)
 	require.Equal(t, []int32{1}, plan.checkCriterionOffsets)

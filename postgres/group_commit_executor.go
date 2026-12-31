@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
@@ -16,24 +17,26 @@ type postgresBatchPayload struct {
 	Events      json.RawMessage `json:"events"`
 }
 
-// insertEventRequestsArgs binds one flush to the boundary write function.
-func insertEventRequestsArgs(boundary, schema string, payloads []postgresBatchPayload, checks [][]compiledCheck) ([]any, error) {
+// insertEventRequestsArgs binds one planned flush to the boundary write function.
+func insertEventRequestsArgs(payloads []postgresBatchPayload, plan postgresFlushPlan) ([]any, error) {
 	payloadJSON, err := json.Marshal(payloads)
 	if err != nil {
 		return nil, fmt.Errorf("marshal group commit payload: %w", err)
 	}
-	plan := planPostgresFlush(postgresEventTable(schema, boundary), checks)
 	return []any{
 		payloadJSON, plan.criterionCount,
 		plan.requestCheckOffsets, plan.checkCriterionOffsets, plan.checkCriterionIDs,
 		plan.expectedTransactions, plan.expectedGlobals,
 		plan.latestQuery, plan.equalityCriteria, plan.criterionShapes, plan.predicateQuery,
+		plan.latestRule, plan.verified, plan.requestRuleOffsets, plan.ruleEvents, plan.ruleModes,
+		plan.ruleCriterionOffsets, plan.ruleCriterionIDs,
 	}, nil
 }
 
 // executeBatch owns database execution only. It returns a complete ordered set
 // of outcomes after consuming the SQL result to completion; it never completes
-// callers. PostgreSQL owns the writer lock, CCC matching, and atomic commit.
+// callers. PostgreSQL owns the writer lock, CCC matching, rule evaluation, and
+// atomic commit. A batch that changes rules spans several transactions.
 func (s *PostgresSaveEvents) executeBatch(
 	ctx context.Context,
 	boundary string,
@@ -47,22 +50,86 @@ func (s *PostgresSaveEvents) executeBatch(
 	if len(requests) == 0 {
 		return nil, nil
 	}
+	outcomes := make([]postgresSaveResult, 0, len(requests))
+	for len(outcomes) < len(requests) {
+		remaining := requests[len(outcomes):]
+		// A rule applies to every save after the one that defines it, so later
+		// requests must be compiled against the rules it leaves behind.
+		size := len(remaining)
+		if change := slices.IndexFunc(remaining, func(r preparedPostgresSave) bool { return r.changesRules }); change >= 0 {
+			size = change + 1
+		}
+		results, err := s.executeWithCurrentRules(ctx, boundary, entry, remaining[:size])
+		if err != nil {
+			if len(outcomes) == 0 {
+				return nil, err
+			}
+			// Earlier transactions committed; only the rest failed.
+			for range remaining {
+				outcomes = append(outcomes, postgresSaveResult{err: statuscode.Errorf(statuscode.Internal, "group commit flush: %v", err)})
+			}
+			return outcomes, nil
+		}
+		outcomes = append(outcomes, results...)
+	}
+	return outcomes, nil
+}
+
+// executeWithCurrentRules runs one transaction, repeating it for as long as
+// another writer changes the rules first. Each repetition means that a rule
+// event was committed, and ctx bounds the total.
+func (s *PostgresSaveEvents) executeWithCurrentRules(
+	ctx context.Context,
+	boundary string,
+	entry postgresBoundary,
+	requests []preparedPostgresSave,
+) ([]postgresSaveResult, error) {
+	for {
+		active := s.activeRules(boundary)
+		outcomes, rulesChanged, err := s.executeRequests(ctx, boundary, entry, active, requests)
+		if err != nil {
+			return nil, err
+		}
+		if !rulesChanged {
+			s.verifyRules(boundary, active, requests, outcomes)
+			return outcomes, nil
+		}
+		if err := s.reloadRules(ctx, boundary, entry.mapping.Schema); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// executeRequests runs one transaction. It reports rulesChanged, having written
+// nothing, when active is not the boundary's current rules.
+func (s *PostgresSaveEvents) executeRequests(
+	ctx context.Context,
+	boundary string,
+	entry postgresBoundary,
+	active activeRules,
+	requests []preparedPostgresSave,
+) (outcomes []postgresSaveResult, rulesChanged bool, err error) {
+	flush, err := compileFlushRules(active, requests)
+	if err != nil {
+		return nil, false, err
+	}
 	payloads := make([]postgresBatchPayload, len(requests))
 	checks := make([][]compiledCheck, len(requests))
 	for i, request := range requests {
 		payloads[i] = request.payload
 		checks[i] = request.checks
 	}
-	args, err := insertEventRequestsArgs(boundary, entry.mapping.Schema, payloads, checks)
+	plan := planPostgresFlush(postgresEventTable(entry.mapping.Schema, boundary), checks, flush)
+	args, err := insertEventRequestsArgs(payloads, plan)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if s.logger.IsDebugEnabled() {
 		s.logger.Debugf("postgres group commit: boundary=%s requests=%d", boundary, len(requests))
 	}
 	rows, err := s.db.QueryContext(ctx, entry.insertEventRequests, args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 
@@ -85,21 +152,29 @@ func (s *PostgresSaveEvents) executeBatch(
 			&errorCode,
 			&errorMessage,
 		); err != nil {
-			return nil, fmt.Errorf("scan group commit result: %w", err)
+			return nil, false, fmt.Errorf("scan group commit result: %w", err)
+		}
+		if errorCode.String == rulesChangedCode {
+			// Consume the result so that the transaction is known to have ended.
+			for rows.Next() {
+			}
+			return nil, true, rows.Err()
 		}
 		if index < 0 || index >= len(requests) {
-			return nil, fmt.Errorf("group commit returned request index %d for batch of %d", index, len(requests))
+			return nil, false, fmt.Errorf("group commit returned request index %d for batch of %d", index, len(requests))
 		}
 		if seen[index] {
-			return nil, fmt.Errorf("group commit returned duplicate request index %d", index)
+			return nil, false, fmt.Errorf("group commit returned duplicate request index %d", index)
 		}
 		seen[index] = true
 
 		outcome := postgresSaveResult{}
-		if errorMessage.Valid {
+		if errorCode.String == ruleViolationCode {
+			outcome.err = plan.ruleViolationError(errorMessage)
+		} else if errorMessage.Valid {
 			outcome.err = s.mapSaveError(errors.New(errorMessage.String))
 		} else if !transactionID.Valid || !globalID.Valid {
-			return nil, fmt.Errorf(
+			return nil, false, fmt.Errorf(
 				"group commit request %d returned neither a position nor an error (SQLSTATE %q)",
 				index,
 				errorCode.String,
@@ -111,12 +186,12 @@ func (s *PostgresSaveEvents) executeBatch(
 		sqlOutcomes[index] = outcome
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for index, wasSeen := range seen {
 		if !wasSeen {
-			return nil, fmt.Errorf("group commit returned no result for request index %d", index)
+			return nil, false, fmt.Errorf("group commit returned no result for request index %d", index)
 		}
 	}
-	return sqlOutcomes, nil
+	return sqlOutcomes, false, nil
 }

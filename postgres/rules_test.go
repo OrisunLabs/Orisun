@@ -1,0 +1,354 @@
+package postgres
+
+import (
+	"fmt"
+	"math/rand"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"github.com/OrisunLabs/Orisun/logging"
+	"github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
+	"github.com/goccy/go-json"
+	"github.com/stretchr/testify/require"
+)
+
+const usernameRule = `{"rule":"username-registered-once","on":"UserRegistered",
+ "latest":[{"__eventType":"UserRegistered","username":{"$event":"username"}},
+           {"__eventType":"UserDeregistered","username":{"$event":"username"}}],
+ "reject_if":[{"__eventType":"UserRegistered"}]}`
+
+const retireUsernameRule = `{"rule":"username-registered-once"}`
+
+func ruleTestEvent(eventType, data string) orisun.PreparedEvent {
+	return orisun.PreparedEvent{EventType: eventType, DataJSON: data, MetadataJSON: "{}"}
+}
+func registered(name string) orisun.PreparedEvent {
+	return ruleTestEvent("UserRegistered", fmt.Sprintf(`{"username":%q}`, name))
+}
+func deregistered(name string) orisun.PreparedEvent {
+	return ruleTestEvent("UserDeregistered", fmt.Sprintf(`{"username":%q}`, name))
+}
+
+func flushSaves(t *testing.T, saver *PostgresSaveEvents, saves ...orisun.PreparedEventBatch) []error {
+	t.Helper()
+	requests := make([]*postgresTestRequest, len(saves))
+	for i, events := range saves {
+		requests[i] = &postgresTestRequest{ctx: t.Context(), events: events}
+	}
+	outcomes, err := saver.executeTestBatch(t.Context(), "test_boundary", requests)
+	require.NoError(t, err)
+	errs := make([]error, len(outcomes))
+	for i := range outcomes {
+		errs[i] = outcomes[i].err
+	}
+	return errs
+}
+
+func requireViolation(t *testing.T, err error) {
+	t.Helper()
+	require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(err), "%v", err)
+	require.ErrorContains(t, err, "username-registered-once")
+}
+
+func TestPostgresRulesWithinOneFlush(t *testing.T) {
+	_, saver, _ := newExecutionTest(t)
+	errs := flushSaves(t, saver,
+		orisun.PreparedEventBatch{registered("ada")},
+		// The rule does not judge the save that defines it.
+		orisun.PreparedEventBatch{ruleTestEvent(rules.DefinedEventType, usernameRule), registered("ada")},
+		orisun.PreparedEventBatch{registered("ada")},
+		// Rejected as a whole, so bob stays free.
+		orisun.PreparedEventBatch{registered("bob"), registered("ada")},
+		orisun.PreparedEventBatch{registered("bob")},
+		orisun.PreparedEventBatch{registered("bob")},
+		orisun.PreparedEventBatch{registered("eve"), deregistered("eve"), registered("eve")},
+		orisun.PreparedEventBatch{registered("kim"), registered("kim")},
+		orisun.PreparedEventBatch{ruleTestEvent("UserRegistered", `{}`)},
+		orisun.PreparedEventBatch{ruleTestEvent(rules.RetiredEventType, retireUsernameRule)},
+		orisun.PreparedEventBatch{registered("bob")},
+	)
+	for i, rejected := range []bool{false, false, true, true, false, true, false, true, true, false, false} {
+		if rejected {
+			requireViolation(t, errs[i])
+		} else {
+			require.NoError(t, errs[i], "save %d", i)
+		}
+	}
+}
+
+// memoryLog is an independent model of the boundary: a plain list of events
+// searched backwards, with no plans, arrays, or batches.
+type memoryLog []struct {
+	position orisun.Position
+	fields   map[string]any
+}
+
+func (l memoryLog) latest(criteria []orisun.ReadCriterion) (orisun.Position, error) {
+	for i := len(l) - 1; i >= 0; i-- {
+		for _, criterion := range criteria {
+			matches := true
+			for _, tag := range criterion.Tags {
+				value, ok := l[i].fields[tag.Key]
+				matches = matches && ok && orisun.MatchTagValue(value, tag.Value, tag.Operator)
+			}
+			if matches {
+				return l[i].position, nil
+			}
+		}
+	}
+	return orisun.NotExistsPosition(), nil
+}
+
+func TestPostgresRulesMatchSerialModel(t *testing.T) {
+	_, saver, _ := newExecutionTest(t)
+	definitions := []string{
+		`{"rule":"once","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_if":[{"__eventType":"A"}]}`,
+		`{"rule":"after","on":"B","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_unless":[{"__eventType":"A"}]}`,
+		`{"rule":"any","on":"C","latest":[{"x":{"$event":"x"}}],"reject_if":[{"y":{"$event":"y"}},{"y":"1"}]}`,
+		`{"rule":"cross","on":"C","latest":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}],"reject_unless":[{"x":{"$event":"y"}},{"__eventType":"A"}]}`,
+		// Replaces an earlier rule of the same name.
+		`{"rule":"once","on":"B","latest":[{"y":{"$event":"y"}}],"reject_if":[{"__eventType":"C"}]}`,
+	}
+	values := []string{`1`, `"1"`, `11`, `true`, `"true"`, `1.0`, `null`, `"é"`, `"\u00e9"`, `"1:1"`}
+	rng := rand.New(rand.NewSource(20261231))
+	var log memoryLog
+	var active *rules.Set
+	next, counts := int64(0), map[statuscode.Code]int{}
+	for flush := range 60 {
+		var requests []*postgresTestRequest
+		var want []error
+		for range 1 + rng.Intn(24) {
+			request := &postgresTestRequest{ctx: t.Context()}
+			for range 1 + rng.Intn(4) {
+				data := ""
+				for _, field := range []string{"x", "y", "x"} {
+					chance := 11
+					if field == "x" && data != "" {
+						chance = 1
+					}
+					if rng.Intn(12) < chance {
+						if data != "" {
+							data += ","
+						}
+						data += fmt.Sprintf(`%q:%s`, field, values[rng.Intn(len(values))])
+					}
+				}
+				event := ruleTestEvent([]string{"A", "B", "C"}[rng.Intn(3)], "{"+data+"}")
+				switch pick := rng.Intn(60); {
+				case pick < 3:
+					event = ruleTestEvent(rules.DefinedEventType, definitions[rng.Intn(len(definitions))])
+				case pick == 3:
+					event = ruleTestEvent(rules.RetiredEventType, fmt.Sprintf(`{"rule":%q}`, []string{"once", "after", "any", "cross"}[rng.Intn(4)]))
+				}
+				request.events = append(request.events, event)
+			}
+
+			// Observations share criteria with rules, and use operators that
+			// follow a separate matching path in the database.
+			var failure error
+			if rng.Intn(3) == 0 {
+				operator := []string{"eq", "gte"}[rng.Intn(2)]
+				criteria := []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: "x", Value: "1", Operator: operator}, {Key: "__eventType", Value: "A"}}}}
+				position, _ := log.latest(criteria)
+				if rng.Intn(4) == 0 {
+					position = orisun.Position{CommitPosition: 1 << 40, PreparePosition: 1 << 40}
+					failure = statuscode.New(statuscode.AlreadyExists, "")
+				}
+				request.consistency = []orisun.ConsistencyCheck{{Criteria: criteria, Position: position}}
+			}
+
+			candidate, changes := log[:len(log):len(log)], []rules.Change(nil)
+			commit := next + int64(len(request.events))
+			for i, event := range request.events {
+				for _, rule := range active.For(event.EventType) {
+					if failure == nil {
+						check, err := rule.Bind(event.DataJSON)
+						if err == nil {
+							err = check.Evaluate(candidate.latest)
+						}
+						failure = err
+					}
+				}
+				if rules.IsRuleEvent(event.EventType) {
+					change, err := rules.ParseChange(event.EventType, event.DataJSON)
+					require.NoError(t, err)
+					changes = append(changes, change)
+				}
+				decoder := json.NewDecoder(strings.NewReader(event.DataJSON))
+				decoder.UseNumber()
+				fields := map[string]any{}
+				require.NoError(t, decoder.Decode(&fields))
+				fields["__eventType"] = event.EventType
+				candidate = append(candidate, struct {
+					position orisun.Position
+					fields   map[string]any
+				}{orisun.Position{CommitPosition: commit, PreparePosition: next + int64(i)}, fields})
+			}
+			if failure == nil {
+				log, next = candidate, commit
+				if len(changes) > 0 {
+					active = active.With(changes...)
+				}
+			}
+			counts[statuscode.CodeOf(failure)]++
+			requests, want = append(requests, request), append(want, failure)
+		}
+		outcomes, err := saver.executeTestBatch(t.Context(), "test_boundary", requests)
+		require.NoError(t, err)
+		for i, outcome := range outcomes {
+			require.Equal(t, statuscode.CodeOf(want[i]), statuscode.CodeOf(outcome.err), "flush %d save %d: want %v, got %v", flush, i, want[i], outcome.err)
+			if statuscode.CodeOf(want[i]) == statuscode.FailedPrecondition {
+				require.EqualError(t, outcome.err, want[i].Error())
+			}
+		}
+	}
+	for _, code := range []statuscode.Code{statuscode.OK, statuscode.AlreadyExists, statuscode.FailedPrecondition} {
+		require.Greater(t, counts[code], 20, "%v", counts)
+	}
+}
+
+func newRuleNodes(t *testing.T, count int) []*PostgresSaveEvents {
+	t.Helper()
+	db, first, _ := newExecutionTest(t)
+	logger, err := logging.ZapLogger("error")
+	require.NoError(t, err)
+	nodes := []*PostgresSaveEvents{first}
+	for len(nodes) < count {
+		node := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{
+			"test_boundary": {Boundary: "test_boundary", Schema: "public"},
+		})
+		t.Cleanup(node.close)
+		nodes = append(nodes, node)
+	}
+	return nodes
+}
+
+func (s *PostgresSaveEvents) saveRuleTest(t *testing.T, events ...orisun.PreparedEvent) error {
+	_, _, err := s.SavePrepared(t.Context(), events, "test_boundary", nil)
+	return err
+}
+
+func TestPostgresRuleChangeReachesEveryNode(t *testing.T) {
+	nodes := newRuleNodes(t, 2)
+	first, second := nodes[0], nodes[1]
+	require.NoError(t, second.saveRuleTest(t, registered("ada")))
+	require.NoError(t, first.saveRuleTest(t, ruleTestEvent(rules.DefinedEventType, usernameRule)))
+	requireViolation(t, second.saveRuleTest(t, registered("ada")))
+	require.NoError(t, second.saveRuleTest(t, ruleTestEvent(rules.RetiredEventType, retireUsernameRule)))
+	require.NoError(t, first.saveRuleTest(t, registered("ada")))
+	require.NoError(t, first.saveRuleTest(t, ruleTestEvent(rules.DefinedEventType, usernameRule)))
+	requireViolation(t, second.saveRuleTest(t, registered("ada")))
+}
+
+// Nodes race to register the same names while the rule comes and goes. The log
+// itself is the judge: replaying it must find no violation while the rule held.
+func TestPostgresRulesHoldAcrossRacingNodes(t *testing.T) {
+	nodes := newRuleNodes(t, 3)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	violations := 0
+	save := func(node *PostgresSaveEvents, events ...orisun.PreparedEvent) {
+		if err := node.saveRuleTest(t, events...); statuscode.CodeOf(err) == statuscode.FailedPrecondition {
+			mu.Lock()
+			violations++
+			mu.Unlock()
+		} else if err != nil {
+			t.Errorf("save: %v", err)
+		}
+	}
+	for n, node := range nodes {
+		wg.Go(func() {
+			for i := range 20 {
+				if (i+n)%2 == 0 {
+					save(node, ruleTestEvent(rules.DefinedEventType, usernameRule))
+				} else {
+					save(node, ruleTestEvent(rules.RetiredEventType, retireUsernameRule))
+				}
+			}
+		})
+		for worker := range 6 {
+			wg.Go(func() {
+				rng := rand.New(rand.NewSource(int64(n*100 + worker)))
+				for range 40 {
+					name := fmt.Sprint("user-", rng.Intn(6))
+					if rng.Intn(3) == 0 {
+						save(node, deregistered(name))
+					} else {
+						save(node, registered(name))
+					}
+				}
+			})
+		}
+	}
+	wg.Wait()
+
+	rows, err := nodes[0].db.Query(`SELECT event_type, COALESCE(data ->> 'username', '') FROM public.test_boundary_orisun_es_event ORDER BY global_id`)
+	require.NoError(t, err)
+	defer rows.Close()
+	active, checked, live := false, 0, map[string]bool{}
+	for rows.Next() {
+		var eventType, name string
+		require.NoError(t, rows.Scan(&eventType, &name))
+		switch eventType {
+		case rules.DefinedEventType:
+			active = true
+		case rules.RetiredEventType:
+			active = false
+		case "UserDeregistered":
+			live[name] = false
+		case "UserRegistered":
+			if active {
+				checked++
+				require.False(t, live[name], "%s registered twice while the rule was active", name)
+			}
+			live[name] = true
+		}
+	}
+	require.NoError(t, rows.Err())
+	require.Positive(t, checked)
+	require.Positive(t, violations)
+}
+
+// A rule change ends its transaction, so a later failure in the same flush must
+// not report the committed part as failed, nor the failed part as committed.
+func TestPostgresFlushFailureAfterRuleChange(t *testing.T) {
+	db, saver, _ := newExecutionTest(t)
+	_, err := db.Exec(`CREATE FUNCTION public.reject_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type = 'Fail' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$;
+		CREATE TRIGGER reject_event BEFORE INSERT ON public.test_boundary_orisun_es_event FOR EACH ROW EXECUTE FUNCTION public.reject_event()`)
+	require.NoError(t, err)
+	errs := flushSaves(t, saver,
+		orisun.PreparedEventBatch{ruleTestEvent(rules.DefinedEventType, usernameRule)},
+		orisun.PreparedEventBatch{registered("ada")},
+		orisun.PreparedEventBatch{ruleTestEvent("Fail", `{}`)},
+	)
+	require.NoError(t, errs[0])
+	require.ErrorContains(t, errs[1], "injected")
+	require.ErrorContains(t, errs[2], "injected")
+	require.NoError(t, saver.saveRuleTest(t, registered("ada")))
+	requireViolation(t, saver.saveRuleTest(t, registered("ada")))
+}
+
+func TestPostgresUnreadableStoredRuleStopsSaves(t *testing.T) {
+	db, saver, _ := newExecutionTest(t)
+	require.NoError(t, saver.saveRuleTest(t, registered("ada")))
+	_, err := db.Exec(`UPDATE public.test_boundary_orisun_es_event SET event_type = '$RuleDefined'`)
+	require.NoError(t, err)
+	saver.rules = nil // the view of a node that has just started
+	require.ErrorContains(t, saver.saveRuleTest(t, registered("bob")), "rule event at position 0")
+}
+
+// The function of the preceding release ignores rules, so initialization must
+// not leave it callable beside its replacement.
+func TestPostgresInitializationRemovesRulelessWriteFunction(t *testing.T) {
+	db, _, _ := newExecutionTest(t)
+	_, err := db.Exec(`CREATE FUNCTION public.test_boundary_orisun_write_events(JSONB, INT, INT[], INT[], INT[], BIGINT[], BIGINT[], TEXT, JSONB, JSONB, TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 1'`)
+	require.NoError(t, err)
+	require.NoError(t, RunDbScripts(db, "test_boundary", "public", t.Context()))
+	var functions int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM pg_proc WHERE proname = 'test_boundary_orisun_write_events'`).Scan(&functions))
+	require.Equal(t, 1, functions)
+}

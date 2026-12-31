@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/groupcommit"
@@ -26,7 +27,8 @@ import (
 // initialize_boundary_tables with its tables bound as constants.
 func insertEventRequestsSQL(schema, boundary string) string {
 	return "SELECT * FROM " + pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(boundary+"_orisun_write_events") +
-		"($1::jsonb, $2::INT, $3::INT[], $4::INT[], $5::INT[], $6::BIGINT[], $7::BIGINT[], $8::text, $9::jsonb, $10::jsonb, $11::text)"
+		"($1::jsonb, $2::INT, $3::INT[], $4::INT[], $5::INT[], $6::BIGINT[], $7::BIGINT[], $8::text, $9::jsonb, $10::jsonb, $11::text, " +
+		"$12::BIGINT, $13::BIGINT, $14::INT[], $15::INT[], $16::INT[], $17::INT[], $18::INT[])"
 }
 
 const selectMatchingEvents = `
@@ -46,6 +48,9 @@ type PostgresSaveEvents struct {
 	gc            *groupcommit.Coordinator[preparedPostgresSave, postgresSaveResult]
 	notifier      *eventstore.CommitNotifier
 	testFlushHook func(int)
+
+	rulesMu sync.Mutex
+	rules   map[string]activeRules
 }
 
 func NewPostgresSaveEvents(

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/OrisunLabs/Orisun/internal/eventdata"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
@@ -17,6 +18,10 @@ type preparedPostgresSave struct {
 	payload    postgresBatchPayload
 	checks     []compiledCheck
 	eventCount int
+	// events is kept for rules, which are bound per flush because any node may
+	// change them while a request is queued.
+	events       eventstore.PreparedEventBatch
+	changesRules bool
 }
 
 func (s *PostgresSaveEvents) prepareSave(events eventstore.PreparedEventBatch, consistency []eventstore.ConsistencyCheck) (preparedPostgresSave, error) {
@@ -35,7 +40,13 @@ func (s *PostgresSaveEvents) prepareSave(events eventstore.PreparedEventBatch, c
 	if err != nil {
 		return preparedPostgresSave{}, statuscode.Errorf(statuscode.InvalidArgument, "invalid consistency query: %v", err)
 	}
-	return preparedPostgresSave{payload: postgresBatchPayload{Consistency: checks, Events: encoded}, checks: compiled, eventCount: len(events)}, nil
+	return preparedPostgresSave{
+		payload:      postgresBatchPayload{Consistency: checks, Events: encoded},
+		checks:       compiled,
+		eventCount:   len(events),
+		events:       slices.Clone(events),
+		changesRules: slices.ContainsFunc(events, func(event eventstore.PreparedEvent) bool { return rules.IsRuleEvent(event.EventType) }),
+	}, nil
 }
 
 // Validate backend-facing requests before sharing a transaction. A malformed
@@ -48,14 +59,14 @@ func validatePostgresSaveInput(events eventstore.PreparedEventBatch, consistency
 		if event.EventType == "" {
 			return errors.New("event_type cannot be empty")
 		}
-		// Storing a rule that commits do not enforce would claim a protection
-		// that does not exist.
-		if rules.IsRuleEvent(event.EventType) {
-			return statuscode.Errorf(statuscode.Unimplemented, "the PostgreSQL backend does not enforce rules yet, so it cannot store %s events", event.EventType)
-		}
 		// Storage owns top-level __* keys; data persists application fields only.
 		if err := eventdata.ValidateObject(event.DataJSON); err != nil {
 			return err
+		}
+		if rules.IsRuleEvent(event.EventType) {
+			if _, err := rules.ParseChange(event.EventType, event.DataJSON); err != nil {
+				return statuscode.New(statuscode.InvalidArgument, err.Error())
+			}
 		}
 	}
 	for _, check := range consistency {

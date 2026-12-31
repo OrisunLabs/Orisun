@@ -1150,8 +1150,8 @@ func TestPostgresGroupCommit_InvalidRequestsDoNotAffectNeighbors(t *testing.T) {
 	}{
 		{"empty_events", func(r *postgresTestRequest) { r.events = nil }, statuscode.Internal},
 		{"empty_type", func(r *postgresTestRequest) { r.events[1].EventType = "" }, statuscode.Internal},
-		{"rule_defined", func(r *postgresTestRequest) { r.events[1].EventType = rules.DefinedEventType }, statuscode.Unimplemented},
-		{"rule_retired", func(r *postgresTestRequest) { r.events[1].EventType = rules.RetiredEventType }, statuscode.Unimplemented},
+		{"unreadable_rule", func(r *postgresTestRequest) { r.events[1].EventType = rules.DefinedEventType }, statuscode.InvalidArgument},
+		{"unreadable_retirement", func(r *postgresTestRequest) { r.events[1].EventType = rules.RetiredEventType }, statuscode.InvalidArgument},
 		{"invalid_data", func(r *postgresTestRequest) { r.events[1].DataJSON = `[]` }, statuscode.Internal},
 		{"invalid_metadata", func(r *postgresTestRequest) { r.events[1].MetadataJSON = `{` }, statuscode.Internal},
 		{"empty_query", func(r *postgresTestRequest) { r.consistency = []orisun.ConsistencyCheck{{}} }, statuscode.Internal},

@@ -40,6 +40,22 @@ func (r *Rule) Bind(data string) (Check, error) {
 	return check, nil
 }
 
+// RejectIf reports whether the event is rejected when the latest match satisfies
+// an outcome, rather than when it does not.
+func (c Check) RejectIf() bool { return c.rule.rejectIf }
+
+// Latest returns the criteria whose latest match the rule judges.
+func (c Check) Latest() []orisun.ReadCriterion { return c.latest }
+
+// Outcomes returns the criteria matching the same events restricted to those
+// that satisfy an outcome. None means that no event can.
+func (c Check) Outcomes() []orisun.ReadCriterion { return c.outcomes }
+
+// Violation is the error for an event that broke the rule, given the position
+// of the latest match or orisun.NotExistsPosition. Backends that decide in the
+// database use it to report exactly what Evaluate would.
+func (c Check) Violation(latest orisun.Position) error { return c.rule.violationAt(latest) }
+
 // Evaluate reports a violation as a FAILED_PRECONDITION error naming the rule.
 // Both lookups must observe the same state.
 func (c Check) Evaluate(latestPosition LatestPosition) error {
@@ -66,7 +82,7 @@ func (r *Rule) evaluate(latestMatch, latestOutcome func() (orisun.Position, erro
 		if r.rejectIf {
 			return nil
 		}
-		return r.violation("no earlier event allows it")
+		return r.violationAt(latest)
 	}
 	// The latest match satisfies an outcome exactly when it is also the latest
 	// event that matches both.
@@ -75,10 +91,17 @@ func (r *Rule) evaluate(latestMatch, latestOutcome func() (orisun.Position, erro
 		return err
 	}
 	if (outcome == latest) == r.rejectIf {
-		return r.violation(fmt.Sprintf("the latest matching event is at position (%d, %d)",
-			latest.CommitPosition, latest.PreparePosition))
+		return r.violationAt(latest)
 	}
 	return nil
+}
+
+func (r *Rule) violationAt(latest orisun.Position) error {
+	if latest == orisun.NotExistsPosition() {
+		return r.violation("no earlier event allows it")
+	}
+	return r.violation(fmt.Sprintf("the latest matching event is at position (%d, %d)",
+		latest.CommitPosition, latest.PreparePosition))
 }
 
 // referencedFields reads the event fields that the rule refers to.

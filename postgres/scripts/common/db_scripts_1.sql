@@ -233,6 +233,10 @@ BEGIN
         prepare_position BIGINT NOT NULL
     )', schema_name, boundary_name || '_projector_checkpoint');
 
+    -- The preceding write function does not evaluate rules. Its signature
+    -- differs, so replacing it would leave it callable beside the new one.
+    EXECUTE format('DROP FUNCTION IF EXISTS %I.%I(JSONB, INT, INT[], INT[], INT[], BIGINT[], BIGINT[], TEXT, JSONB, JSONB, TEXT)',
+                   schema_name, boundary_name || '_orisun_write_events');
     PERFORM orisun_install_write_function(schema_name, boundary_name);
 END;
 $$ LANGUAGE plpgsql;
@@ -256,6 +260,19 @@ DROP FUNCTION IF EXISTS insert_event_requests_v3(TEXT, TEXT, JSONB, INT, INT[], 
 -- whose fields are all equality strings; criterion_shapes lists their sorted
 -- key sets. latest_query and predicate_query are rendered by the storage
 -- implementation from validated criteria, never taken from a client.
+--
+-- Rule checks are compiled from the rules whose latest event is at
+-- expected_rule_gid, and the caller knows of no later rule event up to
+-- verified_gid. If the log disagrees once the lock is held, the function writes
+-- nothing and returns one row with code ORRCH, so the caller can reload
+-- the rules and try again. Request r owns checks
+-- request_rule_offsets[r]..request_rule_offsets[r+1]-1, ordered by event.
+-- Check k judges the 1-based event rule_events[k]: the latest match among
+-- rule_criterion_ids[rule_criterion_offsets[2k-1]..rule_criterion_offsets[2k]-1]
+-- satisfies an outcome when it is also the latest match among
+-- rule_criterion_ids[rule_criterion_offsets[2k]..rule_criterion_offsets[2k+1]-1].
+-- rule_modes[k] rejects the request if it does (0), unless it does (1), or
+-- always (2). A violation has code ORRVI and message check:transaction_id:global_id.
 --
 -- Each boundary gets its own copy, <boundary>_orisun_write_events, with its
 -- tables, sequence, lock and channel bound as constants. The bulk insert is then
@@ -281,7 +298,14 @@ CREATE OR REPLACE FUNCTION {{write_function}}(
     latest_query TEXT,
     equality_criteria JSONB,
     criterion_shapes JSONB,
-    predicate_query TEXT
+    predicate_query TEXT,
+    expected_rule_gid BIGINT,
+    verified_gid BIGINT,
+    request_rule_offsets INT[],
+    rule_events INT[],
+    rule_modes INT[],
+    rule_criterion_offsets INT[],
+    rule_criterion_ids INT[]
 )
     RETURNS TABLE
             (
@@ -325,6 +349,16 @@ DECLARE
     event_record              RECORD;
     event_criterion           JSONB;
     latest_record             RECORD;
+    result_codes              TEXT[];
+    current_rule_gid          BIGINT;
+    rule_index                INT;
+    rule_end                  INT;
+    rule_criterion_index      INT;
+    rule_tx_id                BIGINT;
+    rule_gid                  BIGINT;
+    outcome_gid               BIGINT;
+    preceding_tx_ids          BIGINT[];
+    preceding_gids            BIGINT[];
     created                   TEXT := orisun_date_created(statement_timestamp());
 BEGIN
     IF requests IS NULL OR jsonb_typeof(requests) <> 'array' OR jsonb_array_length(requests) = 0 THEN
@@ -334,11 +368,16 @@ BEGIN
     request_count := jsonb_array_length(requests);
     IF cardinality(request_check_offsets) <> request_count + 1 OR
        cardinality(check_criterion_offsets) <> cardinality(check_expected_tx_ids) + 1 OR
-       cardinality(check_expected_gids) <> cardinality(check_expected_tx_ids) THEN
+       cardinality(check_expected_gids) <> cardinality(check_expected_tx_ids) OR
+       cardinality(request_rule_offsets) <> request_count + 1 OR
+       COALESCE(cardinality(rule_events), 0) <> request_rule_offsets[request_count + 1] - 1 OR
+       COALESCE(cardinality(rule_modes), 0) <> COALESCE(cardinality(rule_events), 0) OR
+       cardinality(rule_criterion_offsets) <> 2 * COALESCE(cardinality(rule_events), 0) + 1 THEN
         RAISE EXCEPTION 'consistency plan does not match requests';
     END IF;
     result_global_ids := array_fill(NULL::BIGINT, ARRAY[request_count]);
     result_errors := array_fill(NULL::TEXT, ARRAY[request_count]);
+    result_codes := array_fill(NULL::TEXT, ARRAY[request_count]);
 
     IF criterion_count > 0 THEN
         criterion_tx_ids := array_fill(-1::BIGINT, ARRAY[criterion_count]);
@@ -370,6 +409,16 @@ BEGIN
     -- Plan this per flush: a plan cached while the table was tiny could keep
     -- scanning it sequentially as it grows.
     EXECUTE {{tail_query}} INTO inserted_gid;
+
+    -- Only events that the caller has not verified can have changed the rules.
+    -- A node that wrote last therefore skips this lookup.
+    IF inserted_gid > verified_gid THEN
+        EXECUTE {{rule_tail_query}} INTO current_rule_gid;
+        IF current_rule_gid <> expected_rule_gid THEN
+            RETURN QUERY SELECT -1, NULL::BIGINT, NULL::BIGINT, NULL::BIGINT, 'ORRCH'::TEXT, 'rules changed'::TEXT;
+            RETURN;
+        END IF;
+    END IF;
 
     IF latest_query IS NOT NULL THEN
         FOR latest_record IN EXECUTE latest_query
@@ -404,6 +453,7 @@ BEGIN
                 result_errors[current_index + 1] := format(
                     'OptimisticConcurrencyException:StreamVersionConflict: Expected (%s, %s), Actual (%s, %s)',
                     expected_tx_id, expected_gid, criterion_tx_id, criterion_gid);
+                result_codes[current_index + 1] := 'P0001';
                 request_rejected := TRUE;
                 EXIT;
             END IF;
@@ -417,12 +467,19 @@ BEGIN
         inserted_gid := preceding_gid + jsonb_array_length(request -> 'events');
         inserted_tx_id := inserted_gid + 1;
 
-        last_inserted_gid := inserted_gid;
+        rule_index := request_rule_offsets[current_index + 1];
+        rule_end := request_rule_offsets[current_index + 2];
+        -- A rule can reject a later event after earlier ones changed the state.
+        IF rule_index < rule_end THEN
+            preceding_tx_ids := criterion_tx_ids;
+            preceding_gids := criterion_gids;
+        END IF;
+
         -- Project each final event document onto each distinct key shape
         -- and look up its criterion ID directly. Work scales with shapes,
         -- not the number of criteria or requests in the batch. Processing
         -- events in order leaves each criterion at its last matching event.
-        IF criterion_count > 0 THEN
+        IF criterion_count > 0 OR rule_index < rule_end THEN
             request_documents := '{}'::JSONB[];
             FOR event_record IN
                 SELECT preceding_gid + event_ordinality AS global_id,
@@ -438,6 +495,34 @@ BEGIN
                     AS events(event_item, event_ordinality)
                 ORDER BY event_ordinality
                 LOOP
+                    WHILE rule_index < rule_end AND rule_events[rule_index] = event_record.global_id - preceding_gid LOOP
+                        rule_tx_id := -1;
+                        rule_gid := -1;
+                        outcome_gid := -1;
+                        FOR rule_criterion_index IN rule_criterion_offsets[2 * rule_index - 1]..rule_criterion_offsets[2 * rule_index] - 1 LOOP
+                            criterion_id := rule_criterion_ids[rule_criterion_index];
+                            IF criterion_gids[criterion_id] > rule_gid THEN
+                                rule_tx_id := criterion_tx_ids[criterion_id];
+                                rule_gid := criterion_gids[criterion_id];
+                            END IF;
+                        END LOOP;
+                        FOR rule_criterion_index IN rule_criterion_offsets[2 * rule_index]..rule_criterion_offsets[2 * rule_index + 1] - 1 LOOP
+                            outcome_gid := GREATEST(outcome_gid, criterion_gids[rule_criterion_ids[rule_criterion_index]]);
+                        END LOOP;
+                        request_rejected := CASE rule_modes[rule_index]
+                            WHEN 0 THEN rule_gid >= 0 AND outcome_gid = rule_gid
+                            WHEN 1 THEN rule_gid < 0 OR outcome_gid <> rule_gid
+                            ELSE TRUE
+                        END;
+                        IF request_rejected THEN
+                            result_errors[current_index + 1] := format('%s:%s:%s', rule_index, rule_tx_id, rule_gid);
+                            result_codes[current_index + 1] := 'ORRVI';
+                            EXIT;
+                        END IF;
+                        rule_index := rule_index + 1;
+                    END LOOP;
+                    EXIT WHEN request_rejected;
+
                     FOREACH criterion_shape IN ARRAY shapes
                         LOOP
                             SELECT jsonb_object_agg(key, event_record.document ->> key)
@@ -454,6 +539,12 @@ BEGIN
                         request_documents := array_append(request_documents, event_record.document);
                     END IF;
                 END LOOP;
+            IF request_rejected THEN
+                criterion_tx_ids := preceding_tx_ids;
+                criterion_gids := preceding_gids;
+                inserted_gid := preceding_gid;
+                CONTINUE;
+            END IF;
             IF predicate_query IS NOT NULL THEN
                 FOR matching_record IN EXECUTE predicate_query USING request_documents,
                     ARRAY(SELECT generate_series(preceding_gid + 1, inserted_gid)) LOOP
@@ -463,6 +554,7 @@ BEGIN
             END IF;
         END IF;
 
+        last_inserted_gid := inserted_gid;
         result_global_ids[current_index + 1] := inserted_gid;
     END LOOP;
 
@@ -504,10 +596,10 @@ BEGIN
                outcome.global_id,
                outcome.global_id + 1,
                outcome.global_id,
-               CASE WHEN outcome.message IS NOT NULL THEN 'P0001'::TEXT ELSE NULL::TEXT END,
+               outcome.code,
                outcome.message
-        FROM unnest(result_global_ids, result_errors) WITH ORDINALITY
-            AS outcome(global_id, message, ordinality)
+        FROM unnest(result_global_ids, result_codes, result_errors) WITH ORDINALITY
+            AS outcome(global_id, code, message, ordinality)
         ORDER BY outcome.ordinality;
 END;
 $write$
@@ -520,6 +612,10 @@ BEGIN
     definition := replace(definition, '{{tail_query}}', quote_literal(format(
         'SELECT GREATEST((SELECT MAX(global_id) FROM %1$I.%2$I), (SELECT MAX(write_id) FROM %1$I.%3$I), -1)',
         schema_name, boundary_name || '_orisun_es_event', boundary_name || '_orisun_es_write')));
+    definition := replace(definition, '{{rule_tail_query}}', quote_literal(format(
+        'SELECT GREATEST((SELECT MAX(global_id) FROM %1$I.%2$I WHERE event_type = %3$L),
+                         (SELECT MAX(global_id) FROM %1$I.%2$I WHERE event_type = %4$L), -1)',
+        schema_name, boundary_name || '_orisun_es_event', '$RuleDefined', '$RuleRetired')));
     definition := replace(definition, '{{lock_name}}', quote_literal(schema_name || '.' || boundary_name || '::position_draw'));
     EXECUTE definition;
 END;
