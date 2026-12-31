@@ -12,6 +12,13 @@ const (
 	// RuleDefinedEventType and RuleRetiredEventType change a boundary's rules.
 	RuleDefinedEventType = "$RuleDefined"
 	RuleRetiredEventType = "$RuleRetired"
+
+	// Index events describe a boundary's indexes. See package indexing.
+	IndexDefinedEventType       = "$IndexDefined"
+	IndexReadyEventType         = "$IndexReady"
+	IndexFailedEventType        = "$IndexFailed"
+	IndexDropRequestedEventType = "$IndexDropRequested"
+	IndexDroppedEventType       = "$IndexDropped"
 )
 
 // systemEventTypes share the log with application events but describe the
@@ -19,7 +26,10 @@ const (
 // name, so application queries never observe them by accident. Reads, latest
 // lookups, consistency checks, and rules must all apply this in the same way:
 // otherwise a caller could observe one context and be judged against another.
-var systemEventTypes = []string{RuleDefinedEventType, RuleRetiredEventType}
+var systemEventTypes = []string{
+	RuleDefinedEventType, RuleRetiredEventType,
+	IndexDefinedEventType, IndexReadyEventType, IndexFailedEventType, IndexDropRequestedEventType, IndexDroppedEventType,
+}
 
 // SystemEventTypes returns the event types hidden from unnamed queries.
 func SystemEventTypes() []string { return slices.Clone(systemEventTypes) }
@@ -50,7 +60,7 @@ func RequiresEventType(fields map[string]any) bool {
 
 // CanHideSystemEventsLate reports whether a query may be run without excluding
 // system events, on the condition that it is run again with the exclusion if
-// its result contains one. Rule events are rare, so nearly every query then
+// its result contains one. System events are rare, so nearly every query then
 // avoids evaluating the exclusion for each event it reads. It does not apply
 // once a criterion names a type: a system event may then belong in the result.
 func CanHideSystemEventsLate(criteria []map[string]any) bool {

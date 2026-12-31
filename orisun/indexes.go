@@ -19,6 +19,8 @@ const (
 
 	BoundaryIndexStateBuilding = "building"
 	BoundaryIndexStateReady    = "ready"
+	BoundaryIndexStateFailed   = "failed"
+	BoundaryIndexStateDropping = "dropping"
 )
 
 type BoundaryIndex struct {

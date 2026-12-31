@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
-	"github.com/OrisunLabs/Orisun/rules"
 	"github.com/goccy/go-json"
 	"github.com/lib/pq"
 )
@@ -46,7 +45,7 @@ func requireBoundaryStorage(ctx context.Context, tx *sql.Tx, schema, boundary st
 					return fmt.Errorf("upgrade event envelope: %w", err)
 				}
 			}
-			if err := refuseUnenforcedRules(ctx, tx, table("_orisun_es_event")); err != nil {
+			if err := refuseReservedEventTypes(ctx, tx, table("_orisun_es_event")); err != nil {
 				return err
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE "+versions+" SET version = $1 WHERE id = 1", boundarySchemaVersion)
@@ -70,18 +69,20 @@ func requireBoundaryStorage(ctx context.Context, tx *sql.Tx, schema, boundary st
 	return err
 }
 
-// refuseUnenforcedRules stops an upgrade from giving force to events that an
-// earlier release stored as ordinary application data.
-func refuseUnenforcedRules(ctx context.Context, tx *sql.Tx, eventTable string) error {
-	var position sql.NullInt64
-	if err := tx.QueryRowContext(ctx, "SELECT MIN(global_id) FROM "+eventTable+" WHERE event_type IN ($1, $2)",
-		rules.DefinedEventType, rules.RetiredEventType).Scan(&position); err != nil {
+// refuseReservedEventTypes stops an upgrade from giving meaning to events that
+// an earlier release stored as ordinary application data, or hiding them.
+func refuseReservedEventTypes(ctx context.Context, tx *sql.Tx, eventTable string) error {
+	var position int64
+	var eventType string
+	err := tx.QueryRowContext(ctx, "SELECT global_id, event_type FROM "+eventTable+
+		" WHERE event_type IN ("+systemEventTypeList+") ORDER BY global_id LIMIT 1").Scan(&position, &eventType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	if position.Valid {
-		return fmt.Errorf("the event at position %d uses the type %s or %s, which is now reserved for rules", position.Int64, rules.DefinedEventType, rules.RetiredEventType)
-	}
-	return nil
+	return fmt.Errorf("the event at position %d has the type %s, which is now reserved for Orisun", position, eventType)
 }
 
 // Envelope keys held in version 4 and 5 documents. Events written before

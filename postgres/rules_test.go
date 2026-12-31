@@ -376,10 +376,15 @@ func TestPostgresRuleStorageUpgrade(t *testing.T) {
 	require.NoError(t, RunDbScripts(db, "test_boundary", "public", t.Context()))
 	require.Equal(t, boundarySchemaVersion, version())
 
-	require.NoError(t, saver.saveRuleTest(t, ruleTestEvent(rules.DefinedEventType, usernameRule)))
-	setVersion(6)
-	require.ErrorContains(t, RunDbScripts(db, "test_boundary", "public", t.Context()), "reserved for rules")
-	require.Equal(t, 6, version())
+	for _, eventType := range orisun.SystemEventTypes() {
+		clearTestEvents(t, db)
+		_, err := db.Exec(`INSERT INTO public.test_boundary_orisun_es_event (global_id, transaction_id, event_type, date_created, metadata, data)
+			VALUES (0, 1, $1, '2026-01-01T00:00:00Z', '{}', '{}')`, eventType)
+		require.NoError(t, err)
+		setVersion(6)
+		require.ErrorContains(t, RunDbScripts(db, "test_boundary", "public", t.Context()), eventType+", which is now reserved")
+		require.Equal(t, 6, version())
+	}
 }
 
 func TestPostgresSystemEvents(t *testing.T) {
@@ -390,4 +395,9 @@ func TestPostgresSystemEvents(t *testing.T) {
 func TestPostgresSystemEventsWithinSave(t *testing.T) {
 	_, saver, _ := newExecutionTest(t)
 	storagecontract.SystemEventsWithinSave(t, saver, "test_boundary")
+}
+
+func TestPostgresIndexEvents(t *testing.T) {
+	_, saver, _ := newExecutionTest(t)
+	storagecontract.IndexEvents(t, saver, "test_boundary")
 }

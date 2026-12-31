@@ -341,9 +341,12 @@ func TestRuleStorageUpgrade(t *testing.T) {
 	require.EqualValues(t, 1, h.count())
 
 	h.accept(defineRule(usernameRule))
-	version, err = upgrade()
-	require.ErrorContains(t, err, "position 2")
-	require.Equal(t, 11, version)
+	for _, eventType := range eventstore.SystemEventTypes() {
+		h.exec("UPDATE orisun_es_event SET event_type = '" + eventType + "' WHERE global_id = 2")
+		version, err = upgrade()
+		require.ErrorContains(t, err, "position 2 has the type "+eventType)
+		require.Equal(t, 11, version)
+	}
 }
 
 func TestSystemEvents(t *testing.T) {
@@ -364,4 +367,9 @@ func TestSystemEvents(t *testing.T) {
 func TestSystemEventsWithinSave(t *testing.T) {
 	h := newRuleHarness(t)
 	storagecontract.SystemEventsWithinSave(t, h.saver, gcBoundary)
+}
+
+func TestIndexEvents(t *testing.T) {
+	h := newRuleHarness(t)
+	storagecontract.IndexEvents(t, h.saver, gcBoundary)
 }

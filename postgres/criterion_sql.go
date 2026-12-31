@@ -59,7 +59,7 @@ func (s criterionSource) field(key string) (scalar string, kind fieldKind, value
 	return "(" + p + "data ->> " + literal + ")", jsonField, p + "data -> " + literal
 }
 
-// systemEventTypeList must match orisun_visible_event_sql.
+// systemEventTypeList must match orisun_system_event_types.
 var systemEventTypeList = "'" + strings.Join(eventstore.SystemEventTypes(), "', '") + "'"
 
 // criterionSQL renders one AND criterion. Equality fields come first so cheap

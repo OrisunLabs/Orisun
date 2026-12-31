@@ -1254,7 +1254,7 @@ func TestBuildCriteriaSQL(t *testing.T) {
 	caseExpr := func(k string) string {
 		return `CASE json_type(data, '$."` + k + `"') WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(json_extract(data, '$."` + k + `"') AS TEXT) END`
 	}
-	const visible = "event_type NOT IN ('$RuleDefined', '$RuleRetired')"
+	const visible = "event_type NOT IN ('$RuleDefined', '$RuleRetired', '$IndexDefined', '$IndexReady', '$IndexFailed', '$IndexDropRequested', '$IndexDropped')"
 	cases := []struct {
 		name  string
 		input []map[string]any

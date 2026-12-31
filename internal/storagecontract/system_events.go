@@ -24,6 +24,12 @@ func SystemEvents(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 	require.NoError(t, save(nil, "Note", `{"rule":"r","n":2}`))
 	require.NoError(t, save(nil, orisun.RuleRetiredEventType, `{"rule":"r"}`))
 
+	for _, eventType := range orisun.SystemEventTypes() {
+		if eventType != orisun.RuleDefinedEventType && eventType != orisun.RuleRetiredEventType {
+			require.NoError(t, save(nil, eventType, `{"rule":"r","on":"Other"}`))
+		}
+	}
+
 	const note, defined, retired = "Note", orisun.RuleDefinedEventType, orisun.RuleRetiredEventType
 	tag := func(key, operator, value string) orisun.ReadTag {
 		return orisun.ReadTag{Key: key, Operator: operator, Value: value}
@@ -100,6 +106,11 @@ func SystemEventsWithinSave(t *testing.T, saver orisun.EventsSaver, boundary str
 	require.NoError(t, save(event("Named", `{}`)))
 	require.NoError(t, save(idle, event("Unnamed", `{}`)))
 	require.NoError(t, save(event("Unnamed", `{}`)))
+	for _, eventType := range orisun.SystemEventTypes() {
+		if eventType != orisun.RuleDefinedEventType && eventType != orisun.RuleRetiredEventType {
+			require.NoError(t, save(event(eventType, `{"on":"Idle"}`), event("Unnamed", `{}`)), eventType)
+		}
+	}
 	require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(save(idle, event("Named", `{}`))))
 	require.NoError(t, save(event("Idle", `{"on":"Idle"}`)))
 	require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(save(event("Unnamed", `{}`))))

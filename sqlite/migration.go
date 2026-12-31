@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
-	"github.com/OrisunLabs/Orisun/rules"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -137,7 +136,7 @@ func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) 
 		if err := upgradeEventStorage(conn, version); err != nil {
 			return fmt.Errorf("upgrade event storage: %w", err)
 		}
-		if err := refuseUnenforcedRules(conn); err != nil {
+		if err := refuseReservedEventTypes(conn); err != nil {
 			return fmt.Errorf("upgrade event storage: %w", err)
 		}
 		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
@@ -167,15 +166,14 @@ DELETE FROM events_count;`, nil); err != nil {
 	return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
 }
 
-// refuseUnenforcedRules stops an upgrade from giving force to events that an
-// earlier release stored as ordinary application data.
-func refuseUnenforcedRules(conn *sqlite.Conn) error {
-	position, found, err := queryInt64(conn, "SELECT global_id FROM orisun_es_event WHERE event_type IN (?, ?) ORDER BY global_id LIMIT 1",
-		rules.DefinedEventType, rules.RetiredEventType)
-	if err == nil && found {
-		err = fmt.Errorf("the event at position %d uses the type %s or %s, which is now reserved for rules", position, rules.DefinedEventType, rules.RetiredEventType)
-	}
-	return err
+// refuseReservedEventTypes stops an upgrade from giving meaning to events that
+// an earlier release stored as ordinary application data, or hiding them.
+func refuseReservedEventTypes(conn *sqlite.Conn) error {
+	return sqlitex.ExecuteTransient(conn, "SELECT global_id, event_type FROM orisun_es_event WHERE NOT ("+visibleEventSQL+") ORDER BY global_id LIMIT 1", &sqlitex.ExecOptions{
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			return fmt.Errorf("the event at position %d has the type %s, which is now reserved for Orisun", stmt.ColumnInt64(0), stmt.ColumnText(1))
+		},
+	})
 }
 
 func upgradeEventStorage(conn *sqlite.Conn, version int) error {
