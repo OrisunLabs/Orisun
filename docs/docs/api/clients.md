@@ -517,10 +517,10 @@ existing deployment. Both client save methods are supported.
 
 ## Client credentials
 
-Orisun does not authenticate requests, so clients need no credentials. The current
-Go, Node.js, and Java clients still accept a username and password; the server
-ignores them. Their user-management methods return `UNIMPLEMENTED`. See
-[Security](../operations/security).
+Orisun does not authenticate requests, so clients take no credentials and have no
+user-management methods. Older client versions still accept a username and
+password, which the server ignores, and their user-management methods return
+`UNIMPLEMENTED`. See [Security](../operations/security).
 
 ## Proto Files
 
