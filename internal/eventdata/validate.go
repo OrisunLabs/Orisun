@@ -3,7 +3,6 @@ package eventdata
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/goccy/go-json"
@@ -88,48 +87,4 @@ func VisitRootMembers(data string, visit func(key, value string) bool) error {
 		}
 	}
 	return nil
-}
-
-// Same reports whether two valid JSON documents hold the same value. Backends
-// may store other spacing, key order, and spellings of numbers than callers sent.
-func Same(a, b string) (bool, error) {
-	if a == b {
-		return true, nil
-	}
-	var values [2]any
-	for i, document := range []string{a, b} {
-		decoder := json.NewDecoder(strings.NewReader(document))
-		decoder.UseNumber()
-		if err := decoder.Decode(&values[i]); err != nil {
-			return false, err
-		}
-	}
-	return sameValue(values[0], values[1]), nil
-}
-
-func sameValue(a, b any) bool {
-	switch a := a.(type) {
-	case map[string]any:
-		b, ok := b.(map[string]any)
-		if !ok || len(a) != len(b) {
-			return false
-		}
-		for key, value := range a {
-			if other, exists := b[key]; !exists || !sameValue(value, other) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		b, ok := b.([]any)
-		return ok && slices.EqualFunc(a, b, sameValue)
-	case json.Number:
-		b, ok := b.(json.Number)
-		if !ok {
-			return false
-		}
-		order, comparable := CompareJSONNumbers(string(a), string(b))
-		return comparable && order == 0
-	}
-	return a == b
 }

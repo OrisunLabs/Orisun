@@ -28,73 +28,29 @@ type Find func(criteria []orisun.ReadCriterion) (*FoundEvent, error)
 type Request struct {
 	EventType string
 	Data      string
-	// Change is set for rule events.
-	Change *Change
 }
 
-// Fact is an event that a rule records because of a request.
-type Fact struct {
-	EventType string
-	Data      string
-	rule      *Rule
-}
-
-// Answer applies the active rules to a save. It returns the facts to store
-// directly after each request, or a FAILED_PRECONDITION error naming the rule
-// that refuses the save. A request that cannot be shown to obey a rule breaks it.
+// Check applies the active rules to a save. It returns a FAILED_PRECONDITION
+// error naming the rule that refuses the save. An event that cannot be shown to
+// obey a rule breaks it.
 //
-// Each request sees the requests before it and their facts. The rules for one
-// request all see the log as it was before that request.
-func (s *Set) Answer(requests []Request, dateCreated string, find Find) ([][]Fact, error) {
-	answers := make([][]Fact, len(requests))
+// Each event sees those before it in the save. The rules for one event all see
+// the log as it was before that event.
+func (s *Set) Check(requests []Request, dateCreated string, find Find) error {
 	save := &pendingSave{dateCreated: dateCreated, find: find}
-	var changes []Change
-	for i, request := range requests {
-		if err := s.CheckSender(request.EventType); err != nil {
-			return nil, err
-		}
-		if request.Change != nil {
-			changes = append(changes, *request.Change)
-			if err := s.With(changes...).checkTypes(); err != nil {
-				return nil, err
-			}
-		}
+	for _, request := range requests {
 		if active := s.For(request.EventType); len(active) > 0 {
 			judged, err := newRecord(request.EventType, dateCreated, request.Data)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if err := save.checkIdentity(active, judged); err != nil {
-				return nil, err
-			}
-			if answers[i], err = answer(active, judged, save.lookup); err != nil {
-				return nil, err
+			for _, rule := range active {
+				if err := rule.check(judged, save.lookup); err != nil {
+					return err
+				}
 			}
 		}
-		save.add(request, answers[i])
-	}
-	return answers, nil
-}
-
-// CheckSender returns an error for a type that only rules may record. Answer
-// includes it.
-func (s *Set) CheckSender(eventType string) error {
-	if s == nil {
-		return nil
-	}
-	if rule, ok := s.recorded[eventType]; ok {
-		return violation(rule, eventType, "", "callers cannot save this type, because rules record it")
-	}
-	return nil
-}
-
-// checkTypes keeps requests and facts apart: a type is saved by callers or
-// recorded by rules, never both.
-func (s *Set) checkTypes() error {
-	for _, rule := range s.byName {
-		if by, ok := s.recorded[rule.on]; ok {
-			return statuscode.Errorf(statuscode.FailedPrecondition, "rule %q cannot answer %s, because rule %q records it", rule.name, rule.on, by)
-		}
+		save.events = append(save.events, request)
 	}
 	return nil
 }
@@ -105,13 +61,6 @@ type pendingSave struct {
 	find        Find
 	events      []Request
 	index       eventIndex // of events, filled when a lookup first needs it
-}
-
-func (p *pendingSave) add(request Request, facts []Fact) {
-	p.events = append(p.events, request)
-	for _, fact := range facts {
-		p.events = append(p.events, Request{EventType: fact.EventType, Data: fact.Data})
-	}
 }
 
 func (p *pendingSave) latest(criteria []criterion) (*record, error) {
@@ -161,48 +110,21 @@ func (f Find) record(criteria []criterion) (*record, error) {
 // finder answers one lookup.
 type finder func(rule *Rule, l *lookup, criteria []criterion) (*record, error)
 
-// run is one execution of a rule: for the request, an item, or a group.
-type run struct {
-	rule    *Rule
-	lookups [][]criterion // aligned with rule.find
-	facts   []Fact
+// check judges an event. It returns an error if the rule refuses it.
+func (r *Rule) check(request *record, find finder) error {
+	groups, err := r.groups(request)
+	if err != nil {
+		return r.violation("", err.Error())
+	}
+	for _, item := range groups {
+		if err := r.run(scope{request: request, item: item, found: make(map[string]*record, len(r.find))}, find); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func answer(active []*Rule, request *record, find finder) ([]Fact, error) {
-	var runs []run
-	recording := 0
-	for _, rule := range active {
-		groups, err := rule.groups(request)
-		if err != nil {
-			return nil, rule.violation("", err.Error())
-		}
-		for _, item := range groups {
-			next, err := rule.run(scope{request: request, item: item, found: make(map[string]*record, len(rule.find))}, find)
-			if err != nil {
-				return nil, err
-			}
-			if len(next.facts) > 0 {
-				recording++
-			}
-			runs = append(runs, next)
-		}
-	}
-	if recording == 0 {
-		return nil, nil
-	}
-	if recording > 1 {
-		if err := checkConflicts(runs); err != nil {
-			return nil, err
-		}
-	}
-	var facts []Fact
-	for _, r := range runs {
-		facts = append(facts, r.facts...)
-	}
-	return facts, nil
-}
-
-// groups lists what the rule runs for. A nil group is the request itself.
+// groups lists what the rule runs for. A nil group is the event itself.
 func (r *Rule) groups(request *record) ([]*group, error) {
 	if r.each == nil {
 		return []*group{nil}, nil
@@ -254,118 +176,41 @@ func (r *Rule) groups(request *record) ([]*group, error) {
 	return groups, nil
 }
 
-func (r *Rule) run(s scope, find finder) (run, error) {
-	result := run{rule: r, lookups: make([][]criterion, len(r.find))}
+// run judges the event, one of its items, or a group of them.
+func (r *Rule) run(s scope, find finder) error {
 	for i := range r.find {
 		l := &r.find[i]
 		s.found[l.name] = nil
 		criteria, err := l.bind(s)
 		if err != nil {
-			return run{}, r.violation("", fmt.Sprintf("lookup %q: %v", l.name, err))
+			return r.violation("", fmt.Sprintf("lookup %q: %v", l.name, err))
 		}
-		result.lookups[i] = criteria
 		if len(criteria) == 0 {
 			continue // it depends on a lookup that found nothing
 		}
 		if s.found[l.name], err = find(r, l, criteria); err != nil {
-			return run{}, err
+			return err
 		}
 	}
 	if r.when != nil {
 		applies, err := r.when.holds(s)
 		if err != nil {
-			return run{}, r.violation("", fmt.Sprintf("cannot decide when it applies: %v%s", err, r.evidence(s)))
+			return r.violation("", fmt.Sprintf("cannot decide when it applies: %v%s", err, r.evidence(s)))
 		}
 		if !applies {
-			return result, nil
+			return nil
 		}
 	}
 	for _, requirement := range r.require {
 		held, err := requirement.condition.holds(s)
 		if err != nil {
-			return run{}, r.violation(requirement.name, fmt.Sprintf("%q cannot be checked: %v", requirement.name, err))
+			return r.violation(requirement.name, fmt.Sprintf("%q cannot be checked: %v", requirement.name, err))
 		}
 		if !held {
-			return run{}, r.violation(requirement.name, fmt.Sprintf("%q does not hold%s", requirement.name, r.evidence(s)))
-		}
-	}
-	for _, fact := range r.record {
-		var data strings.Builder
-		data.WriteByte('{')
-		for i, a := range fact.fields {
-			value, err := a.value.value(s)
-			if err == nil && value == "" {
-				err = a.value.missing(s)
-			}
-			if err != nil {
-				return run{}, r.violation("", fmt.Sprintf("cannot record %s: field %q: %v", fact.eventType, a.field, err))
-			}
-			name, err := json.Marshal(a.field)
-			if err != nil {
-				return run{}, err
-			}
-			if i > 0 {
-				data.WriteByte(',')
-			}
-			data.Write(name)
-			data.WriteByte(':')
-			data.WriteString(value)
-		}
-		data.WriteByte('}')
-		result.facts = append(result.facts, Fact{EventType: fact.eventType, Data: data.String(), rule: r})
-	}
-	return result, nil
-}
-
-// checkConflicts refuses facts whose order would matter. Every run started from
-// the same state, so if one lookup matches facts of two runs, each fact ignores
-// the other, and the later one would silently win.
-func checkConflicts(runs []run) error {
-	var facts eventIndex
-	var recordedBy []int // the run of each fact
-	for i := range runs {
-		for _, fact := range runs[i].facts {
-			parsed, err := newRecord(fact.EventType, "", fact.Data)
-			if err != nil {
-				return err
-			}
-			facts.add(parsed)
-			recordedBy = append(recordedBy, i)
-		}
-	}
-	for i := range runs {
-		for j, criteria := range runs[i].lookups {
-			first, second := -1, -1
-			for _, c := range criteria {
-				byValue, uncertain := facts.candidates(c)
-				for _, candidates := range [][]int{byValue, uncertain} {
-					for _, candidate := range candidates {
-						matched, err := c.matches(facts.events[candidate])
-						if err != nil {
-							return runs[i].rule.violation("", fmt.Sprintf("lookup %q: %v", runs[i].rule.find[j].name, err))
-						}
-						if by := recordedBy[candidate]; matched && first < 0 {
-							first = by
-						} else if matched && by != first {
-							second = by
-						}
-						if second >= 0 {
-							return runs[i].rule.conflict(&runs[i].rule.find[j], runs[min(first, second)].rule, runs[max(first, second)].rule)
-						}
-					}
-				}
-			}
+			return r.violation(requirement.name, fmt.Sprintf("%q does not hold%s", requirement.name, r.evidence(s)))
 		}
 	}
 	return nil
-}
-
-func (r *Rule) conflict(l *lookup, first, second *Rule) error {
-	who := fmt.Sprintf("rules %q and %q each record", first.name, second.name)
-	if first == second {
-		who = fmt.Sprintf("rule %q records, for more than one item,", first.name)
-	}
-	return r.violation("", fmt.Sprintf("%s an event that lookup %q finds, so the result would depend on their order", who, l.name))
 }
 
 // criterion is a pattern with a value for every term.
@@ -376,8 +221,8 @@ type criterion struct {
 }
 
 // bind leaves out patterns that compare with something an earlier lookup did not
-// find, because a missing value equals nothing. The request and its items must
-// have the fields that a lookup uses.
+// find, because a missing value equals nothing. The event being saved and its
+// items must have the fields that a lookup uses.
 func (l *lookup) bind(s scope) ([]criterion, error) {
 	criteria := make([]criterion, 0, len(l.patterns))
 patterns:
@@ -468,40 +313,6 @@ func textMatches(raw, text string) (bool, error) {
 	return false, errors.New("must be a string, boolean, or plain integer to be compared")
 }
 
-// recordedByKey names the rule that recorded a fact in the fact's metadata.
-const recordedByKey = "$recorded_by"
-
-// Metadata returns the metadata to store with the fact: the fields of the
-// request's metadata, and the rule that recorded the fact.
-func (f Fact) Metadata(request string) (string, error) {
-	source, err := json.Marshal(struct {
-		Rule string `json:"rule"`
-		orisun.Position
-	}{f.rule.name, f.rule.position})
-	if err != nil {
-		return "", err
-	}
-	metadata := `{"` + recordedByKey + `":` + string(source)
-	// Metadata can be any JSON value. Only an object has fields to pass on.
-	if body, isObject := strings.CutPrefix(request, "{"); isObject {
-		if body = strings.TrimLeft(body, " \t\r\n"); body != "}" {
-			return metadata + "," + body, nil
-		}
-	}
-	return metadata + "}", nil
-}
-
-// ValidateMetadata refuses metadata in which a caller claims that a rule
-// recorded the event. The metadata must be valid JSON.
-func ValidateMetadata(metadata string) error {
-	metadata = strings.TrimLeft(metadata, " \t\r\n")
-	claimed, err := isFact(metadata)
-	if err == nil && claimed {
-		err = statuscode.Errorf(statuscode.InvalidArgument, "metadata field %q is reserved for events that rules record", recordedByKey)
-	}
-	return err
-}
-
 // evidence names the events that a decision was based on.
 func (r *Rule) evidence(s scope) string {
 	var text strings.Builder
@@ -522,7 +333,7 @@ func (r *Rule) violation(requirement, reason string) error {
 	return violation(r.name, r.on, requirement, reason)
 }
 
-// violation is the error for a request that a rule does not allow. It differs
+// violation is the error for an event that a rule does not allow. It differs
 // from a stale CCC observation, which asks the caller to reload and decide again.
 func violation(rule, eventType, requirement, reason string) error {
 	metadata := map[string]string{"rule": rule, "event_type": eventType}

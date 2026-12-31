@@ -38,14 +38,6 @@ func beginWriteSQL(schema, boundary string) string {
 	return "SELECT * FROM " + pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(boundary+"_orisun_begin_write") + "($1::TEXT, $2::BIGINT, $3::BIGINT)"
 }
 
-// savedEventsSQL reads the save that holds position $1 and has commit position
-// $2. The events of a save are adjacent.
-func savedEventsSQL(schema, boundary string) string {
-	table := postgresEventTable(schema, boundary)
-	return "SELECT event_type, data::TEXT, COALESCE(metadata::TEXT, '') FROM " + table + " WHERE global_id < $2 AND global_id > COALESCE((SELECT global_id FROM " + table +
-		" WHERE global_id < $1 AND transaction_id <> $2 ORDER BY global_id DESC LIMIT 1), -1) ORDER BY global_id"
-}
-
 const selectMatchingEvents = `
 SELECT * FROM %s.get_matching_events_v5($1::text, $2::text, $3::jsonb, $4::jsonb, $5, $6::INT, $7::BOOLEAN)
 `

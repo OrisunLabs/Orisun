@@ -196,9 +196,8 @@ A flush that contains an event which [rules](./concepts/rules) apply to takes a
 different route to the same write function. The worker opens a transaction and
 calls `<boundary>_orisun_begin_write`, which takes the same advisory lock and
 returns the events that the whole flush is expected to look up. The worker then
-judges requests in Go, in queue order: retries by `id` first, then CCC
-observations, then rules. Accepted requests and their facts stay in memory, where
-later requests can find them, until one call to the write function stores them. A
+judges requests in Go, in queue order: CCC observations first, then rules.
+Accepted requests stay in memory, where later requests can find them, until one call to the write function stores them. A
 lookup whose answer was not read ahead costs another round trip. Both functions
 first check that the node's copy of the rules is current. If it is not, the flush
 writes nothing, reloads the rules, and starts again.
@@ -412,7 +411,7 @@ durable event history or advancing a checkpoint incorrectly.
 | Failure | Result |
 | --- | --- |
 | Any CCC observation no longer equals the latest position of its query | That request returns `ALREADY_EXISTS`; none of its events are appended |
-| An event breaks a rule | That request returns `FAILED_PRECONDITION`; neither its events nor any facts are appended |
+| An event breaks a rule | That request returns `FAILED_PRECONDITION`; none of its events are appended |
 | Index build fails | `$IndexFailed` records the reason; saving `$IndexDefined` again retries |
 | CCC conflict in a group flush | Only that request is rejected; later requests continue in queue order |
 | SQLite request-local validation or insert failure | Its savepoint rolls back; later requests continue |

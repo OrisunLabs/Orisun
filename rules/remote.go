@@ -11,12 +11,12 @@ import (
 // ask for many lookups at once, and keep accepted saves in memory until a whole
 // group is stored.
 
-// Applies reports whether saving an event of this type needs Answer.
+// Applies reports whether saving an event of this type needs Check.
 func (s *Set) Applies(eventType string) bool {
-	return IsRuleEvent(eventType) || len(s.For(eventType)) > 0 || s.CheckSender(eventType) != nil
+	return len(s.For(eventType)) > 0
 }
 
-// Prefetch calls find for the lookups that Original and Answer can need for a
+// Prefetch calls find for the lookups that Check can need for a
 // save. A caller can collect them, answer nil, and call Prefetch again once it
 // has the results: lookups that depend on those then follow. It is only a
 // forecast. Lookups that depend on events of the same group can be missing.
@@ -31,14 +31,7 @@ func (s *Set) Prefetch(requests []Request, dateCreated string, find Find) error 
 			return err
 		}
 		for _, rule := range active {
-			if rule.id != "" {
-				if id, err := rule.identity(judged); err == nil {
-					if _, err := find([]orisun.ReadCriterion{id.query()}); err != nil {
-						return err
-					}
-				}
-			}
-			// Answer reports whatever is wrong with the request.
+			// Check reports whatever is wrong with the event.
 			groups, err := rule.groups(judged)
 			if err != nil {
 				continue

@@ -80,11 +80,12 @@ func TestLargeSaves(t *testing.T) {
 		requests[i] = Request{EventType: "UserRegistered", Data: fmt.Sprintf(`{"username":"u%d"}`, i)}
 		lines[i] = fmt.Sprintf(`{"account":"%d","amount":1}`, i)
 	}
-	journal := Request{EventType: "Post", Data: `{"credits":[` + strings.Join(lines, ",") + `],"debits":[]}`}
+	journal := Request{EventType: "Post", Data: `{"lines":[` + strings.Join(lines, ",") + `]}`}
 	start := time.Now()
-	_, err := setOf(t, usernameRule).Answer(requests, now, history{}.find)
+	err := setOf(t, usernameRule).Check(requests, now, history{}.find)
 	require.NoError(t, err)
-	_, err = setOf(t, post("a", "b")...).Answer([]Request{journal}, now, func([]orisun.ReadCriterion) (*FoundEvent, error) {
+	err = setOf(t, `{"rule":"r","on":"Post","each":{"line":{"in":"event.lines","by":"account"}},"find":{"account":[{"__eventType":"Opened","account":{"$":"line.account"}}]},
+		"require":{"enough":{"$at_most":[{"$sum":"line.amount"},{"$":"account.balance"}]}}}`).Check([]Request{journal}, now, func([]orisun.ReadCriterion) (*FoundEvent, error) {
 		return &FoundEvent{EventType: "Opened", Data: `{"balance":1}`}, nil
 	})
 	require.NoError(t, err)

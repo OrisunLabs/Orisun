@@ -2,7 +2,6 @@ package rules
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,8 +36,7 @@ type Violation struct {
 
 // DryRun judges a boundary's history by a proposed rule in one ordered pass.
 // Each event is judged against the log as it stood when that event was saved,
-// including earlier events that would themselves have been rejected. The rule's
-// own facts are not added to the log: only facts that it already holds count.
+// including earlier events that would themselves have been rejected.
 //
 // Rules compare by equality only, so the latest match of every criterion is
 // found by the values it binds. The pass needs no index, and its memory grows
@@ -49,7 +47,6 @@ type DryRun struct {
 	latest  map[string]*replayLookup
 	reads   []fieldRead
 	allData bool
-	ids     map[string]orisun.Position // requests by their id
 	limit   int
 	result  DryRunResult
 }
@@ -104,7 +101,7 @@ func NewDryRun(definition string, limit int) (*DryRun, error) {
 	if err != nil {
 		return nil, statuscode.New(statuscode.InvalidArgument, err.Error())
 	}
-	run := &DryRun{rule: rule, limit: limit, ids: make(map[string]orisun.Position)}
+	run := &DryRun{rule: rule, limit: limit}
 	run.latest = make(map[string]*replayLookup, len(rule.find))
 	for _, l := range rule.find {
 		run.latest[l.name] = &replayLookup{patterns: run.prepare(l.patterns)}
@@ -139,11 +136,6 @@ func NewDryRun(definition string, limit int) (*DryRun, error) {
 	}
 	for _, requirement := range rule.require {
 		_ = requirement.condition.visit(noteAll)
-	}
-	for _, fact := range rule.record {
-		for _, a := range fact.fields {
-			_ = a.value.visit(noteAll)
-		}
 	}
 	return run, nil
 }
@@ -279,10 +271,7 @@ func (d *DryRun) judge(event DryRunEvent) error {
 			}
 		}
 	}
-	if err := d.checkIdentity(judged, event.Position); err != nil {
-		return err
-	}
-	_, err = answer([]*Rule{d.rule}, judged, func(_ *Rule, l *lookup, criteria []criterion) (*record, error) {
+	return d.rule.check(judged, func(_ *Rule, l *lookup, criteria []criterion) (*record, error) {
 		var latest *record
 		for _, c := range criteria {
 			if found := d.latest[l.name].patterns[c.index].latest[c.referenceKey()]; found != nil && (latest == nil || found.position.PreparePosition > latest.position.PreparePosition) {
@@ -294,25 +283,6 @@ func (d *DryRun) judge(event DryRunEvent) error {
 		}
 		return latest, nil
 	})
-	return err
-}
-
-// checkIdentity reports a request whose id the log already holds. Whether it was
-// an exact repeat does not matter: once the rule is active, neither is stored.
-func (d *DryRun) checkIdentity(request *record, position orisun.Position) error {
-	if d.rule.id == "" {
-		return nil
-	}
-	id, err := d.rule.identity(request)
-	if err != nil {
-		return err
-	}
-	text := id.values[1]
-	if first, used := d.ids[text]; used {
-		return d.rule.violation("", fmt.Sprintf("%s %q is already used at position (%d, %d)", d.rule.id, text, first.CommitPosition, first.PreparePosition))
-	}
-	d.ids[strings.Clone(text)] = position
-	return nil
 }
 
 func (d *DryRun) track(source string, from *record) {

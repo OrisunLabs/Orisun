@@ -184,7 +184,7 @@ func saveFirstEvents(conn *sqlite.Conn, existing []eventstore.BoundaryIndex, now
 	if err := insertWriteContext(conn, lastID, "[]"); err != nil {
 		return err
 	}
-	return insertEventBatch(conn, prepareEventRows(events), nil, firstID, lastID, storedTime(now()))
+	return insertEventBatch(conn, prepareEventRows(events), firstID, lastID, storedTime(now()))
 }
 
 // moveIndexesIntoLog replaces the definitions that earlier releases kept in a

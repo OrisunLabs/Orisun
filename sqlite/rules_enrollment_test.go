@@ -18,16 +18,18 @@ import (
 const enrollmentLookups = `"course":[{"__eventType":["CourseOpened","Enrolled","Unenrolled"],"course":{"$":"event.course"}}],
   "student":[{"__eventType":["Enrolled","Unenrolled"],"course":{"$":"event.course"},"student":{"$":"event.student"}}]`
 
-const enrollRule = `{"rule":"enroll","on":"Enroll","find":{` + enrollmentLookups + `},
- "require":{"not enrolled yet":{"$not":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},"a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]}},
- "record":[{"__eventType":"Enrolled","course":{"$":"event.course"},"student":{"$":"event.student"},"capacity":{"$":"course.capacity"},"taken":{"$add":[{"$":"course.taken"},1]}}]}`
+// The caller states the running total. The rules check it, so the total is right
+// whoever writes it.
+const enrollRule = `{"rule":"enroll","on":"Enrolled","find":{` + enrollmentLookups + `},
+ "require":{"not enrolled yet":{"$not":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},"a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]},
+ "capacity stays":{"$equal":[{"$":"event.capacity"},{"$":"course.capacity"}]},"total is right":{"$equal":[{"$":"event.taken"},{"$add":[{"$":"course.taken"},1]}]}}}`
 
-const unenrollRule = `{"rule":"unenroll","on":"Unenroll","find":{` + enrollmentLookups + `},
- "require":{"enrolled":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},
- "record":[{"__eventType":"Unenrolled","course":{"$":"event.course"},"student":{"$":"event.student"},"capacity":{"$":"course.capacity"},"taken":{"$subtract":[{"$":"course.taken"},1]}}]}`
+const unenrollRule = `{"rule":"unenroll","on":"Unenrolled","find":{` + enrollmentLookups + `},
+ "require":{"enrolled":{"$equal":[{"$":"student.__eventType"},"Enrolled"]},
+ "capacity stays":{"$equal":[{"$":"event.capacity"},{"$":"course.capacity"}]},"total is right":{"$equal":[{"$":"event.taken"},{"$subtract":[{"$":"course.taken"},1]}]}}}`
 
-func enrolls(eventType, course, student string) eventstore.PreparedEvent {
-	return ruleEvent(eventType, fmt.Sprintf(`{"course":%q,"student":%q}`, course, student))
+func enrolls(eventType, course, student string, capacity, taken int) eventstore.PreparedEvent {
+	return ruleEvent(eventType, fmt.Sprintf(`{"course":%q,"student":%q,"capacity":%d,"taken":%d}`, course, student, capacity, taken))
 }
 
 func opened(course string, capacity int) eventstore.PreparedEvent {
@@ -65,18 +67,18 @@ func (h ruleHarness) checkTotals() map[string]int {
 	return totals
 }
 
-func TestFactsWithinSaveAndFlush(t *testing.T) {
+func TestTotalsWithinSaveAndFlush(t *testing.T) {
 	h := newRuleHarness(t)
 	h.accept(defineRule(enrollRule), defineRule(unenrollRule))
 	h.accept(opened("go", 2))
-	h.accept(enrolls("Enroll", "go", "a"), enrolls("Unenroll", "go", "a"), enrolls("Enroll", "go", "b"))
+	h.accept(enrolls("Enrolled", "go", "a", 2, 1), enrolls("Unenrolled", "go", "a", 2, 0), enrolls("Enrolled", "go", "b", 2, 1))
 	errs, err := h.flush(
 		// Rejected as a whole, so its first enrollment takes no seat.
-		eventstore.PreparedEventBatch{enrolls("Enroll", "go", "c"), enrolls("Enroll", "go", "b")},
-		eventstore.PreparedEventBatch{enrolls("Enroll", "go", "d")},
-		eventstore.PreparedEventBatch{enrolls("Enroll", "go", "e")},
-		eventstore.PreparedEventBatch{enrolls("Unenroll", "go", "b")},
-		eventstore.PreparedEventBatch{enrolls("Enroll", "go", "e")},
+		eventstore.PreparedEventBatch{enrolls("Enrolled", "go", "c", 2, 2), enrolls("Enrolled", "go", "b", 2, 3)},
+		eventstore.PreparedEventBatch{enrolls("Enrolled", "go", "d", 2, 2)},
+		eventstore.PreparedEventBatch{enrolls("Enrolled", "go", "e", 2, 3)},
+		eventstore.PreparedEventBatch{enrolls("Unenrolled", "go", "b", 2, 1)},
+		eventstore.PreparedEventBatch{enrolls("Enrolled", "go", "e", 2, 2)},
 	)
 	require.NoError(t, err)
 	for i, rejected := range []bool{true, false, true, false, false} {
@@ -89,9 +91,9 @@ func TestFactsWithinSaveAndFlush(t *testing.T) {
 	require.Equal(t, map[string]int{"go": 2}, h.checkTotals())
 
 	h.pool.activeRules = nil // the state of a newly opened boundary
-	require.Error(t, h.save(enrolls("Enroll", "go", "f")))
+	h.rejected(h.save(enrolls("Enrolled", "go", "f", 2, 3)), "a seat is free")
 
-	// History satisfies the rule that wrote it.
+	// History satisfies the rule that guarded it.
 	result := h.dryRun(enrollRule, 10)
 	require.Equal(t, 4, result.Evaluated)
 	require.Empty(t, result.Violations)
@@ -105,7 +107,16 @@ func TestRaceForLastSeats(t *testing.T) {
 	var wg sync.WaitGroup
 	results := make(chan error, 64)
 	for i := range cap(results) {
-		wg.Go(func() { results <- h.save(enrolls("Enroll", "go", fmt.Sprint(i))) })
+		wg.Go(func() {
+			// Without an observation, only the rule stands between the callers.
+			var err error
+			for taken := range 6 {
+				if err = h.save(enrolls("Enrolled", "go", fmt.Sprint(i), 5, taken+1)); err == nil {
+					break
+				}
+			}
+			results <- err
+		})
 	}
 	wg.Wait()
 	close(results)
@@ -117,8 +128,9 @@ func TestRaceForLastSeats(t *testing.T) {
 			require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(err), "%v", err)
 		}
 	}
-	require.Equal(t, 5, accepted)
-	require.Equal(t, map[string]int{"go": 5}, h.checkTotals())
+	require.Positive(t, accepted)
+	require.LessOrEqual(t, accepted, 5)
+	require.Equal(t, map[string]int{"go": accepted}, h.checkTotals())
 }
 
 // Saves in groups must have the outcomes of plain counting.
@@ -145,11 +157,11 @@ func TestEnrollmentMatchesModel(t *testing.T) {
 			for range 1 + rng.Intn(3) {
 				course, student := string(rune('a'+rng.Intn(2))), string(rune('p'+rng.Intn(6)))
 				if rng.Intn(2) == 0 {
-					events = append(events, enrolls("Enroll", course, student))
+					events = append(events, enrolls("Enrolled", course, student, capacity, len(next[course])+1))
 					ok = ok && !next[course][student] && len(next[course]) < capacity
 					next[course][student] = true
 				} else {
-					events = append(events, enrolls("Unenroll", course, student))
+					events = append(events, enrolls("Unenrolled", course, student, capacity, len(next[course])-1))
 					ok = ok && next[course][student]
 					delete(next[course], student)
 				}
@@ -201,7 +213,7 @@ func BenchmarkSqlite_EnrollRule(b *testing.B) {
 	enroll := func(n int) {
 		events := make([]eventstore.PreparedEvent, n)
 		for i := range events {
-			events[i] = enrolls("Enroll", fmt.Sprint(next%courses), fmt.Sprintf("s%d", next))
+			events[i] = enrolls("Enrolled", fmt.Sprint(next%courses), fmt.Sprintf("s%d", next), 1<<40, next/courses+1)
 			next++
 		}
 		flush(events)

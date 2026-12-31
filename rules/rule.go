@@ -1,19 +1,16 @@
 // Package rules defines the language in which a boundary states its own laws.
 //
-// Callers save requests, and rules record facts. A rule is the data of a
-// $RuleDefined event, and answers one type of request:
+// A rule is the data of a $RuleDefined event, and judges one type of event:
 //
-//	on       which request the rule is for
-//	id       the field that makes a repeated request the same request
-//	each     run once per item of a list in the request, or per group of items
+//	on       which event the rule is for
+//	each     run once per item of a list in the event, or per group of items
 //	find     the earlier events that matter
 //	when     whether the rule applies at all
 //	require  what must be true
-//	record   the facts that follow
 //
-// Rules never see what other rules record for the same request, so their order
+// All rules for an event see the log as it was before that event, so their order
 // has no meaning. The package owns the language and its evaluation. Storage
-// backends look up events and store the result.
+// backends look up events.
 package rules
 
 import (
@@ -41,7 +38,7 @@ const (
 	// reference marks a value taken from something the rule has a name for, as
 	// in {"$": "account.balance"}.
 	reference = "$"
-	// requestName is what every rule calls the request.
+	// requestName is what every rule calls the event being saved, its request.
 	requestName = "event"
 )
 
@@ -49,18 +46,11 @@ const (
 type Rule struct {
 	name string
 	on   string
-	// id is empty if repeated requests are different requests.
-	id string
-	// identityTerms finds an earlier request with the same id.
-	identityTerms pattern
-	each          *iteration
+	each *iteration
 	// find is ordered so that each lookup follows those it refers to.
 	find    []lookup
 	when    *expression
 	require []requirement
-	record  []recording
-	// position is where the log defines the rule, once a backend has said so.
-	position orisun.Position
 }
 
 // iteration runs a rule for every item of a list in the request, or, if by is
@@ -81,17 +71,6 @@ type requirement struct {
 	condition expression
 }
 
-// recording describes one fact.
-type recording struct {
-	eventType string
-	fields    []assignment
-}
-
-type assignment struct {
-	field string
-	value expression
-}
-
 // pattern is a conjunction of equalities with at most one term per key.
 type pattern []term
 
@@ -105,11 +84,8 @@ type term struct {
 // Name identifies the rule within its boundary.
 func (r *Rule) Name() string { return r.name }
 
-// On is the event type that the rule answers.
+// On is the event type that the rule judges.
 func (r *Rule) On() string { return r.on }
-
-// Position is where the log defines the rule.
-func (r *Rule) Position() orisun.Position { return r.position }
 
 // Parse reads the data of a $RuleDefined event. It is strict because a rule
 // that was misread would silently protect nothing.
@@ -124,10 +100,6 @@ func Parse(data string) (*Rule, error) {
 			rule.name, err = parseName(value)
 		case "on":
 			rule.on, err = parseName(value)
-		case "id":
-			if rule.id, err = parseName(value); err == nil {
-				err = validateField(rule.id)
-			}
 		case "each":
 			rule.each, err = parseEach(value)
 		case "find":
@@ -138,8 +110,6 @@ func Parse(data string) (*Rule, error) {
 			rule.when = &condition
 		case "require":
 			rule.require, err = parseRequire(value)
-		case "record":
-			rule.record, err = parseRecord(value)
 		default:
 			return fmt.Errorf("unknown field %q", key)
 		}
@@ -150,9 +120,6 @@ func Parse(data string) (*Rule, error) {
 	})
 	if err == nil {
 		err = rule.validate()
-	}
-	if rule.id != "" {
-		rule.identityTerms = pattern{{key: eventTypeKey, value: rule.on}, {key: rule.id, value: rule.id, source: requestName}}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("invalid rule: %w", err)
@@ -166,16 +133,11 @@ func (r *Rule) validate() error {
 		return errors.New("rule is required")
 	case r.on == "":
 		return errors.New("on is required")
-	case len(r.require) == 0 && len(r.record) == 0 && (r.id == "" || r.when != nil || r.each != nil):
-		return errors.New("require or record is required")
+	case len(r.require) == 0:
+		return errors.New("require is required")
 	}
 	if r.each != nil && slices.ContainsFunc(r.find, func(l lookup) bool { return l.name == r.each.name }) {
 		return fmt.Errorf("find: %q already names an item of the list", r.each.name)
-	}
-	for _, fact := range r.record {
-		if fact.eventType == r.on {
-			return fmt.Errorf("record: %s is the request itself; callers send it, and rules record other types", r.on)
-		}
 	}
 	used := make(map[string]bool)
 	if err := r.orderLookups(used); err != nil {
@@ -196,13 +158,6 @@ func (r *Rule) validate() error {
 	for _, requirement := range r.require {
 		if err := requirement.condition.visit(check); err != nil {
 			return fmt.Errorf("require: %q: %w", requirement.name, err)
-		}
-	}
-	for _, fact := range r.record {
-		for _, a := range fact.fields {
-			if err := a.value.visit(check); err != nil {
-				return fmt.Errorf("record: %s: %w", fact.eventType, err)
-			}
 		}
 	}
 	for _, l := range r.find {
@@ -265,7 +220,7 @@ func (r *Rule) checkSource(source, field string, sum bool) error {
 		}
 		return nil
 	case sum && source != requestName:
-		return fmt.Errorf("%s adds up a list in the request or a group, not %q", opSum, source)
+		return fmt.Errorf("%s adds up a list in the event or a group, not %q", opSum, source)
 	case source == requestName || slices.ContainsFunc(r.find, func(l lookup) bool { return l.name == source }):
 		return nil
 	}
@@ -278,7 +233,7 @@ func validateName(name string) error {
 	case name == "" || strings.ContainsRune(name, '.'):
 		return fmt.Errorf("name %q must not be empty or contain a dot", name)
 	case name == requestName:
-		return fmt.Errorf("%q always names the request", name)
+		return fmt.Errorf("%q always names the event being saved", name)
 	}
 	return nil
 }
@@ -323,7 +278,7 @@ func parseEach(raw string) (*iteration, error) {
 				source, each.list, err = splitPath(value)
 				// $sum names a list and a field of its items in one path.
 				if err == nil && (source != requestName || strings.ContainsRune(each.list, '.')) {
-					err = fmt.Errorf("must be a list in the request, such as %q", requestName+".lines")
+					err = fmt.Errorf("must be a list in the event, such as %q", requestName+".lines")
 				}
 			case "by":
 				if each.by, err = parseName(value); err == nil {
@@ -388,45 +343,6 @@ func parseRequire(raw string) ([]requirement, error) {
 		err = errors.New("must name at least one condition")
 	}
 	return requirements, err
-}
-
-func parseRecord(raw string) ([]recording, error) {
-	items, err := parseArray(raw)
-	if err != nil {
-		return nil, err
-	}
-	facts := make([]recording, len(items))
-	for i, item := range items {
-		fact := &facts[i]
-		err := visitObject(string(item), func(field, value string) (err error) {
-			// The type is a constant, so that callers can be kept from saving it.
-			if field == eventTypeKey {
-				if fact.eventType, err = parseName(value); err == nil && strings.HasPrefix(fact.eventType, "$") {
-					err = fmt.Errorf("cannot record %s: types that start with $ belong to Orisun", fact.eventType)
-				}
-				return err
-			}
-			if err := validateField(field); err != nil {
-				return err
-			}
-			parsed, err := parseExpression(value, 0)
-			if err == nil && parsed.isCondition() {
-				err = errors.New("must be a value, not a condition")
-			}
-			if err != nil {
-				return fmt.Errorf("field %q: %w", field, err)
-			}
-			fact.fields = append(fact.fields, assignment{field: field, value: parsed})
-			return nil
-		})
-		if err == nil && fact.eventType == "" {
-			err = fmt.Errorf("%s is required", eventTypeKey)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("fact %d: %w", i+1, err)
-		}
-	}
-	return facts, nil
 }
 
 // validateField refuses names that application data cannot hold.

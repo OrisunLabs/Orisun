@@ -66,20 +66,21 @@ EOF
 
 - Save `$RuleDefined` with the same name to replace a rule.
 - Save `$RuleRetired` with `{"rule": "username-registered-once"}` to end it.
-- A rule judges the events saved after it, including later ones in the same save.
-  It never judges events that already exist.
+- A rule judges the saves that come after it. It does not judge events that
+  already exist, or other events in the save that defines it.
 - An unreadable `$RuleDefined` is refused with `INVALID_ARGUMENT`. Storing it
   would leave a rule that protects nothing.
 
-## Requests and facts
+## Check a running total
 
-A rule can also decide what happened. The caller then saves a **request**, such as
-`Enroll`, and rules record **facts**, such as `Enrolled`:
+A rule compares an event with the latest earlier ones, so a limit needs an event
+that already holds the total. The caller works out the new total and saves it in
+the event. The rule checks it:
 
 ```json
 {
   "rule": "enroll",
-  "on": "Enroll",
+  "on": "Enrolled",
   "find": {
     "course": [{
       "__eventType": ["CourseOpened", "Enrolled"],
@@ -97,36 +98,27 @@ A rule can also decide what happened. The caller then saves a **request**, such 
     },
     "a seat is free": {
       "$less_than": [{"$": "course.taken"}, {"$": "course.capacity"}]
+    },
+    "capacity stays the same": {
+      "$equal": [{"$": "event.capacity"}, {"$": "course.capacity"}]
+    },
+    "total is right": {
+      "$equal": [{"$": "event.taken"}, {"$add": [{"$": "course.taken"}, 1]}]
     }
-  },
-  "record": [{
-    "__eventType": "Enrolled",
-    "course": {"$": "event.course"},
-    "student": {"$": "event.student"},
-    "capacity": {"$": "course.capacity"},
-    "taken": {"$add": [{"$": "course.taken"}, 1]}
-  }]
+  }
 }
 ```
 
 Suppose the course was opened with
-`{"course": "go", "capacity": 30, "taken": 0}`. A caller saves `Enroll` with
-`{"course": "go", "student": "ada"}`, and the log then holds two new events in one
-save: the request exactly as sent, and an `Enrolled` fact with `"taken": 1`. The
-caller needs no read and no observation. Each fact carries the running total, so
-the next request needs only the latest one.
+`{"course": "go", "capacity": 30, "taken": 0}`. The first caller saves `Enrolled`
+with `{"course": "go", "student": "ada", "capacity": 30, "taken": 1}`. Any other
+value of `taken` is refused, whoever sends it.
 
-- Callers cannot save a type that a rule records. This stays true after the rule
-  is replaced or retired; otherwise retiring a rule would let callers forge facts.
-- A rule cannot be `on` a type that a rule records. Facts trigger no rules.
-- The metadata of a fact is the metadata of its request plus `$recorded_by`, which
-  holds the rule's name and the position that defined it. Callers cannot send
-  `$recorded_by`.
-
-:::warning Recording a type is permanent
-As soon as a rule that records `Enrolled` is saved, every caller that still saves
-`Enrolled` itself is refused, and this cannot be undone.
-:::
+If two callers both read `"taken": 1` and save `"taken": 2`, only the first save is
+accepted. To tell this case from an enrollment that is not allowed, send a
+[CCC observation](./command-context-consistency) of the course with the save.
+Observations are checked before rules, so the second caller gets
+`ALREADY_EXISTS`: read again and decide again.
 
 ## Parts of a rule
 
@@ -134,15 +126,13 @@ As soon as a rule that records `Enrolled` is saved, every caller that still save
 | --- | --- |
 | `rule` | What is the rule called? The latest definition of a name wins. |
 | `on` | Which event type is it for? |
-| `id` | Which field makes a repeated request the same request? See [Safe retries](#safe-retries). |
 | `each` | Does it run once per item of a list? See [Lists](#lists). |
 | `find` | Which earlier events matter? |
 | `when` | Does the rule apply? If this condition is false, the rule is skipped and nothing is refused. |
 | `require` | What must be true? Each condition has a name, which the error reports. |
-| `record` | Which facts follow? |
 
-`rule` and `on` are required, along with at least one of `require`, `record`, or
-`id`.
+`rule`, `on`, and `require` are required. A definition with a part that is not in
+this table is refused.
 
 ### References
 
@@ -181,13 +171,13 @@ All conditions in `require` must hold, so there is no "and" operator.
 
 **Missing values.** A missing field, a `null`, and a field of a lookup that found
 nothing all equal nothing. `$equal` is then false, and `$not` around it is true.
-Comparing numbers, calculating with, or recording a missing value refuses the
-save, because the event cannot be shown to obey the rule.
+Comparing the size of a missing value, or calculating with one, refuses the save,
+because the event cannot be shown to obey the rule.
 
 **Numbers.** Calculations use whole numbers and are exact. A number can be JSON,
 such as `1050`, or text, such as `"1050"`. If any input is text, the result is
-text. Results stored as JSON numbers must fit 64 bits; text can hold up to 1,000
-digits. Express money in its smallest unit, such as cents.
+text. Results in JSON numbers must fit 64 bits; text can hold up to 1,000 digits.
+Express money in its smallest unit, such as cents.
 
 Decimals can be compared for equality only, and must be sent as text, such as
 `"10.50"`.
@@ -195,14 +185,13 @@ Decimals can be compared for equality only, and must be sent as text, such as
 ## Lists
 
 `each` runs a rule for every item of a list in the event. With `by`, it runs once
-for every group of items that share a field. These three rules post a journal with
-any number of lines:
+for every group of items that share a field. These three rules guard a journal
+with any number of lines:
 
 ```json
 {
   "rule": "journal-balances",
-  "on": "PostJournal",
-  "id": "journal",
+  "on": "JournalPosted",
   "require": {
     "debits equal credits": {
       "$equal": [{"$sum": "event.lines.debit"}, {"$sum": "event.lines.credit"}]
@@ -214,7 +203,7 @@ any number of lines:
 ```json
 {
   "rule": "line-amounts",
-  "on": "PostJournal",
+  "on": "JournalPosted",
   "each": {"line": {"in": "event.lines"}},
   "require": {
     "debit is not negative": {"$at_most": [0, {"$": "line.debit"}]},
@@ -225,8 +214,8 @@ any number of lines:
 
 ```json
 {
-  "rule": "post-account",
-  "on": "PostJournal",
+  "rule": "enough-money",
+  "on": "JournalPosted",
   "each": {"line": {"in": "event.lines", "by": "account"}},
   "find": {
     "account": [{
@@ -241,52 +230,24 @@ any number of lines:
         {"$add": [{"$": "account.balance"}, {"$sum": "line.credit"}]}
       ]
     }
-  },
-  "record": [{
-    "__eventType": "AccountPosted",
-    "journal": {"$": "event.journal"},
-    "account": {"$": "line.account"},
-    "balance": {
-      "$subtract": [
-        {"$add": [{"$": "account.balance"}, {"$sum": "line.credit"}]},
-        {"$sum": "line.debit"}
-      ]
-    }
-  }]
+  }
 }
 ```
 
-The last rule records one `AccountPosted` for each account, even when several
-lines name it. Inside a group, a rule can read only the `by` field and totals,
-because other fields can differ between items. An empty list runs the rule zero
-times; a missing one refuses the save.
+The last rule runs once for each account, even when several lines name it. It
+reads the balance from the account's latest `AccountPosted`, which the caller saves
+with the journal and another rule checks as a running total.
 
-## Several rules and several requests
+Inside a group, a rule can read only the `by` field and totals, because other
+fields can differ between items. An empty list runs the rule zero times; a missing
+one refuses the save.
 
-- Every rule for a request sees the log as it was before that request, so the
-  order of rules never matters.
-- Requests in one save run in the order sent. Each sees the requests before it
-  and their facts.
-- If anything is refused, nothing in the save is stored.
-- The save is refused if one lookup matches facts from two rules, or from two
-  items or groups of one rule. Both would have started from the same state, and
-  one change would be lost.
-- That check covers only facts that a lookup of the same request matches. Give
-  each kind of running total one rule that records it.
+## Several rules and several events
 
-## Safe retries
-
-A caller that loses the reply cannot know whether its save was stored. Name the
-field that identifies the request in `id`, as `journal-balances` does above. The
-caller can then send the same save again:
-
-- If that `id` is already in the log and the events are the same, the save
-  succeeds with the position of the original. Nothing is stored twice.
-- If the events differ, the save is refused.
-
-All events in the save are compared, in order. Metadata is not, because trace ids
-change between attempts. This check runs before CCC observations, so a retry can
-carry the same observation as the original.
+- Every rule for an event sees the log as it was before that event, so the order
+  of rules never matters.
+- Events in one save are judged in the order sent. Each sees the ones before it.
+- If any event is refused, nothing in the save is stored.
 
 ## When a rule refuses a save
 
@@ -294,12 +255,16 @@ The gRPC status is `FAILED_PRECONDITION` with the reason `RULE_VIOLATION`. The
 error's metadata holds `rule` and `event_type`, plus `requirement` when a named
 condition did not hold. Repeating the save does not help unless the state changes.
 
+After a lost reply, the first attempt may have been stored. A rule can then refuse
+the second one, for example because the student is already enrolled. See
+[Idempotency and retry](../patterns/idempotency-and-retry) for how to tell.
+
 ## What a rule costs
 
 An event type with no rules costs one lookup in memory. Rules look up earlier
 events while the boundary's write lock is held.
 
-:::warning Index the fields in `find` and `id` first
+:::warning Index the fields in `find` first
 Without a suitable [index](./indexing), every save that the rule judges can scan
 the boundary's history while other writers wait. In one SQLite benchmark, a rule
 with one lookup cost about 10 ms per save without an index and 0.025 ms with one.
@@ -307,7 +272,7 @@ with one lookup cost about 10 ms per save without an index and 0.025 ms with one
 
 On PostgreSQL, saves that are committed together share their lookups. Two things
 add database round trips while the lock is held: lookups that depend on other
-lookups, and requests that depend on an earlier save in the same group. If a
+lookups, and events that depend on an earlier save in the same group. If a
 PostgreSQL index has a [condition](./indexing#partial-index), put the condition on the event
 type. An index with a condition on another looked-up field may not be used.
 
@@ -317,8 +282,11 @@ lacks with [`DryRunRule`](../embedding/go#dry-run-a-rule).
 ## What a rule cannot do
 
 - See more than one boundary.
-- Count or add up earlier events. Record a running total in each fact instead, as
-  `taken` and `balance` do above.
+- Count or add up earlier events. Store a [running total](#check-a-running-total)
+  in each event instead.
+- Look ahead. A rule sees earlier events only, so it cannot require that another
+  event follows.
+- Add events or change them. The caller sends every event that is stored.
 - Compare times, or calculate with fractions or percentages.
 - Start work by itself. Rules run only when a caller saves an event.
 - Control access. Anyone who can save to a boundary can define and retire its

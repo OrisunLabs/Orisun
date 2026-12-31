@@ -138,7 +138,7 @@ func delayedAddress(b *testing.B, target string, delay time.Duration) (host, por
 // BenchmarkPostgres_ConcurrentSaves runs 256 callers, spread over nodes, that
 // each wait for one save before sending the next.
 func BenchmarkPostgres_ConcurrentSaves(b *testing.B) {
-	const callers, accounts = 256, 1000
+	const callers = 256
 	for _, roundTrip := range []time.Duration{0, time.Millisecond} {
 		for _, nodes := range []int{1, 2} {
 			for _, ruled := range []bool{false, true} {
@@ -172,21 +172,29 @@ func BenchmarkPostgres_ConcurrentSaves(b *testing.B) {
 						}
 						_, _, err := savers[0].SavePrepared(b.Context(), first, "test_boundary", nil)
 						require.NoError(b, err)
-						first = orisun.PreparedEventBatch{openAccount("bank")}
-						for i := range accounts {
-							first = append(first, openAccount(fmt.Sprint(i)), posting(fmt.Sprint("start-", i), "bank", fmt.Sprint(i), 1<<40))
-						}
-						_, _, err = savers[0].SavePrepared(b.Context(), first, "test_boundary", nil)
-						require.NoError(b, err)
 					}
+					// Each caller moves money between two accounts of its own, so that
+					// it always knows their balances.
+					first, bank := orisun.PreparedEventBatch{storagecontract.OpenAccount("bank")}, storagecontract.Bank{}
+					books := make([]storagecontract.Bank, callers)
+					for caller := range callers {
+						from, to := fmt.Sprint(caller), fmt.Sprint(caller, "-other")
+						var events orisun.PreparedEventBatch
+						events, bank = bank.Move(fmt.Sprint("start-", caller), "bank", from, 1<<40)
+						first = append(append(first, storagecontract.OpenAccount(from), storagecontract.OpenAccount(to)), events...)
+						books[caller] = storagecontract.Bank{from: 1 << 40, to: 0}
+					}
+					_, _, err = savers[0].SavePrepared(b.Context(), first, "test_boundary", nil)
+					require.NoError(b, err)
 					var next atomic.Int64
 					run := func(until int64) {
 						var wg sync.WaitGroup
 						for caller := range callers {
 							wg.Go(func() {
 								for i := next.Add(1); i <= until; i = next.Add(1) {
-									event := posting(fmt.Sprint(i), fmt.Sprint(i%accounts), fmt.Sprint((i+7)%accounts), 1)
-									if _, _, err := savers[caller%nodes].SavePrepared(context.Background(), orisun.PreparedEventBatch{event}, "test_boundary", nil); err != nil {
+									var events orisun.PreparedEventBatch
+									events, books[caller] = books[caller].Move(fmt.Sprint(i), fmt.Sprint(caller), fmt.Sprint(caller, "-other"), 1)
+									if _, _, err := savers[caller%nodes].SavePrepared(context.Background(), events, "test_boundary", nil); err != nil {
 										b.Error(err)
 										return
 									}

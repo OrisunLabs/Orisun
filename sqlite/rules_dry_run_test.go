@@ -115,7 +115,7 @@ func TestDryRunMatchesCommitPath(t *testing.T) {
 				row := prepareEventRow(event)
 				conn, err := h.pool.Write.Take(t.Context())
 				require.NoError(t, err)
-				_, verdict := active.Answer([]rules.Request{{EventType: row.eventType, Data: row.data}}, storedTime(time.Now()), findForRules(conn))
+				verdict := active.Check([]rules.Request{{EventType: row.eventType, Data: row.data}}, storedTime(time.Now()), findForRules(conn))
 				h.pool.Write.Put(conn)
 				if len(active.For(event.EventType)) > 0 {
 					want.Evaluated++

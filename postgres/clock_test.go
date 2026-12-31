@@ -28,17 +28,17 @@ func TestPostgresSuppliedClockDatesEveryEvent(t *testing.T) {
 	saver.now = now
 	for _, event := range []orisun.PreparedEvent{
 		ruleTestEvent("Unruled", `{}`),
-		ruleTestEvent(rules.DefinedEventType, `{"rule":"open","on":"Open","find":{"last":[{"__eventType":"Opened"}]},"require":{"last was dated":{"$not":{"$equal":[{"$":"last.at"},"never"]}}},"record":[{"__eventType":"Opened","at":{"$":"event.__dateCreated"}}]}`),
-		ruleTestEvent("Open", `{}`),
-		ruleTestEvent("Open", `{}`),
+		ruleTestEvent(rules.DefinedEventType, `{"rule":"dated","on":"Opened","find":{"last":[{"__eventType":"Opened"}]},"require":{
+			"date is right":{"$equal":[{"$":"event.at"},{"$":"event.__dateCreated"}]},
+			"last date is right":{"$any":[{"$not":{"$equal":[{"$":"last.__eventType"},"Opened"]}},{"$equal":[{"$":"event.at"},{"$":"last.__dateCreated"}]}]}}}`),
+		ruleTestEvent("Opened", `{"at":"`+stored+`"}`),
+		ruleTestEvent("Opened", `{"at":"`+stored+`"}`),
 	} {
 		require.NoError(t, flushSaves(t, saver, orisun.PreparedEventBatch{event})[0])
 	}
-	var facts int
-	require.NoError(t, db.QueryRow(`SELECT count(*) FILTER (WHERE date_created <> $1), count(*) FILTER (WHERE data ->> 'at' = $1)
-		FROM public.test_boundary_orisun_es_event WHERE global_id > $2`, stored, before).Scan(&other, &facts))
+	require.NoError(t, db.QueryRow(`SELECT count(*) FILTER (WHERE date_created <> $1)
+		FROM public.test_boundary_orisun_es_event WHERE global_id > $2`, stored, before).Scan(&other))
 	require.Zero(t, other)
-	require.Equal(t, 2, facts)
 	batch, err := getter.GetBatch(t.Context(), &orisun.GetEventsRequest{Boundary: "test_boundary", Count: 1, Direction: orisun.Direction_DESC})
 	require.NoError(t, err)
 	require.True(t, batch[0].DateCreated.Equal(at.Truncate(time.Microsecond)))

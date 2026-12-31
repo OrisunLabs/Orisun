@@ -397,14 +397,10 @@ func (s *SqliteSaveEvents) saveEventsOnConn(
 		return "", 0, nil, asSaveError(err)
 	}
 	dateCreated := storedTime(s.now())
-	facts, err := active.Answer(requests, dateCreated, findForRules(conn))
-	if err != nil {
+	if err := active.Check(requests, dateCreated, findForRules(conn)); err != nil {
 		return "", 0, nil, asSaveError(err)
 	}
 	count := int64(len(eventsToInsert))
-	for _, recorded := range facts {
-		count += int64(len(recorded))
-	}
 	// Leave room for the next sequence value without overflowing int64.
 	if count == 0 || count > math.MaxInt64-firstID {
 		return "", 0, nil, statuscode.Errorf(statuscode.Internal, "event position range exhausted or empty batch")
@@ -414,15 +410,13 @@ func (s *SqliteSaveEvents) saveEventsOnConn(
 	if err = insertWriteContext(conn, lastID, consistencyJSON); err != nil {
 		return "", 0, nil, err
 	}
-	if err = insertEventBatch(conn, eventsToInsert, facts, firstID, lastID, dateCreated); err != nil {
+	if err = insertEventBatch(conn, eventsToInsert, firstID, lastID, dateCreated); err != nil {
 		return "", 0, nil, asSaveError(err)
 	}
-	position := firstID
 	for i := range eventsToInsert {
 		if change := eventsToInsert[i].ruleChange; change != nil {
-			changes = append(changes, change.At(eventstore.Position{CommitPosition: lastID, PreparePosition: position}))
+			changes = append(changes, *change)
 		}
-		position += 1 + int64(len(facts[i]))
 	}
 	return strconv.FormatInt(lastID, 10), lastID, changes, nil
 }
@@ -439,9 +433,8 @@ func storedTime(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) 
 
 // insertEventBatch binds one cached statement per event. Callers hold an open
 // transaction, so the full batch commits atomically. The write row precedes the
-// events because write_id references it. Facts follow the request that caused
-// them, and facts may be nil if there are none.
-func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, facts [][]rules.Fact, firstID, transactionID int64, dateCreated string) error {
+// events because write_id references it.
+func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, transactionID int64, dateCreated string) error {
 	stmt, err := conn.Prepare(insertEventSQL)
 	if err != nil {
 		return err
@@ -450,40 +443,23 @@ func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, facts [][]ru
 		_ = stmt.Reset()
 		_ = stmt.ClearBindings()
 	}()
-	nextID := firstID
-	insert := func(eventType, metadata, data string) error {
-		stmt.BindInt64(1, nextID)
-		stmt.BindInt64(2, transactionID)
-		stmt.BindInt64(3, transactionID)
-		stmt.BindText(4, eventType)
-		stmt.BindText(5, dateCreated)
-		stmt.BindText(6, metadata)
-		stmt.BindText(7, data)
-		if _, err := stmt.Step(); err != nil {
-			return err
-		}
-		nextID++
-		return stmt.Reset()
-	}
 	for i := range events {
 		event := &events[i]
 		if event.err != nil {
 			return event.err
 		}
-		if err := insert(event.eventType, event.metadata, event.data); err != nil {
+		stmt.BindInt64(1, firstID+int64(i))
+		stmt.BindInt64(2, transactionID)
+		stmt.BindInt64(3, transactionID)
+		stmt.BindText(4, event.eventType)
+		stmt.BindText(5, dateCreated)
+		stmt.BindText(6, event.metadata)
+		stmt.BindText(7, event.data)
+		if _, err := stmt.Step(); err != nil {
 			return err
 		}
-		if facts == nil {
-			continue
-		}
-		for _, fact := range facts[i] {
-			metadata, err := fact.Metadata(event.metadata)
-			if err != nil {
-				return err
-			}
-			if err := insert(fact.EventType, metadata, fact.Data); err != nil {
-				return err
-			}
+		if err := stmt.Reset(); err != nil {
+			return err
 		}
 	}
 	return nil

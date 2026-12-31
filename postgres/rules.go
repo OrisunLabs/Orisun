@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
 )
 
@@ -62,7 +61,7 @@ func (s *PostgresSaveEvents) storeRules(boundary string, active activeRules) {
 // reloadRules replays the boundary's rule events. A stored rule that cannot be
 // read fails the load: continuing would silently drop its protection.
 func (s *PostgresSaveEvents) reloadRules(ctx context.Context, boundary, schema string) error {
-	rows, err := s.db.QueryContext(ctx, "SELECT event_type, data::TEXT, transaction_id, global_id FROM "+postgresEventTable(schema, boundary)+
+	rows, err := s.db.QueryContext(ctx, "SELECT event_type, data::TEXT, global_id FROM "+postgresEventTable(schema, boundary)+
 		" WHERE event_type IN ($1, $2) ORDER BY global_id", rules.DefinedEventType, rules.RetiredEventType)
 	if err != nil {
 		return fmt.Errorf("load active rules: %w", err)
@@ -72,15 +71,14 @@ func (s *PostgresSaveEvents) reloadRules(ctx context.Context, boundary, schema s
 	var changes []rules.Change
 	for rows.Next() {
 		var eventType, data string
-		var commit int64
-		if err := rows.Scan(&eventType, &data, &commit, &loaded.latest); err != nil {
+		if err := rows.Scan(&eventType, &data, &loaded.latest); err != nil {
 			return fmt.Errorf("load active rules: %w", err)
 		}
 		change, err := rules.ParseChange(eventType, data)
 		if err != nil {
 			return fmt.Errorf("load active rules: rule event at position %d: %w", loaded.latest, err)
 		}
-		changes = append(changes, change.At(eventstore.Position{CommitPosition: commit, PreparePosition: loaded.latest}))
+		changes = append(changes, change)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load active rules: %w", err)

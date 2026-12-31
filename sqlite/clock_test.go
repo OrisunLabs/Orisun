@@ -16,7 +16,7 @@ import (
 )
 
 // Every event of the store is dated by the supplied clock: those that start a
-// log, those that callers save, and those that rules record.
+// log, and those that callers save. Rules see the same date.
 func TestSuppliedClockDatesEveryEvent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	logger, err := logging.ZapLogger("error")
@@ -37,9 +37,9 @@ func TestSuppliedClockDatesEveryEvent(t *testing.T) {
 		_, _, err := runtime.SaveEvents.SavePrepared(ctx, eventstore.PreparedEventBatch{event}, "bank", nil)
 		require.NoError(t, err)
 	}
-	save(defineRule(`{"rule":"open","on":"Open","record":[{"__eventType":"Opened","at":{"$":"event.__dateCreated"}}]}`))
+	save(defineRule(`{"rule":"open","on":"Opened","require":{"dated":{"$equal":[{"$":"event.at"},{"$":"event.__dateCreated"}]}}}`))
 	set(start.Add(-time.Hour)) // a clock may move backwards
-	save(ruleEvent("Open", `{}`))
+	save(ruleEvent("Opened", `{"at":"2020-01-02T01:04:05.123456789Z"}`))
 	cancel()
 	<-runtime.Closed
 
@@ -47,12 +47,9 @@ func TestSuppliedClockDatesEveryEvent(t *testing.T) {
 		conn, err := sqlite.OpenConn(dir+"/"+boundary+".db", sqlite.OpenReadOnly)
 		require.NoError(t, err)
 		counts := map[string]int{}
-		require.NoError(t, sqlitex.ExecuteTransient(conn, "SELECT date_created, event_type, data ->> 'at' FROM orisun_es_event", &sqlitex.ExecOptions{
+		require.NoError(t, sqlitex.ExecuteTransient(conn, "SELECT date_created FROM orisun_es_event", &sqlitex.ExecOptions{
 			ResultFunc: func(stmt *sqlite.Stmt) error {
 				counts[stmt.ColumnText(0)]++
-				if stmt.ColumnText(1) == "Opened" {
-					require.Equal(t, stmt.ColumnText(0), stmt.ColumnText(2))
-				}
 				return nil
 			},
 		}))
@@ -61,7 +58,7 @@ func TestSuppliedClockDatesEveryEvent(t *testing.T) {
 		require.Positive(t, counts[first])
 		delete(counts, first)
 		if boundary == "bank" {
-			require.Equal(t, map[string]int{second: 2}, counts)
+			require.Equal(t, map[string]int{second: 1}, counts)
 		} else {
 			require.Empty(t, counts)
 		}

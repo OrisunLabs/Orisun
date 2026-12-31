@@ -8,11 +8,6 @@ import (
 )
 
 func TestIndexNeeds(t *testing.T) {
-	rule, err := Parse(`{"rule":"r","on":"A","id":"key"}`)
-	require.NoError(t, err)
-	needs := rule.IndexNeeds()
-	require.Len(t, needs, 1, "every save looks its id up")
-	require.Equal(t, []string{"key"}, needs[0].Selective)
 	for _, tc := range []struct {
 		name, criteria string
 		want           []string // selective fields | index fields

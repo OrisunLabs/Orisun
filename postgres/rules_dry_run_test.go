@@ -67,34 +67,29 @@ func TestPostgresDryRunThenEnable(t *testing.T) {
 }
 
 // Everything a dry run needs from the database: chained lookups, the time of an
-// event, lists, and ids.
-func TestPostgresDryRunReadsRequests(t *testing.T) {
+// event, and lists.
+func TestPostgresDryRunReadsLists(t *testing.T) {
 	_, saver, getter := newExecutionTest(t)
-	forged := ruleTestEvent("Order", `{}`)
-	forged.MetadataJSON = `{"$recorded_by":{"rule":"a"}}`
-	require.Equal(t, statuscode.InvalidArgument, statuscode.CodeOf(saver.saveRuleTest(t, forged)))
 	for _, event := range []orisun.PreparedEvent{
 		ruleTestEvent("Shop", `{"shop":"s","region":"r"}`), ruleTestEvent("Region", `{"region":"r","limit":"3"}`),
 		ruleTestEvent("Order", `{"order":1,"shop":"s","lines":[{"n":1},{"n":2}]}`),
 		ruleTestEvent("Order", `{"order":2,"shop":"s","lines":[{"n":1},{"n":"3"}]}`),
-		ruleTestEvent("Order", `{"order":"1","shop":"s","lines":[]}`),
+		ruleTestEvent("Order", `{"order":4,"shop":"s","lines":[]}`),
 		ruleTestEvent("Order", `{"order":3,"shop":"none","lines":[]}`),
 	} {
 		require.NoError(t, saver.saveRuleTest(t, event))
 	}
-	result := dryRunTest(t, getter, `{"rule":"order","on":"Order","id":"order","find":{
+	result := dryRunTest(t, getter, `{"rule":"order","on":"Order","find":{
 		"region":[{"__eventType":"Region","region":{"$":"shop.region"}}],"shop":[{"__eventType":"Shop","shop":{"$":"event.shop"}}]},
-		"require":{"within limit":{"$at_most":[{"$sum":"event.lines.n"},{"$":"region.limit"}]},"time is known":{"$not":{"$equal":[{"$":"region.__dateCreated"},""]}}},
-		"record":[{"__eventType":"Ordered","at":{"$":"event.__dateCreated"}}]}`, 10)
+		"require":{"within limit":{"$at_most":[{"$sum":"event.lines.n"},{"$":"region.limit"}]},"time is known":{"$not":{"$equal":[{"$":"region.__dateCreated"},{"$":"event.__dateCreated"}]}}}}`, 10)
 	require.Equal(t, 4, result.Evaluated)
 	var reasons []string
 	for _, violation := range result.Violations {
 		reasons = append(reasons, violation.Reason)
 	}
-	require.Len(t, reasons, 3)
+	require.Len(t, reasons, 2)
 	require.Contains(t, reasons[0], `"within limit" does not hold`)
-	require.Contains(t, reasons[1], `order "1" is already used`)
-	require.Contains(t, reasons[2], `no earlier event matches "region"`)
+	require.Contains(t, reasons[1], `no earlier event matches "region"`)
 	require.Empty(t, result.UnseenFields)
 }
 

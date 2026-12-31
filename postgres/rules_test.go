@@ -182,14 +182,12 @@ func TestPostgresRulesMatchSerialModel(t *testing.T) {
 			commit := next + int64(len(request.events))
 			var sent []rules.Request
 			for i, event := range request.events {
-				judged := rules.Request{EventType: event.EventType, Data: event.DataJSON}
+				sent = append(sent, rules.Request{EventType: event.EventType, Data: event.DataJSON})
 				if rules.IsRuleEvent(event.EventType) {
 					change, err := rules.ParseChange(event.EventType, event.DataJSON)
 					require.NoError(t, err)
 					changes = append(changes, change)
-					judged.Change = &change
 				}
-				sent = append(sent, judged)
 				decoder := json.NewDecoder(strings.NewReader(event.DataJSON))
 				decoder.UseNumber()
 				fields := map[string]any{}
@@ -202,7 +200,7 @@ func TestPostgresRulesMatchSerialModel(t *testing.T) {
 				}{orisun.Position{CommitPosition: commit, PreparePosition: next + int64(i)}, fields, event.DataJSON})
 			}
 			if failure == nil {
-				_, failure = active.Answer(sent, "", log.find)
+				failure = active.Check(sent, "", log.find)
 			}
 			if failure == nil {
 				log, next = candidate, commit

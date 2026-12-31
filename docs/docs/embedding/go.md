@@ -483,7 +483,6 @@ if err != nil {
   that the rule judges can scan the boundary's history.
 
 A dry run judges each event against the log as it stood when that event was saved.
-It does not add the facts that the rule would have recorded.
 
 A dry run reads every event that can affect the result, so run it on demand and
 not on a request path. On PostgreSQL it judges events as JSONB stores them: only

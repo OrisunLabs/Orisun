@@ -8,7 +8,6 @@ import (
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
-	"github.com/goccy/go-json"
 )
 
 // preparedPostgresSave owns its serialized input and compiled CCC checks. No
@@ -63,11 +62,6 @@ func validatePostgresSaveInput(events eventstore.PreparedEventBatch, consistency
 		// Storage owns top-level __* keys; data persists application fields only.
 		if err := eventdata.ValidateObject(event.DataJSON); err != nil {
 			return err
-		}
-		if json.Valid([]byte(event.MetadataJSON)) { // invalid metadata fails when encoded
-			if err := rules.ValidateMetadata(event.MetadataJSON); err != nil {
-				return err
-			}
 		}
 		if rules.IsRuleEvent(event.EventType) {
 			if _, err := rules.ParseChange(event.EventType, event.DataJSON); err != nil {

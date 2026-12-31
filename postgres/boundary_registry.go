@@ -12,7 +12,6 @@ type postgresBoundary struct {
 
 	insertEventRequests string
 	beginWrite          string
-	savedEvents         string
 	selectEvents        string
 	selectLatest        string
 	getEventCount       string
@@ -84,7 +83,6 @@ func buildPostgresBoundary(mapping config.BoundaryToPostgresSchemaMapping) postg
 		mapping:             mapping,
 		insertEventRequests: insertEventRequestsSQL(schema, boundary),
 		beginWrite:          beginWriteSQL(schema, boundary),
-		savedEvents:         savedEventsSQL(schema, boundary),
 		selectEvents:        fmt.Sprintf(selectMatchingEvents, schema),
 		selectLatest:        fmt.Sprintf(selectLatestByCriteria, schema),
 		getEventCount:       fmt.Sprintf("SELECT event_count FROM %s.%s_events_count limit 1", schema, boundary),

@@ -36,7 +36,7 @@ type expression struct {
 	operator string
 	constant string // raw JSON
 	source   string // set for references and sums
-	field    string // of the source; for a sum over the request, "list.field"
+	field    string // of the source; for a sum over the event, "list.field"
 	operands []expression
 }
 
@@ -111,7 +111,7 @@ func parseOperation(operator, raw string, depth int) (expression, error) {
 		if parsed.source == requestName {
 			var list string
 			if list, field, _ = strings.Cut(field, "."); list == "" || field == "" {
-				return parsed, fmt.Errorf("must name a list in the request and a field of its items, such as %q", requestName+".lines.amount")
+				return parsed, fmt.Errorf("must name a list in the event and a field of its items, such as %q", requestName+".lines.amount")
 			}
 		}
 		return parsed, validateField(field)

@@ -41,7 +41,6 @@ type ruledWrite struct {
 
 	accepted []postgresBatchPayload // not stored yet
 	pending  rules.Pending          // their events
-	saves    map[int64][]rules.SavedEvent
 	// failure is an error of the database rather than of a request. It ends the
 	// whole group.
 	failure error
@@ -66,15 +65,14 @@ func (s *PostgresSaveEvents) executeRuledRequests(
 		ctx: ctx, saver: s, tx: tx, entry: entry, active: active,
 		table:  postgresEventTable(entry.mapping.Schema, boundary),
 		stored: make(map[string]*rules.FoundEvent),
-		saves:  make(map[int64][]rules.SavedEvent),
 	}
 	if created := s.now.created(); created != nil {
 		w.created = *created
 	}
 	sent := make([][]rules.Request, len(requests))
 	for i, request := range requests {
-		if sent[i], err = ruleRequests(request.events); err != nil {
-			return nil, false, err
+		for _, event := range request.events {
+			sent[i] = append(sent[i], rules.Request{EventType: event.EventType, Data: event.DataJSON})
 		}
 	}
 	if rulesChanged, err = w.begin(requests, sent); rulesChanged || err != nil {
@@ -99,21 +97,6 @@ func (s *PostgresSaveEvents) executeRuledRequests(
 		return nil, false, err
 	}
 	return outcomes, false, nil
-}
-
-func ruleRequests(events eventstore.PreparedEventBatch) ([]rules.Request, error) {
-	requests := make([]rules.Request, len(events))
-	for i, event := range events {
-		requests[i] = rules.Request{EventType: event.EventType, Data: event.DataJSON}
-		if rules.IsRuleEvent(event.EventType) {
-			change, err := rules.ParseChange(event.EventType, event.DataJSON)
-			if err != nil {
-				return nil, err
-			}
-			requests[i].Change = &change
-		}
-	}
-	return requests, nil
 }
 
 // begin takes the writer lock and reads what the requests are expected to need.
@@ -247,37 +230,8 @@ func (w *ruledWrite) find(criteria []eventstore.ReadCriterion) (*rules.FoundEven
 	return found, err
 }
 
-// saved returns the events of an earlier save.
-func (w *ruledWrite) saved(position eventstore.Position) (events []rules.SavedEvent, err error) {
-	if pending, ok := w.saves[position.CommitPosition]; ok {
-		return pending, nil
-	}
-	defer func() { w.failure = cmp.Or(w.failure, err) }()
-	rows, err := w.tx.QueryContext(w.ctx, w.entry.savedEvents, position.PreparePosition, position.CommitPosition)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var event rules.SavedEvent
-		if err := rows.Scan(&event.EventType, &event.Data, &event.Metadata); err != nil {
-			return nil, err
-		}
-		events = append(events, event)
-	}
-	return events, rows.Err()
-}
-
-// save accepts one request, or explains why not. A repeated request returns the
-// position of the original.
+// save accepts one request, or explains why not.
 func (w *ruledWrite) save(request *preparedPostgresSave, sent []rules.Request) (eventstore.Position, error) {
-	original, err := w.active.set.Original(sent, w.find, w.saved)
-	if err != nil {
-		return eventstore.Position{}, err
-	}
-	if original != nil {
-		return eventstore.Position{CommitPosition: original.CommitPosition, PreparePosition: original.CommitPosition - 1}, nil
-	}
 	for _, check := range request.checks {
 		actual := eventstore.NotExistsPosition()
 		found, err := w.find(check.read)
@@ -292,48 +246,25 @@ func (w *ruledWrite) save(request *preparedPostgresSave, sent []rules.Request) (
 				check.transactionID, check.globalID, actual.CommitPosition, actual.PreparePosition)
 		}
 	}
-	facts, err := w.active.set.Answer(sent, w.created, w.find)
-	if err != nil {
+	if err := w.active.set.Check(sent, w.created, w.find); err != nil {
 		return eventstore.Position{}, err
 	}
-	return w.accept(request, facts)
+	return w.accept(request), nil
 }
 
-// accept adds a request and its facts to those that store will write, at the
-// positions they will get.
-func (w *ruledWrite) accept(request *preparedPostgresSave, facts [][]rules.Fact) (eventstore.Position, error) {
-	events := make(eventstore.PreparedEventBatch, 0, len(request.events))
-	for i, event := range request.events {
-		events = append(events, event)
-		for _, fact := range facts[i] {
-			metadata, err := fact.Metadata(strings.TrimSpace(event.MetadataJSON))
-			if err != nil {
-				return eventstore.Position{}, err
-			}
-			events = append(events, eventstore.PreparedEvent{EventType: fact.EventType, DataJSON: fact.Data, MetadataJSON: metadata})
-		}
-	}
-	payload := request.payload
-	if len(events) > len(request.events) {
-		encoded, err := events.MarshalJSON()
-		if err != nil {
-			return eventstore.Position{}, err
-		}
-		payload.Events = encoded
-	}
-	commit := w.tail + int64(len(events)) + 1
-	saved := make([]rules.SavedEvent, len(events))
-	for i, event := range events {
+// accept adds a request to those that store will write, at the positions it will
+// get.
+func (w *ruledWrite) accept(request *preparedPostgresSave) eventstore.Position {
+	commit := w.tail + int64(len(request.events)) + 1
+	for _, event := range request.events {
 		w.tail++
 		w.pending.Add(rules.FoundEvent{
 			Position:  eventstore.Position{CommitPosition: commit, PreparePosition: w.tail},
 			EventType: event.EventType, Data: event.DataJSON, DateCreated: w.created,
 		})
-		saved[i] = rules.SavedEvent{EventType: event.EventType, Data: event.DataJSON, Metadata: strings.TrimSpace(event.MetadataJSON)}
 	}
-	w.saves[commit] = saved
-	w.accepted = append(w.accepted, payload)
-	return eventstore.Position{CommitPosition: commit, PreparePosition: w.tail}, nil
+	w.accepted = append(w.accepted, request.payload)
+	return eventstore.Position{CommitPosition: commit, PreparePosition: w.tail}
 }
 
 // store writes the accepted requests. Lookups then read them like any others.
@@ -357,7 +288,6 @@ func (w *ruledWrite) store() error {
 		return errors.New("events were stored at " + strconv.FormatInt(last, 10) + " instead of " + strconv.FormatInt(w.tail, 10))
 	}
 	w.accepted, w.pending = nil, rules.Pending{}
-	clear(w.saves)
 	clear(w.stored)
 	return nil
 }

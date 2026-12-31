@@ -24,11 +24,6 @@ type IndexNeed struct {
 // IndexNeeds lists the lookups that need more than the event-type index.
 func (r *Rule) IndexNeeds() []IndexNeed {
 	var needs []IndexNeed
-	if r.id != "" {
-		if need, ok := r.identityTerms.indexNeed(); ok {
-			needs = append(needs, need)
-		}
-	}
 	for _, l := range r.find {
 		for _, terms := range l.patterns {
 			if need, ok := terms.indexNeed(); ok {

@@ -3,7 +3,6 @@ package rules
 import (
 	"errors"
 	"fmt"
-	"math/rand"
 	"strings"
 	"testing"
 
@@ -70,7 +69,7 @@ func requireViolation(t *testing.T, err error, contains string) {
 
 const now = "2026-12-31T00:00:00Z"
 
-// log saves requests under rules, as a storage backend does.
+// log saves events under rules, as a storage backend does.
 type log struct {
 	*testing.T
 	rules  *Set
@@ -82,25 +81,16 @@ func (l *log) save(events ...event) error {
 	for i, e := range events {
 		requests[i] = Request{EventType: e.eventType, Data: e.data}
 	}
-	facts, err := l.rules.Answer(requests, now, l.events.find)
-	if err != nil {
+	if err := l.rules.Check(requests, now, l.events.find); err != nil {
 		return err
 	}
-	for i, e := range events {
-		l.events = append(l.events, e)
-		for _, fact := range facts[i] {
-			l.events = append(l.events, event{fact.EventType, fact.Data})
-		}
-	}
+	l.events = append(l.events, events...)
 	return nil
 }
 
-// accept saves one request and compares the facts that follow it.
-func (l *log) accept(eventType, data string, facts ...event) {
+func (l *log) accept(eventType, data string) {
 	l.Helper()
-	before := len(l.events)
 	require.NoError(l, l.save(event{eventType, data}))
-	require.Equal(l, append(history{{eventType, data}}, facts...), l.events[before:])
 }
 
 func (l *log) refuse(eventType, data, reason string) {
@@ -132,37 +122,44 @@ const findCourse = `"course":[{"__eventType":["CourseOpened","Enrolled","Unenrol
 const findStudent = `"student":[{"__eventType":["Enrolled","Unenrolled"],"course":{"$":"event.course"},"student":{"$":"event.student"}}]`
 
 func TestEnrollment(t *testing.T) {
+	// The caller states the running total, and the rules check it.
+	counted := func(operator string) string {
+		return `"total is right":{"$equal":[{"$":"event.taken"},{"` + operator + `":[{"$":"course.taken"},1]}]},"capacity stays":{"$equal":[{"$":"event.capacity"},{"$":"course.capacity"}]}`
+	}
 	l := &log{T: t, rules: setOf(t,
-		`{"rule":"enroll","on":"Enroll","find":{`+findCourse+`,`+findStudent+`},
-		  "require":{"not enrolled yet":{"$not":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},"a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]}},
-		  "record":[{"__eventType":"Enrolled","course":{"$":"event.course"},"student":{"$":"event.student"},"capacity":{"$":"course.capacity"},"taken":{"$add":[{"$":"course.taken"},1]}}]}`,
-		`{"rule":"unenroll","on":"Unenroll","find":{`+findCourse+`,`+findStudent+`},
-		  "require":{"enrolled":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},
-		  "record":[{"__eventType":"Unenrolled","course":{"$":"event.course"},"student":{"$":"event.student"},"capacity":{"$":"course.capacity"},"taken":{"$subtract":[{"$":"course.taken"},1]}}]}`,
+		`{"rule":"enroll","on":"Enrolled","find":{`+findCourse+`,`+findStudent+`},
+		  "require":{"not enrolled yet":{"$not":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},"a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]},`+counted("$add")+`}}`,
+		`{"rule":"unenroll","on":"Unenrolled","find":{`+findCourse+`,`+findStudent+`},
+		  "require":{"enrolled":{"$equal":[{"$":"student.__eventType"},"Enrolled"]},`+counted("$subtract")+`}}`,
 	)}
-	l.refuse("Enroll", `{"course":"go","student":"a"}`, `"a seat is free" cannot be checked: no earlier event matches "course"`)
+	state := func(student string, taken int) string {
+		return fmt.Sprintf(` { "course":"go", "student":%q, "capacity":2, "taken":%d } `, student, taken)
+	}
+	l.refuse("Enrolled", state("a", 1), `"a seat is free" cannot be checked: no earlier event matches "course"`)
 	l.accept("CourseOpened", `{"course":"go","capacity":2,"taken":0}`)
-	l.accept("Enroll", ` { "course":"go", "student":"a" } `, event{"Enrolled", `{"course":"go","student":"a","capacity":2,"taken":1}`})
-	l.refuse("Enroll", `{"course":"go","student":"a"}`, "not enrolled yet")
-	l.accept("Enroll", `{"course":"go","student":"b"}`, event{"Enrolled", `{"course":"go","student":"b","capacity":2,"taken":2}`})
-	l.refuse("Enroll", `{"course":"go","student":"c"}`, "a seat is free")
-	l.refuse("Unenroll", `{"course":"go","student":"c"}`, `"enrolled"`)
-	l.accept("Unenroll", `{"course":"go","student":"a"}`, event{"Unenrolled", `{"course":"go","student":"a","capacity":2,"taken":1}`})
+	l.refuse("Enrolled", state("a", 2), "total is right")
+	l.refuse("Enrolled", `{"course":"go","student":"a","capacity":3,"taken":1}`, "capacity stays")
+	l.accept("Enrolled", state("a", 1))
+	l.refuse("Enrolled", state("a", 2), "not enrolled yet")
+	l.accept("Enrolled", state("b", 2))
+	l.refuse("Enrolled", state("c", 3), "a seat is free")
+	l.refuse("Unenrolled", state("c", 1), `"enrolled"`)
+	l.accept("Unenrolled", state("a", 1))
 
-	// Requests of one save see each other's facts, and stand or fall together.
-	require.NoError(t, l.save(event{"Unenroll", `{"course":"go","student":"b"}`}, event{"Enroll", `{"course":"go","student":"b"}`}))
-	require.Contains(t, l.events[len(l.events)-1].data, `"taken":1`)
-	requireViolation(t, l.save(event{"Enroll", `{"course":"go","student":"c"}`}, event{"Enroll", `{"course":"go","student":"c"}`}),
+	// Events of one save see those before them, and stand or fall together.
+	require.NoError(t, l.save(event{"Unenrolled", state("b", 0)}, event{"Enrolled", state("b", 1)}))
+	before := len(l.events)
+	requireViolation(t, l.save(event{"Enrolled", state("c", 2)}, event{"Unenrolled", state("b", 1)}, event{"Enrolled", state("c", 2)}),
 		`"not enrolled yet" does not hold; the latest "course" event is earlier in this save; the latest "student" event is earlier in this save`)
-	l.refuse("Enrolled", `{"course":"go","student":"z","capacity":9,"taken":0}`, `callers cannot save this type`)
+	require.Len(t, l.events, before)
 }
 
 func TestWhen(t *testing.T) {
 	l := &log{T: t, rules: setOf(t, `{"rule":"r","on":"Pay","when":{"$equal":[{"$":"event.kind"},"late"]},
-		"require":{"has fee":{"$less_than":[0,{"$":"event.fee"}]}},"record":[{"__eventType":"FeeCharged","fee":{"$":"event.fee"}}]}`)}
+		"require":{"has fee":{"$less_than":[0,{"$":"event.fee"}]}}}`)}
 	l.accept("Pay", `{"kind":"early"}`)
 	l.accept("Pay", `{}`)
-	l.accept("Pay", `{"kind":"late","fee":3}`, event{"FeeCharged", `{"fee":3}`})
+	l.accept("Pay", `{"kind":"late","fee":3}`)
 	l.refuse("Pay", `{"kind":"late","fee":0}`, "has fee")
 	l.refuse("Pay", `{"kind":"late"}`, `"event.fee" is missing`)
 	l.refuse("Pay", `{"kind":{}}`, "cannot decide when it applies")
@@ -174,28 +171,30 @@ func TestChainedLookups(t *testing.T) {
 		"region":[{"__eventType":"Region","region":{"$":"shop.region"}}],
 		"shop":[{"__eventType":"Shop","shop":{"$":"order.shop"}},{"__eventType":"Shop","shop":{"$":"event.fallback"}}],
 		"order":[{"__eventType":"Order","order":{"$":"event.order"}}]},
-		"record":[{"__eventType":"F","tax":{"$":"region.tax"},"at":{"$":"region.__dateCreated"},"now":{"$":"event.__dateCreated"},"type":{"$":"region.__eventType"}}]}`
+		"require":{"tax":{"$equal":[{"$add":[{"$":"region.tax"},0]},{"$":"event.tax"}]},"at":{"$equal":[{"$":"region.__dateCreated"},"2026-01-02T03:04:05Z"]},
+		"now":{"$equal":[{"$":"event.__dateCreated"},"` + now + `"]},"type":{"$equal":[{"$":"region.__eventType"},"Region"]}}}`
 	l := &log{T: t, rules: setOf(t, definition), events: history{
 		{"Region", `{"region":"r1","tax":5}`}, {"Region", `{"region":"r2","tax":7}`},
 		{"Shop", `{"shop":"s1","region":"r1"}`}, {"Shop", `{"shop":"s2","region":"r2"}`}, {"Shop", `{"shop":"s3"}`},
 		{"Order", `{"order":"o","shop":"s1"}`},
 	}}
-	const rest = `"at":"2026-01-02T03:04:05Z","now":"` + now + `","type":"Region"}`
-	l.accept("E", `{"order":"o","fallback":"none"}`, event{"F", `{"tax":5,` + rest})
+	l.accept("E", `{"order":"o","fallback":"none","tax":5}`)
+	l.refuse("E", `{"order":"o","fallback":"none","tax":7}`, `"tax" does not hold`)
 	// A criterion that depends on a missing event matches nothing. The others remain.
-	l.accept("E", `{"order":"gone","fallback":"s2"}`, event{"F", `{"tax":7,` + rest})
+	l.accept("E", `{"order":"gone","fallback":"s2","tax":7}`)
 	l.refuse("E", `{"order":"gone","fallback":"s3"}`, `no earlier event matches "region"`)
 	l.refuse("E", `{"order":"gone"}`, `"event.fallback" is missing`)
 }
 
 func TestEach(t *testing.T) {
 	l := &log{T: t, rules: setOf(t,
-		`{"rule":"item","on":"E","each":{"x":{"in":"event.items"}},"require":{"positive":{"$less_than":[0,{"$":"x.n"}]}},"record":[{"__eventType":"Item","n":{"$":"x.n"},"sum":{"$sum":"event.items.n"}}]}`,
-		`{"rule":"group","on":"E","each":{"g":{"in":"event.items","by":"a.b"}},"record":[{"__eventType":"Group","key":{"$":"g.a.b"},"sum":{"$sum":"g.n"}}]}`,
-	)}
-	l.accept("E", `{"items":[ {"a.b":"p","n":1}, {"a.b":"q","n":2},{"a.b":"\u0070","n":4}]}`,
-		event{"Group", `{"key":"p","sum":5}`}, event{"Group", `{"key":"q","sum":2}`},
-		event{"Item", `{"n":1,"sum":7}`}, event{"Item", `{"n":2,"sum":7}`}, event{"Item", `{"n":4,"sum":7}`})
+		`{"rule":"item","on":"E","each":{"x":{"in":"event.items"}},"require":{"positive":{"$less_than":[0,{"$":"x.n"}]},"total":{"$equal":[{"$sum":"event.items.n"},{"$":"event.total"}]}}}`,
+		`{"rule":"group","on":"E","each":{"g":{"in":"event.items","by":"a.b"}},"find":{"limit":[{"__eventType":"Limit","key":{"$":"g.a.b"}}]},"require":{"in limit":{"$at_most":[{"$sum":"g.n"},{"$":"limit.n"}]}}}`,
+	), events: history{{"Limit", `{"key":"p","n":5}`}, {"Limit", `{"key":"q","n":2}`}}}
+	l.accept("E", `{"total":7,"items":[ {"a.b":"p","n":1}, {"a.b":"q","n":2},{"a.b":"\u0070","n":4}]}`)
+	l.refuse("E", `{"total":8,"items":[ {"a.b":"p","n":2}, {"a.b":"q","n":2},{"a.b":"\u0070","n":4}]}`, `"in limit" does not hold`)
+	l.refuse("E", `{"total":8,"items":[ {"a.b":"p","n":5}, {"a.b":"q","n":2}]}`, `"total" does not hold`)
+	l.refuse("E", `{"total":1,"items":[{"a.b":"r","n":1}]}`, `no earlier event matches "limit"`)
 	l.accept("E", `{"items":[]}`)
 	for data, reason := range map[string]string{
 		`{}`:            `field "items" must be a list of objects`,
@@ -275,7 +274,7 @@ func TestExpressions(t *testing.T) {
 	} {
 		definition := `{"rule":"r","on":"E","find":{"l":[{"__eventType":"L"}],"none":[{"__eventType":"None"}]},"require":{"it":` + expression + `,
 			"rest":{"$any":[{"$equal":[1,1]},{"$equal":[{"$":"l.x"},{"$":"none.x"}]}]}}}`
-		_, err := setOf(t, definition).Answer([]Request{{EventType: "E", Data: `{"small":-10}`}}, now, h.find)
+		err := setOf(t, definition).Check([]Request{{EventType: "E", Data: `{"small":-10}`}}, now, h.find)
 		switch want {
 		case "":
 			require.NoError(t, err, expression)
@@ -288,31 +287,9 @@ func TestExpressions(t *testing.T) {
 	}
 }
 
-// Text stays text, so an amount that arrives as text never becomes a number that
-// some JSON readers would round.
-func TestArithmeticKeepsTheKindOfNumber(t *testing.T) {
-	l := &log{T: t, rules: setOf(t, `{"rule":"r","on":"E","record":[{"__eventType":"F","add":{"$add":[{"$":"event.a"},{"$":"event.b"}]},"min":{"$min":[{"$":"event.a"},{"$":"event.b"}]},"sum":{"$sum":"event.l.n"}}]}`)}
-	l.accept("E", `{"a":1,"b":2,"l":[{"n":1},{"n":2}]}`, event{"F", `{"add":3,"min":1,"sum":3}`})
-	l.accept("E", `{"a":1,"b":"2","l":[{"n":1},{"n":"2"}]}`, event{"F", `{"add":"3","min":"1","sum":"3"}`})
-	l.accept("E", `{"a":"90071992547409930000","b":"1","l":[]}`, event{"F", `{"add":"90071992547409930001","min":"1","sum":0}`})
-}
-
-// Copying is not comparing, so any value keeps its exact form.
-func TestRecordedValuesAreCopiedExactly(t *testing.T) {
-	const definition = `{"rule":"r","on":"E","find":{"l":[{"__eventType":"L"}]},"record":[{"__eventType":"F","a\"b":{"$":"l.v"}}]}`
-	for _, value := range []string{`1.50`, `1e2`, `{"x":[1,{"y":"}"}]}`, `[]`, `"\u0061\"}"`, `false`} {
-		l := &log{T: t, rules: setOf(t, definition), events: history{{"L", `{"v":` + value + `}`}}}
-		l.accept("E", `{}`, event{"F", `{"a\"b":` + value + `}`})
-	}
-	for _, value := range []string{`{"v":null}`, `{}`} {
-		l := &log{T: t, rules: setOf(t, definition), events: history{{"L", value}}}
-		l.refuse("E", `{}`, `cannot record F: field "a\"b": "l.v" is missing`)
-	}
-}
-
 func TestLookupErrorIsNotAViolation(t *testing.T) {
 	failure := errors.New("disk failed")
-	_, err := setOf(t, usernameRule).Answer([]Request{{EventType: "UserRegistered", Data: `{"username":"ada"}`}}, now, func([]orisun.ReadCriterion) (*FoundEvent, error) {
+	err := setOf(t, usernameRule).Check([]Request{{EventType: "UserRegistered", Data: `{"username":"ada"}`}}, now, func([]orisun.ReadCriterion) (*FoundEvent, error) {
 		return nil, failure
 	})
 	require.ErrorIs(t, err, failure)
@@ -325,7 +302,7 @@ func TestLookupValues(t *testing.T) {
 		`true`: "true", `false`: "false", `0`: "0", `-12`: "-12", `9223372036854775807`: "9223372036854775807",
 	} {
 		data := `{"before":[{"username":"nested"}], "username" : ` + value + ` , "after":1}`
-		_, err := set.Answer([]Request{{EventType: "UserRegistered", Data: data}}, now, func(criteria []orisun.ReadCriterion) (*FoundEvent, error) {
+		err := set.Check([]Request{{EventType: "UserRegistered", Data: data}}, now, func(criteria []orisun.ReadCriterion) (*FoundEvent, error) {
 			require.Equal(t, orisun.ReadTag{Key: "username", Value: want}, criteria[0].Tags[1], value)
 			return nil, nil
 		})
@@ -338,7 +315,7 @@ func TestLookupValues(t *testing.T) {
 		`{"username":"a\u0000"}`, `{"username":"\ud800"}`, "{\"username\":\"\xff\"}",
 		`{"username":"ada","username":"bob"}`, `{"username":"ada","usern\u0061me":"bob"}`,
 	} {
-		_, err := set.Answer([]Request{{EventType: "UserRegistered", Data: data}}, now, history{}.find)
+		err := set.Check([]Request{{EventType: "UserRegistered", Data: data}}, now, history{}.find)
 		requireViolation(t, err, "username-registered-once")
 	}
 }
@@ -370,194 +347,19 @@ func TestLookupsWithinOneSave(t *testing.T) {
 	}
 }
 
-// post is the ledger as two rules, which do not see each other's facts.
-func post(credit, debit string) []string {
-	side := func(name, list, fact, operator string) string {
-		return fmt.Sprintf(`{"rule":%q,"on":"Post","each":{"line":{"in":"event.%s"}},"find":{"account":[{"__eventType":["Opened","Credited","Debited"],"account":{"$":"line.account"}}]},
-			"record":[{"__eventType":%q,"account":{"$":"line.account"},"balance":{%q:[{"$":"account.balance"},{"$":"line.amount"}]}}]}`, name, list, fact, operator)
-	}
-	return []string{side(credit, "credits", "Credited", "$add"), side(debit, "debits", "Debited", "$subtract")}
-}
-
-func TestConflictingFacts(t *testing.T) {
-	for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} {
-		l := &log{T: t, rules: setOf(t, post(names[0], names[1])...), events: history{
-			{"Opened", `{"account":"x","balance":20}`}, {"Opened", `{"account":"y","balance":20}`},
-		}}
-		// Each would replace the other's balance.
-		l.refuse("Post", `{"credits":[{"account":"x","amount":10}],"debits":[{"account":"x","amount":8}]}`,
-			`rules "a" and "b" each record an event that lookup "account" finds, so the result would depend on their order`)
-		l.refuse("Post", `{"credits":[{"account":"x","amount":1},{"account":"x","amount":2}],"debits":[]}`,
-			`records, for more than one item, an event that lookup "account" finds`)
-		require.NoError(t, l.save(event{"Post", `{"credits":[{"account":"x","amount":10}],"debits":[{"account":"y","amount":10}]}`}))
-	}
-	// Facts that no lookup finds can share a type, and one rule orders its own.
-	l := &log{T: t, rules: setOf(t,
-		`{"rule":"a","on":"E","record":[{"__eventType":"F"}]}`, `{"rule":"b","on":"E","record":[{"__eventType":"F"}]}`,
-		`{"rule":"c","on":"E","find":{"g":[{"__eventType":"G"}]},"require":{"few":{"$not":{"$equal":[{"$":"g.n"},9]}}},"record":[{"__eventType":"G","n":1},{"__eventType":"G","n":2}]}`)}
-	l.accept("E", `{}`, event{"F", `{}`}, event{"F", `{}`}, event{"G", `{"n":1}`}, event{"G", `{"n":2}`})
-}
-
-// Whatever the rules are called, a request has the same outcome and facts.
-func TestRuleNamesDoNotMatter(t *testing.T) {
-	rng := rand.New(rand.NewSource(20261231))
-	outcomes := map[bool]int{}
-	for range 200 {
-		var logs []*log
-		for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} {
-			logs = append(logs, &log{T: t, rules: setOf(t, post(names[0], names[1])...), events: history{
-				{"Opened", `{"account":"0","balance":0}`}, {"Opened", `{"account":"1","balance":0}`}, {"Opened", `{"account":"2","balance":0}`},
-			}})
-		}
-		lines := func() string {
-			var items []string
-			for range rng.Intn(3) {
-				items = append(items, fmt.Sprintf(`{"account":"%d","amount":%d}`, rng.Intn(3), rng.Intn(9)))
-			}
-			return "[" + strings.Join(items, ",") + "]"
-		}
-		for range 10 {
-			request := event{"Post", `{"credits":` + lines() + `,"debits":` + lines() + `}`}
-			first, second := logs[0].save(request), logs[1].save(request)
-			require.Equal(t, first == nil, second == nil, "%v, %v", first, second)
-			outcomes[first == nil]++
-			require.ElementsMatch(t, logs[0].events, logs[1].events)
-		}
-	}
-	require.Greater(t, min(outcomes[true], outcomes[false]), 200)
-}
-
-func TestRequestsAndFactsStayApart(t *testing.T) {
-	change := func(eventType, data string) Request {
-		parsed, err := ParseChange(eventType, data)
-		require.NoError(t, err)
-		return Request{EventType: eventType, Data: data, Change: &parsed}
-	}
-	define := func(on, records string) Request {
-		return change(DefinedEventType, fmt.Sprintf(`{"rule":"on-%s","on":%q,"record":[{"__eventType":%q}]}`, on, on, records))
-	}
-	apply := func(set *Set, requests ...Request) (*Set, error) {
-		if _, err := set.Answer(requests, now, history{}.find); err != nil {
-			return set, err
-		}
-		for _, request := range requests {
-			set = set.With(*request.Change)
-		}
-		return set, nil
-	}
-	set, err := apply(nil, define("A", "B"))
-	require.NoError(t, err)
-	_, err = apply(set, define("B", "C"))
-	requireViolation(t, err, `rule "on-B" cannot answer B, because rule "on-A" records it`)
-	_, err = apply(set, define("Z", "A"))
-	requireViolation(t, err, `rule "on-A" cannot answer A, because rule "on-Z" records it`)
-	_, err = apply(nil, define("A", "B"), define("B", "C"))
-	requireViolation(t, err, `"on-B" cannot answer B`)
-
-	// Retiring or replacing a rule does not open the types it recorded.
-	for _, end := range []Request{change(RetiredEventType, `{"rule":"on-A"}`), define("A", "Other")} {
-		ended, err := apply(set, end)
-		require.NoError(t, err)
-		_, err = ended.Answer([]Request{{EventType: "B", Data: `{}`}}, now, history{}.find)
-		requireViolation(t, err, `rule "on-A" refuses B: callers cannot save this type, because rules record it`)
-		_, err = apply(ended, define("B", "C"))
-		requireViolation(t, err, `"on-B" cannot answer B`)
-	}
-}
-
-func TestMetadata(t *testing.T) {
-	change, err := ParseChange(DefinedEventType, `{"rule":"r","on":"E","record":[{"__eventType":"F"}]}`)
-	require.NoError(t, err)
-	set := (*Set)(nil).With(change.At(orisun.Position{CommitPosition: 9, PreparePosition: 8}))
-	facts, err := set.Answer([]Request{{EventType: "E", Data: `{}`}}, now, history{}.find)
-	require.NoError(t, err)
-	require.Len(t, facts[0], 1)
-	const by = `"$recorded_by":{"rule":"r","commit_position":9,"prepare_position":8}`
-	for original, want := range map[string]string{
-		`{}`: `{` + by + `}`, `null`: `{` + by + `}`, `["a"]`: `{` + by + `}`,
-		`{"user":"ada","n":{"x":[1]}}`: `{` + by + `,"user":"ada","n":{"x":[1]}}`,
-	} {
-		require.NoError(t, ValidateMetadata(original))
-		got, err := facts[0][0].Metadata(original)
-		require.NoError(t, err)
-		require.Equal(t, want, got)
-		require.Equal(t, statuscode.InvalidArgument, statuscode.CodeOf(ValidateMetadata(" "+got)))
-	}
-	require.Error(t, ValidateMetadata(`{"a":1,"\u0024recorded_by":null}`))
-	require.NoError(t, ValidateMetadata(`{"a":{"$recorded_by":1}}`))
-}
-
-func TestOriginal(t *testing.T) {
-	set := setOf(t,
-		`{"rule":"a","on":"A","id":"id","record":[{"__eventType":"F"}]}`,
-		`{"rule":"b","on":"B","id":"key","require":{"ok":{"$equal":[1,1]}}}`,
-		`{"rule":"c","on":"C","record":[{"__eventType":"F"}]}`)
-	const fact = `{"$recorded_by":{"rule":"a"},"user":"ada"}`
-	saves := map[int64][]SavedEvent{
-		1: {{"A", `{"id": 1, "n":[1,{"x":2.0}]}`, `{"user":"ada"}`}, {"F", `{}`, fact}, {"C", `{}`, `null`}, {"F", `{}`, fact}},
-		2: {{"B", `{"key":"k"}`, ``}},
-	}
-	find := func(criteria []orisun.ReadCriterion) (*FoundEvent, error) {
-		require.Len(t, criteria, 1)
-		tags := criteria[0].Tags
-		switch {
-		case tags[0].Value == "A" && tags[1] == orisun.ReadTag{Key: "id", Value: "1"}:
-			return &FoundEvent{Position: orisun.Position{CommitPosition: 1}}, nil
-		case tags[0].Value == "B" && tags[1] == orisun.ReadTag{Key: "key", Value: "k"}:
-			return &FoundEvent{Position: orisun.Position{CommitPosition: 2}}, nil
-		}
-		return nil, nil
-	}
-	first := Request{EventType: "A", Data: `{"n":[1.0,{"x":2}],"id":1}`}
-	other := Request{EventType: "C", Data: `{}`}
-	for name, tc := range map[string]struct {
-		requests []Request
-		position int64 // 0 for a new save, -1 for a refused one
-	}{
-		"same":            {[]Request{first, other}, 1},
-		"fewer":           {[]Request{first}, -1},
-		"more":            {[]Request{first, other, other}, -1},
-		"other order":     {[]Request{other, first}, -1},
-		"other data":      {[]Request{{EventType: "A", Data: `{"id":1,"n":[1,{"x":3}]}`}, other}, -1},
-		"other type":      {[]Request{first, {EventType: "D", Data: `{}`}}, -1},
-		"new id":          {[]Request{{EventType: "A", Data: `{"id":2}`}, other}, 0},
-		"no id in rules":  {[]Request{other}, 0},
-		"one id is new":   {[]Request{{EventType: "A", Data: `{"id":2}`}, {EventType: "B", Data: `{"key":"k"}`}}, -1},
-		"id is missing":   {[]Request{{EventType: "A", Data: `{}`}}, -1},
-		"id is an object": {[]Request{{EventType: "A", Data: `{"id":{}}`}}, -1},
-	} {
-		got, err := set.Original(tc.requests, find, func(position orisun.Position) ([]SavedEvent, error) { return saves[position.CommitPosition], nil })
-		switch tc.position {
-		case -1:
-			requireViolation(t, err, "")
-		case 0:
-			require.NoError(t, err, name)
-			require.Nil(t, got, name)
-		default:
-			require.NoError(t, err, name)
-			require.EqualValues(t, tc.position, got.CommitPosition, name)
-		}
-	}
-	_, err := set.Answer([]Request{first, first}, now, history{}.find)
-	requireViolation(t, err, `id "1" appears twice in this save`)
-}
-
 func TestParseRejectsUnreadableRules(t *testing.T) {
 	const names = `"rule":"r","on":"E"`
 	const find = `"find":{"l":[{"a":"1"}]}`
 	const holds = `"require":{"c":{"$equal":[{"$":"l.b"},"2"]}}`
 	requires := func(expression string) string { return `{` + names + `,"require":{"c":` + expression + `}}` }
-	records := func(facts string) string { return `{` + names + `,"record":` + facts + `}` }
 	finds := func(lookups string) string { return `{` + names + `,"find":` + lookups + `,` + holds + `}` }
 	each := func(each, value string) string {
-		return `{` + names + `,"each":` + each + `,"record":[{"__eventType":"F","a":` + value + `}]}`
+		return `{` + names + `,"each":` + each + `,"require":{"c":{"$equal":[` + value + `,1]}}}`
 	}
 	const items, groups = `{"x":{"in":"event.l"}}`, `{"x":{"in":"event.l","by":"k"}}`
 	for _, definition := range []string{
 		`{` + names + `,` + find + `,` + holds + `}`,
 		`{` + holds + `,` + find + `,` + names + `}`,
-		`{` + names + `,"id":"key"}`,
-		records(`[{"__eventType":"F","a":1}]`),
 		requires(`{"$less_than":[0,{"$":"event.amount"}]}`),
 		requires(`{"$at_most":["1",2]}`),
 		each(items, `{"$":"x.a.b"}`), each(groups, `{"$":"x.k"}`), each(groups, `{"$sum":"x.a.b"}`), each(groups, `{"$sum":"event.l.a.b"}`),
@@ -574,14 +376,12 @@ func TestParseRejectsUnreadableRules(t *testing.T) {
 		"no trigger":            `{"rule":"r",` + find + `,` + holds + `}`,
 		"no effect":             `{` + names + `}`,
 		"only a lookup":         `{` + names + `,` + find + `}`,
-		"id with only when":     `{` + names + `,"id":"k","when":{"$equal":[1,1]}}`,
-		"id with only each":     `{` + names + `,"id":"k","each":` + items + `}`,
+		"no conditions":         `{` + names + `,"when":{"$equal":[1,1]}}`,
+		"unknown id":            `{` + names + `,"id":"key",` + find + `,` + holds + `}`,
+		"unknown record":        `{` + names + `,"record":[{"__eventType":"F"}],` + find + `,` + holds + `}`,
 		"unknown field":         `{` + names + `,` + find + `,` + holds + `,"unless":1}`,
 		"wrong case":            `{"Rule":"r","on":"E",` + find + `,` + holds + `}`,
 		"repeated field":        `{` + names + `,"on":"F",` + find + `,` + holds + `}`,
-		"id not text":           `{` + names + `,"id":1}`,
-		"empty id":              `{` + names + `,"id":""}`,
-		"reserved id":           `{` + names + `,"id":"__eventType"}`,
 		"when is a value":       `{` + names + `,"when":true,"require":{"c":{"$equal":[1,1]}}}`,
 		"when unknown name":     `{` + names + `,"when":{"$equal":[{"$":"l.a"},1]},"require":{"c":{"$equal":[1,1]}}}`,
 		"empty find":            finds(`{}`),
@@ -621,19 +421,6 @@ func TestParseRejectsUnreadableRules(t *testing.T) {
 		"field of a group":      each(groups, `{"$":"x.a"}`),
 		"sum without field":     each(groups, `{"$sum":"event.l"}`),
 		"sum of a lookup":       `{` + names + `,` + find + `,"require":{"c":{"$equal":[{"$sum":"l.b.c"},"2"]}}}`,
-		"record nothing":        records(`[]`),
-		"record not an array":   records(`{"__eventType":"F"}`),
-		"record without type":   records(`[{"a":1}]`),
-		"record empty type":     records(`[{"__eventType":""}]`),
-		"record computed type":  records(`[{"__eventType":{"$":"event.type"}}]`),
-		"record system type":    records(`[{"__eventType":"$RuleRetired","rule":"r"}]`),
-		"record the request":    records(`[{"__eventType":"E"}]`),
-		"record reserved field": records(`[{"__eventType":"F","__writeId":1}]`),
-		"record empty field":    records(`[{"__eventType":"F","":1}]`),
-		"record condition":      records(`[{"__eventType":"F","a":{"$equal":[1,1]}}]`),
-		"record null":           records(`[{"__eventType":"F","a":null}]`),
-		"record unknown lookup": records(`[{"__eventType":"F","a":{"$":"l.a"}}]`),
-		"record repeated field": records(`[{"__eventType":"F","a":1,"a":2}]`),
 		"require nothing":       `{` + names + `,"require":{}}`,
 		"require a list":        `{` + names + `,"require":[{"$equal":[1,1]}]}`,
 		"require without name":  `{` + names + `,"require":{"":{"$equal":[1,1]}}}`,
@@ -702,14 +489,4 @@ func TestDryRunNamesUnseenFields(t *testing.T) {
 	result := observe(t, run, history{{"L", `{"n":2}`}, {"E", `{"a":1,"items":[{"n":1}]}`}})
 	require.Zero(t, result.Rejected)
 	require.Equal(t, []string{"l.typo", "event.typo", "x.typo"}, result.UnseenFields)
-}
-
-func TestDryRunFindsRepeatedIDs(t *testing.T) {
-	run, err := NewDryRun(`{"rule":"r","on":"E","id":"id"}`, 5)
-	require.NoError(t, err)
-	result := observe(t, run, history{{"E", `{"id":"a"}`}, {"E", `{"id":1}`}, {"E", `{"id":"1"}`}, {"E", `{}`}, {"E", `{"id":"b"}`}})
-	require.Equal(t, 5, result.Evaluated)
-	require.Equal(t, 2, result.Rejected)
-	require.Contains(t, result.Violations[0].Reason, `id "1" is already used at position (0, 1)`)
-	require.Contains(t, result.Violations[1].Reason, "is missing")
 }

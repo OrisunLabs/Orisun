@@ -3,12 +3,9 @@ package sqlite
 import (
 	"context"
 	"fmt"
-	"slices"
-	"strconv"
 	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
-	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
@@ -92,17 +89,6 @@ func (s *SqliteSaveEvents) executeTransaction(
 			outcomes[i].err = statuscode.FromContextError(ctxErr)
 			continue
 		}
-		original, err := originalSave(conn, req, active)
-		if err != nil {
-			outcomes[i].err = err
-			continue
-		}
-		if original != nil {
-			// The caller learns where the save already is. Nothing is stored.
-			last := original.CommitPosition
-			outcomes[i] = sqliteSaveResult{transactionID: strconv.FormatInt(last, 10), globalID: last}
-			continue
-		}
 		txID, gid, changes, err := s.saveSavepointed(conn, req, nextID, active)
 		if err != nil {
 			outcomes[i].err = err
@@ -132,19 +118,6 @@ func nextGlobalID(conn *sqlite.Conn) (int64, error) {
 		ResultFunc: func(stmt *sqlite.Stmt) error { nextID = stmt.ColumnInt64(0); return nil },
 	})
 	return nextID, err
-}
-
-// originalSave finds the save that this one repeats, or nil. A save that cannot
-// be prepared repeats nothing, and is refused later in the usual order.
-func originalSave(conn *sqlite.Conn, req *preparedSQLiteSave, active *rules.Set) (*eventstore.Position, error) {
-	if !slices.ContainsFunc(req.inserts, func(event preparedEventRow) bool { return active.HasIdentity(event.eventType) }) {
-		return nil, nil
-	}
-	requests, err := requestsOf(req.inserts)
-	if err != nil {
-		return nil, nil
-	}
-	return active.Original(requests, findForRules(conn), savedEvents(conn))
 }
 
 // saveSavepointed checks CCC under the flush's IMMEDIATE transaction, which

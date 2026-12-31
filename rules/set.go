@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
 )
 
@@ -55,51 +54,31 @@ func parseRetired(data string) (name string, err error) {
 	return name, nil
 }
 
-// At records where the log holds the change, which facts refer to.
-func (c Change) At(position orisun.Position) Change {
-	if c.rule != nil {
-		rule := *c.rule
-		rule.position = position
-		c.rule = &rule
-	}
-	return c
-}
-
 // Set is an immutable collection of active rules. The nil Set is empty.
 type Set struct {
 	byName      map[string]*Rule
 	byEventType map[string][]*Rule
-	// recorded maps each type that a rule was ever defined to record to that
-	// rule. It outlives the rule: otherwise retiring the rule that records
-	// credits would let callers save credits.
-	recorded map[string]string
 }
 
 // With returns the set after the changes, in log order. The last change to a
 // name wins.
 func (s *Set) With(changes ...Change) *Set {
-	next := &Set{byName: make(map[string]*Rule), byEventType: make(map[string][]*Rule), recorded: make(map[string]string)}
+	next := &Set{byName: make(map[string]*Rule), byEventType: make(map[string][]*Rule)}
 	if s != nil {
 		maps.Copy(next.byName, s.byName)
-		maps.Copy(next.recorded, s.recorded)
 	}
 	for _, change := range changes {
 		if change.rule == nil {
 			delete(next.byName, change.name)
 		} else {
 			next.byName[change.name] = change.rule
-			for _, fact := range change.rule.record {
-				if _, known := next.recorded[fact.eventType]; !known {
-					next.recorded[fact.eventType] = change.name
-				}
-			}
 		}
 	}
 	for _, rule := range next.byName {
 		next.byEventType[rule.on] = append(next.byEventType[rule.on], rule)
 	}
 	// Order has no effect on the outcome. A fixed one makes the reported
-	// violation and the order of facts repeatable.
+	// violation repeatable.
 	for _, active := range next.byEventType {
 		slices.SortFunc(active, func(a, b *Rule) int { return strings.Compare(a.name, b.name) })
 	}
