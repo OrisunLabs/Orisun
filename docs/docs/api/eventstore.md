@@ -286,8 +286,10 @@ rejected, and requests with excessive observation fan-out fail closed.
 
 Batches are atomic. Events in one batch share the same commit position and receive increasing prepare positions. If any observation is stale, Orisun returns `ALREADY_EXISTS` and appends none of the events.
 
+If [rules](../concepts/rules) record facts for an event, the facts are stored directly after it in the same batch. A save that repeats an earlier one, as identified by a rule's `id`, succeeds with the position of the original and appends nothing.
+
 `WriteResult.log_position` is the position of the last event in the committed
-batch. It is a write receipt, not a general-purpose CCC token. Reuse it as an
+batch, including recorded facts. It is a write receipt, not a general-purpose CCC token. Reuse it as an
 observation position only when you can prove that the same complete query was
 observed and the last event in the batch is its latest match. Normally, derive
 positions from `GetLatestByCriteria` or a complete `GetEvents` read.
@@ -350,6 +352,7 @@ The server rejects the entire request with `INVALID_ARGUMENT` before touching
 storage when any of these rules fail:
 
 - `boundary` is empty, `events` is empty, or event JSON is invalid;
+- a `$RuleDefined` event is not a valid rule, or metadata contains `$recorded_by`;
 - an observation has no query or position;
 - a query has no criteria, a criterion has no tags, or a tag has no key;
 - a position is neither exactly `{-1, -1}` nor a pair of non-negative values;
@@ -1514,5 +1517,5 @@ The EventStore protobuf source lives at [`proto/eventstore.proto`](https://githu
 | --- | --- |
 | `INVALID_ARGUMENT` | The request is malformed, uses invalid JSON, or references invalid index fields. |
 | `ALREADY_EXISTS` | One or more observations changed during `SaveEventsV2`; re-query and retry if still valid. |
-| `FAILED_PRECONDITION` | An event breaks a [rule](../concepts/rules) (reason `RULE_VIOLATION`), an index could not be built, or the boundary is not active. |
+| `FAILED_PRECONDITION` | A [rule](../concepts/rules) refuses an event, or only rules may save its type (reason `RULE_VIOLATION`), an index could not be built, or the boundary is not active. |
 | `INTERNAL` | Storage, publishing, or unexpected server failure. |

@@ -163,7 +163,7 @@ cancelled, and executes the remaining requests through one database call and
 one outer transaction. The flush uses its own timeout context so cancellation
 of one caller cannot interrupt unrelated requests in the same batch.
 
-Every flush calls the boundary's own write function,
+Every flush writes through the boundary's own write function,
 `<boundary>_orisun_write_events`, including batches of one, unconditional
 writes, and all CCC query shapes. Boundary initialization installs it from one
 template with the boundary's tables and lock
@@ -191,6 +191,17 @@ stored events and earlier events in the flush. Events advance criterion
 state in order, so later requests observe earlier accepted writes, including
 queries on store-owned envelope fields. A CCC conflict rejects only that request.
 Accepted events and their write contexts are bulk-inserted together.
+
+A flush that contains an event which [rules](./concepts/rules) apply to takes a
+different route to the same write function. The worker opens a transaction and
+calls `<boundary>_orisun_begin_write`, which takes the same advisory lock and
+returns the events that the whole flush is expected to look up. The worker then
+judges requests in Go, in queue order: retries by `id` first, then CCC
+observations, then rules. Accepted requests and their facts stay in memory, where
+later requests can find them, until one call to the write function stores them. A
+lookup whose answer was not read ahead costs another round trip. Both functions
+first check that the node's copy of the rules is current. If it is not, the flush
+writes nothing, reloads the rules, and starts again.
 
 An error that aborts the PostgreSQL statement or transaction rolls back all
 writes in that SQL batch. Examples include a database constraint violation, a
@@ -259,8 +270,8 @@ not a portable database sequence.
 
 ### Why PostgreSQL reads are stable
 
-The boundary write function takes a transaction-scoped advisory lock before it
-draws any position, and holds it until the transaction ends. PostgreSQL makes a
+Every flush takes a transaction-scoped advisory lock before it draws any
+position, and holds it until the transaction ends. PostgreSQL makes a
 commit visible to new snapshots before it releases that transaction's locks, so
 the next writer cannot draw a position until the previous commit is visible.
 Position order is therefore commit order, and every snapshot contains a
@@ -401,7 +412,7 @@ durable event history or advancing a checkpoint incorrectly.
 | Failure | Result |
 | --- | --- |
 | Any CCC observation no longer equals the latest position of its query | That request returns `ALREADY_EXISTS`; none of its events are appended |
-| An event breaks a rule | That request returns `FAILED_PRECONDITION`; none of its events are appended |
+| An event breaks a rule | That request returns `FAILED_PRECONDITION`; neither its events nor any facts are appended |
 | Index build fails | `$IndexFailed` records the reason; saving `$IndexDefined` again retries |
 | CCC conflict in a group flush | Only that request is rejected; later requests continue in queue order |
 | SQLite request-local validation or insert failure | Its savepoint rolls back; later requests continue |

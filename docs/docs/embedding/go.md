@@ -421,11 +421,20 @@ to the same boundary. This one allows a username to be registered only once:
 rule := map[string]any{
 	"rule": "username-registered-once",
 	"on":   "UserRegistered",
-	"latest": []any{map[string]any{
-		"__eventType": "UserRegistered",
-		"username":    map[string]any{"$event": "username"},
-	}},
-	"reject_if": []any{map[string]any{"__eventType": "UserRegistered"}},
+	"find": map[string]any{
+		"earlier": []any{map[string]any{
+			"__eventType": "UserRegistered",
+			"username":    map[string]any{"$": "event.username"},
+		}},
+	},
+	"require": map[string]any{
+		"username is free": map[string]any{
+			"$not": map[string]any{"$equal": []any{
+				map[string]any{"$": "earlier.username"},
+				map[string]any{"$": "event.username"},
+			}},
+		},
+	},
 }
 ```
 
@@ -447,9 +456,15 @@ if err != nil {
   that break it.
 - `Violations` holds the earliest rejected events with their positions and
   reasons, up to the limit, which is `10` here.
+- `UnseenFields` lists fields that the rule reads but that no judged event had.
+  Check them for spelling mistakes: a missing field equals nothing, so a `$not`
+  around it always holds.
 - `MissingIndexes` lists the fields of each index that the rule needs. Create
   them with `CreateBoundaryIndex` before enabling the rule; otherwise saves
   that the rule judges can scan the boundary's history.
+
+A dry run judges each event against the log as it stood when that event was saved.
+It does not add the facts that the rule would have recorded.
 
 A dry run reads every event that can affect the result, so run it on demand and
 not on a request path. On PostgreSQL it judges events as JSONB stores them: only
