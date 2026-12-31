@@ -21,6 +21,7 @@ const sidebars: SidebarsConfig = {
           'The model behind Orisun: how commands declare context, how positions order the log, and what the store guarantees on every backend.',
       },
       items: [
+        'concepts/rules',
         'concepts/command-context-consistency',
         'concepts/positions',
         'concepts/storage-backends',

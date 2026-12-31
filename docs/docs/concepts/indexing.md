@@ -385,26 +385,66 @@ grpcurl -plaintext \
   </TabItem>
 </Tabs>
 
-Each definition includes its fields, conditions, combinator, and state.
-`BUILDING` means the definition is registered but its physical build has not completed;
-`READY` means it can be used.
-Synchronous PostgreSQL and SQLite creation normally returns only after the
-index is ready.
+Each definition includes its fields, conditions, combinator, and state. Over
+gRPC, `BUILDING` means that the build has not finished and `READY` means that the
+index is in use. An index that failed or is being dropped reads as
+`INDEX_STATE_UNSPECIFIED`; its events, described below, hold the details.
 
-The inventory contains indexes managed through Orisun's index API. It does not
-attempt to parse arbitrary database-native indexes. After upgrading an existing
-PostgreSQL installation, recreate an existing logical definition with
-`CreateIndex` to adopt it into the inventory. Adoption succeeds only when the
-physical index matches the requested definition. A conflicting physical index
-is rejected without overwriting its metadata.
+The inventory contains the indexes defined in the boundary's log. It does not
+include indexes created directly in the database.
+
+## Indexes are events
+
+The index API is shorthand for saving and reading events in the boundary's own
+log. Saving the events yourself has the same effect:
+
+| Event | Saved by | Data |
+| --- | --- | --- |
+| `$IndexDefined` | You, or `CreateIndex` | `index`, `fields`, `conditions`, `combinator` |
+| `$IndexReady` | Orisun | `index` |
+| `$IndexFailed` | Orisun | `index`, `error` |
+| `$IndexDropRequested` | You, or `DropIndex` | `index` |
+| `$IndexDropped` | Orisun | `index` |
+
+```json
+{
+  "index": "placed_customer",
+  "fields": [{"key": "customer_id", "type": "text"}],
+  "conditions": [{"key": "__eventType", "operator": "=", "value": "OrderPlaced"}],
+  "combinator": "AND"
+}
+```
+
+The state of an index is its latest event. Orisun follows these events, changes
+the database to match, and saves the outcome. If a node stops during a build,
+another node or the restarted one continues from the log.
+
+Five [rules](./rules) that every boundary starts with fix the order of these
+events. One of them, `index-defined-once`, rejects `$IndexDefined` while an index
+with that name is defined or ready. No writer can therefore define it twice.
+
+- `CreateIndex` returns once the index is ready. If the caller stops waiting, the
+  build continues.
+- `$IndexFailed` records why a build failed. `CreateIndex` then returns
+  `FAILED_PRECONDITION` with that reason. Failed builds are not repeated by
+  themselves, because each attempt can scan the whole table. Call `CreateIndex`
+  again to retry.
+- `DropIndex` also stops a build that is still running.
+- An index that is recorded as ready but is missing or invalid when a node starts
+  becomes `$IndexFailed`. Orisun does not rebuild it until you ask.
+- Orisun does not replace or drop a database index that it did not create from
+  the log, even if the name matches. `CreateIndex` returns
+  `FAILED_PRECONDITION`; rename or drop that index first.
+
+Read the history of a boundary's indexes with an ordinary query that names the
+event type, such as `__eventType = $IndexFailed`.
 
 ## Backend Behavior
 
 PostgreSQL uses concurrent JSONB expression-index builds so boundary writes can
 continue during creation. Orisun verifies `pg_index.indisvalid` before reporting
-an index as `READY`. If a concurrent build fails or a retry finds an invalid
-physical index, Orisun drops that invalid index and leaves the logical
-definition `BUILDING` so the operation can be retried cleanly. PostgreSQL
+an index as `READY`. If a concurrent build fails, or a retry finds an invalid
+index left by one, Orisun drops that invalid index. PostgreSQL
 appends `global_id DESC` after the declared fields in API-managed indexes. SQLite
 needs no added column, because every index entry already ends in the rowid, which
 is `global_id`. Both give position order. SQLite uses JSON expression indexes. An equality lookup
@@ -412,8 +452,9 @@ on the full declared `TEXT` field shape can
 therefore find its latest matching event without sorting the context's complete
 history.
 
-Fresh stores create indexes in the current format. Upgrading storage from `0.13.0` or later rebuilds managed indexes in that format; older formats are rejected. Index creation and
-retry are owned by the index API lifecycle.
+Upgrading storage from `0.13.0` or later keeps managed indexes and moves their
+definitions into the log; older formats are rejected. See the
+[storage upgrade policy](../operations/upgrading-event-envelope).
 
 ## Indexes and High-Throughput CCC
 
@@ -480,8 +521,7 @@ Index names are boundary-local logical names. Orisun validates names before crea
 
 On PostgreSQL and SQLite, `CreateIndex` is idempotent for an existing matching
 definition. Reusing its name with different fields, field types, conditions, or
-condition combinator returns `ALREADY_EXISTS`; it does not replace the index or
-rewrite its metadata. Use `DropIndex` before creating a replacement definition.
+condition combinator returns `ALREADY_EXISTS`; it does not replace the index. Use `DropIndex` before creating a replacement definition.
 PostgreSQL also rejects names whose full physical form
 `<boundary>_<name>_idx` exceeds 63 bytes, preventing identifier truncation from
 aliasing another index.

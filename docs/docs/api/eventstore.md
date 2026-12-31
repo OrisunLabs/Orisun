@@ -1285,10 +1285,13 @@ support from the version string.
 
 ## CreateIndex
 
-On PostgreSQL and SQLite, repeating the same definition is idempotent. An
-existing logical name or physical index with a different definition returns
-`ALREADY_EXISTS`. To change a definition, call `DropIndex` first; a conflicting
-`CreateIndex` never overwrites the existing definition.
+`CreateIndex` saves a `$IndexDefined` event and waits until the index is ready.
+See [Indexes are events](../concepts/indexing#indexes-are-events).
+
+Repeating the same definition is idempotent. An existing index with the same name
+and a different definition returns `ALREADY_EXISTS`; call `DropIndex` first to
+change it. A build that fails, or a database index with that name that Orisun did
+not create, returns `FAILED_PRECONDITION` with the reason.
 
 <Tabs groupId="client-lang">
   <TabItem value="go" label="Go" default>
@@ -1357,7 +1360,8 @@ Add `conditions` for a partial index. Each condition `operator` must be one of `
 ## ListIndexes and GetIndex
 
 Both calls return Orisun-managed index definitions, including fields, partial
-conditions, the condition combinator, and `BUILDING` or `READY` state.
+conditions, the condition combinator, and state: `BUILDING`, `READY`, or
+`INDEX_STATE_UNSPECIFIED` for an index that failed or is being dropped.
 `GetIndex` returns `NOT_FOUND` when the logical name is not registered.
 
 <Tabs groupId="client-lang">
@@ -1400,6 +1404,10 @@ grpcurl -plaintext \
 </Tabs>
 
 ## DropIndex
+
+`DropIndex` saves a `$IndexDropRequested` event and waits until the index is gone.
+Dropping an index that does not exist succeeds. An index created directly in the
+database is left alone.
 
 <Tabs groupId="client-lang">
   <TabItem value="go" label="Go" default>
@@ -1506,4 +1514,5 @@ The EventStore protobuf source lives at [`proto/eventstore.proto`](https://githu
 | --- | --- |
 | `INVALID_ARGUMENT` | The request is malformed, uses invalid JSON, or references invalid index fields. |
 | `ALREADY_EXISTS` | One or more observations changed during `SaveEventsV2`; re-query and retry if still valid. |
+| `FAILED_PRECONDITION` | An event breaks a [rule](../concepts/rules) (reason `RULE_VIOLATION`), an index could not be built, or the boundary is not active. |
 | `INTERNAL` | Storage, publishing, or unexpected server failure. |

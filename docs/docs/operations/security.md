@@ -4,7 +4,7 @@ description: How to restrict access to an Orisun server, which does not authenti
 ---
 
 Orisun has no users, roles, or credentials. Any client that can reach the gRPC
-port can read and write every boundary, manage indexes, and create boundaries.
+port can read and write every boundary, manage indexes and rules, and create boundaries.
 Access control belongs to the network and transport around the server.
 
 :::warning

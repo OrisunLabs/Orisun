@@ -233,6 +233,57 @@ also installs application boundaries only from catalog definitions.
 Startup upgrades storage from `0.13.0` without rewriting event
 documents. Older formats are rejected; historical boundary mappings are not imported.
 
+## Query
+
+`Query` covers every read: pages, the latest match of each criterion, and
+subscriptions. The calls in the following sections are narrower forms of it.
+
+```go
+import coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
+
+query := coreeventstore.Query{Criteria: []coreeventstore.Criterion{{
+	Tags: []coreeventstore.Tag{{Key: "orderId", Value: "o-1"}},
+}}}
+observed := coreeventstore.NotExistsPosition()
+err := store.Query(ctx, coreeventstore.QueryRequest{
+	Boundary: "orders",
+	Query:    query,
+}, func(ctx context.Context, response coreeventstore.QueryResponse) error {
+	switch {
+	case response.Event != nil:
+		return apply(*response.Event)
+	case response.ContextPosition != nil:
+		observed = *response.ContextPosition
+	}
+	return nil
+})
+```
+
+| Request field | Meaning |
+| --- | --- |
+| `Query` | Criteria to match. None selects every application event. |
+| `AfterPosition` | Exclusive start. A descending read continues with the events before it. |
+| `Direction` | Ascending by default. |
+| `Limit` | Maximum number of events. `0` reads every match. |
+| `LatestPerCriterion` | Only the newest match of each criterion, from one snapshot. |
+| `Follow` | Keep delivering new events until `ctx` ends. |
+| `SubscriberName` | With `Follow`, allow one follower with this name at a time. |
+
+The handler runs for one response at a time, and an error from it ends the query.
+Exactly one field of each response is set:
+
+- `Event` is one matching event.
+- `Latest` is the result for one criterion, in request order, with a `Found` flag.
+- `ContextPosition` is the newest matching position. It arrives after every
+  existing match. Use it with the same criteria as the observation of the next
+  save. It is left out when `Limit` ended the read, or when a descending read
+  started at a position, because the handler has then not seen every match.
+
+`Follow` works in ascending order only and cannot be combined with `Limit` or
+`LatestPerCriterion`. It delivers existing events first, then `ContextPosition`,
+then new events. Delivery is at least once across restarts: store the position of
+the last event you handled, and pass it as `AfterPosition`.
+
 ## Reading events in-process
 
 Embedded reads skip protobuf materialization. `GetEvents` returns a packed `ReadEventBatch` whose events carry scalar `CommitPosition` and `PreparePosition` fields and a `time.Time` `DateCreated`:
@@ -344,7 +395,9 @@ use it to apply backpressure while updating a projection and its checkpoint.
 
 ## Embedded Index Management
 
-Embedded stores expose boundary index management directly. Applications do not need to expose Admin to create JSON expression indexes.
+Embedded stores expose boundary index management directly. `CreateBoundaryIndex`
+saves a `$IndexDefined` event and waits until the index is ready; see
+[Indexes are events](../concepts/indexing#indexes-are-events).
 
 ```go
 err := store.CreateBoundaryIndex(
@@ -361,8 +414,8 @@ err := store.CreateBoundaryIndex(
 
 ## Dry-Run a Rule
 
-A rule is an event that Orisun enforces on every later save to the same
-boundary. This one allows a username to be registered only once:
+A [rule](../concepts/rules) is an event that Orisun enforces on every later save
+to the same boundary. This one allows a username to be registered only once:
 
 ```go
 rule := map[string]any{
@@ -416,8 +469,7 @@ _, err = store.SaveEventsV2(ctx, []orisun.EventWithMapTags{
 Embedded stores expose the same high-level behavior as the server:
 
 - save events
-- query events
-- subscribe to events
+- query events, once or continuously
 - create and import boundaries
 - list and inspect boundary lifecycle state
 - create and drop boundary indexes

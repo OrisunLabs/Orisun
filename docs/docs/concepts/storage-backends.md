@@ -19,10 +19,9 @@ PostgreSQL is the clustered backend. Multiple Orisun nodes can share one databas
 
 PostgreSQL stores:
 
-- event log tables
+- event log tables, including rules and index definitions
 - per-boundary position state
 - projector checkpoints
-- index metadata
 - admin state
 
 Choose PostgreSQL when you need horizontal Orisun nodes, database-managed backup/restore, mature operational tooling, or PgBouncer integration.
@@ -40,8 +39,7 @@ storage formats before `0.13.0` are rejected. See [Positions and Ordering](./pos
 
 SQLite is a complete single-node implementation, not a development-only fallback. It includes:
 
-- event log tables
-- index metadata
+- event log tables, including rules and index definitions
 - admin state
 - projector checkpoints
 - JSON criteria queries

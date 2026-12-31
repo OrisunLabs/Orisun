@@ -296,14 +296,21 @@ and advance from the last successfully delivered position.
 
 ## Content-query indexes
 
-Indexes are explicit, boundary-scoped resources managed through the EventStore
-index API:
+Indexes are explicit and boundary-scoped. Their definitions and state are events
+in the boundary's log; no other table records them. One index controller per
+boundary follows those events under a JetStream lease and makes the database
+match:
 
-- PostgreSQL creates targeted JSON expression indexes concurrently and records
-  their definitions in boundary metadata.
-- SQLite creates targeted expression indexes in the boundary event database
-  and records their definitions in metadata.
+1. It takes the boundary's exclusive hold, then reads the latest event for the
+   index. On PostgreSQL the hold is a session advisory lock, separate from the
+   write lock, so builds never block saves.
+2. It creates or drops the index. PostgreSQL builds concurrently.
+3. It saves the outcome with a CCC observation of the event it read. If a caller
+   changed the request meanwhile, that save is rejected and the controller starts
+   again from the latest event.
 
+A process builds at most two indexes at a time. Losing the lease cancels the
+build, and the next controller continues from the log.
 
 PostgreSQL and SQLite preserve correctness without a matching user index, but a
 CCC check or read may scan the boundary event table. Orisun does not create a
@@ -377,7 +384,7 @@ at-least-once delivery.
 | --- | --- | --- |
 | Events | Selected backend | Source of truth, partitioned by boundary |
 | Boundary catalog | Admin boundary event log | Replayed to recover lifecycle state |
-| Index definitions and build state | Selected backend | Boundary-scoped; physical indexes are reconciled from it |
+| Rules, index definitions, and index state | Boundary event log | Events; physical indexes are reconciled from them |
 | Projector checkpoints and projections | Selected backend | Rebuilt or resumed from durable events |
 | Core NATS notification listener | Process memory | One pending hint; recovery comes from subscription backend reads |
 | Active-boundary gate | Process memory | Rebuilt from activation replay before requests are admitted |
@@ -394,6 +401,8 @@ durable event history or advancing a checkpoint incorrectly.
 | Failure | Result |
 | --- | --- |
 | Any CCC observation no longer equals the latest position of its query | That request returns `ALREADY_EXISTS`; none of its events are appended |
+| An event breaks a rule | That request returns `FAILED_PRECONDITION`; none of its events are appended |
+| Index build fails | `$IndexFailed` records the reason; saving `$IndexDefined` again retries |
 | CCC conflict in a group flush | Only that request is rejected; later requests continue in queue order |
 | SQLite request-local validation or insert failure | Its savepoint rolls back; later requests continue |
 | PostgreSQL SQL statement failure | The outer transaction rolls back every accepted request in that flush |
