@@ -19,6 +19,7 @@ import (
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/logging"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
 	"github.com/goccy/go-json"
 	"github.com/google/uuid"
 
@@ -371,6 +372,7 @@ func (s *SqliteSaveEvents) saveEventsOnConn(
 	eventsToInsert []preparedEventRow,
 	consistencyJSON string,
 	firstID int64,
+	active *rules.Set,
 ) (transactionID string, globalID int64, err error) {
 
 	// Leave room for the next sequence value without overflowing int64.
@@ -382,7 +384,10 @@ func (s *SqliteSaveEvents) saveEventsOnConn(
 	if err = insertWriteContext(conn, lastID, consistencyJSON); err != nil {
 		return "", 0, err
 	}
-	if err = insertEventBatch(conn, eventsToInsert, firstID, lastID); err != nil {
+	if err = insertEventBatch(conn, eventsToInsert, firstID, lastID, active); err != nil {
+		if _, _, coded := statuscode.FromError(err); coded {
+			return "", 0, err
+		}
 		return "", 0, statuscode.Errorf(statuscode.Internal, "insert events: %v", err)
 	}
 
@@ -391,8 +396,9 @@ func (s *SqliteSaveEvents) saveEventsOnConn(
 
 // insertEventBatch binds one cached statement per event. Callers hold an open
 // transaction, so the full batch commits atomically. The write row precedes the
-// events because write_id references it.
-func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, transactionID int64) error {
+// events because write_id references it. Rules run before each insertion, so an
+// event is judged against the earlier events of its own save.
+func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, transactionID int64, active *rules.Set) error {
 	stmt, err := conn.Prepare(insertEventSQL)
 	if err != nil {
 		return err
@@ -408,6 +414,9 @@ func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, tra
 		// retain precedence, and failed requests must not affect their neighbors.
 		if event.err != nil {
 			return event.err
+		}
+		if err := checkRules(conn, active, event); err != nil {
+			return err
 		}
 		stmt.BindInt64(1, firstID+int64(i))
 		stmt.BindInt64(2, transactionID)

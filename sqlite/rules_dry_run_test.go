@@ -1,0 +1,151 @@
+package sqlite
+
+import (
+	"context"
+	"fmt"
+	"math/rand"
+	"testing"
+
+	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	eventstore "github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
+	"github.com/stretchr/testify/require"
+)
+
+func (h ruleHarness) dryRun(definition string, limit int) rules.DryRunResult {
+	h.Helper()
+	getter := NewSqliteGetEvents(map[string]*BoundaryPools{gcBoundary: h.pool}, h.saver.logger)
+	result, err := getter.DryRunRule(h.Context(), gcBoundary, definition, limit)
+	require.NoError(h, err)
+	return result
+}
+
+func TestDryRunThenEnable(t *testing.T) {
+	h := newRuleHarness(t)
+	require.Zero(t, h.dryRun(usernameRule, 10).Evaluated)
+	h.accept(registered("ada"), registered("bob")) // positions 1, 2
+	h.accept(registered("ada"))                    // 3 breaks the rule
+	h.accept(deregistered("ada"), registered("ada"))
+	h.accept(registered("ada")) // 6 breaks the rule
+
+	result := h.dryRun(usernameRule, 1)
+	require.Equal(t, 5, result.Evaluated)
+	require.Equal(t, 2, result.Rejected, "every violation is counted")
+	require.Len(t, result.Violations, 1, "only the requested number is returned")
+	require.EqualValues(t, 3, result.Violations[0].Position.PreparePosition)
+	require.Contains(t, result.Violations[0].Reason, "position (2, 1)")
+
+	require.EqualValues(t, 6, h.count(), "a dry run stores nothing")
+	h.accept(registered("ada")) // and enables nothing
+	h.accept(defineRule(usernameRule))
+	h.violates(h.save(registered("ada")))
+}
+
+func TestDryRunErrors(t *testing.T) {
+	h := newRuleHarness(t)
+	h.accept(registered("ada"))
+	getter := NewSqliteGetEvents(map[string]*BoundaryPools{gcBoundary: h.pool}, h.saver.logger)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		ctx            context.Context
+		boundary, rule string
+		limit          int
+		code           statuscode.Code
+	}{
+		{t.Context(), gcBoundary, `{"rule":"r"}`, 1, statuscode.InvalidArgument},
+		{t.Context(), "missing", usernameRule, 1, statuscode.InvalidArgument},
+		{t.Context(), gcBoundary, usernameRule, -1, statuscode.InvalidArgument},
+		{cancelled, gcBoundary, usernameRule, 1, statuscode.Canceled},
+	} {
+		_, err := getter.DryRunRule(tc.ctx, tc.boundary, tc.rule, tc.limit)
+		require.Equal(t, tc.code, statuscode.CodeOf(err), "%v", err)
+	}
+}
+
+// A dry run promises what enabling the rule would have done. Compare it with
+// the commit path's own verdict, taken just before each event was stored.
+func TestDryRunMatchesCommitPath(t *testing.T) {
+	definitions := []string{
+		`{"rule":"r","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_if":[{"__eventType":"A"}]}`,
+		`{"rule":"r","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_unless":[{"__eventType":"B"}]}`,
+		// No literals: every event can matter.
+		`{"rule":"r","on":"A","latest":[{"x":{"$event":"x"}}],"reject_if":[{"y":{"$event":"y"}},{"y":"1"}]}`,
+		// One stored field compared with two references.
+		`{"rule":"r","on":"B","latest":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}],"reject_unless":[{"x":{"$event":"y"}}]}`,
+		// Several references, where joined values could be confused.
+		`{"rule":"r","on":"A","latest":[{"x":{"$event":"x"},"y":{"$event":"y"}}],"reject_if":[{"__eventType":"B"},{"__eventType":"C"}]}`,
+		// Literals only.
+		`{"rule":"r","on":"C","latest":[{"x":1},{"y":true}],"reject_if":[{"__eventType":"A"}]}`,
+	}
+	values := []string{`1`, `"1"`, `11`, `"1:1"`, `""`, `true`, `"true"`, `1.0`, `1e2`, `100`, `"100.0"`, `null`, `{"a":1}`, `"é"`, `"\u00e9"`}
+	for i, definition := range definitions {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			h := newRuleHarness(t)
+			change, err := rules.ParseChange(rules.DefinedEventType, definition)
+			require.NoError(t, err)
+			active := (*rules.Set)(nil).With(change)
+			rng := rand.New(rand.NewSource(int64(i)))
+			var want rules.DryRunResult
+			for position := int64(1); position <= 400; position++ {
+				data := ""
+				for _, field := range []string{"x", "y", "x"} {
+					// The second x is rare: a repeated field is a violation.
+					chance := 10
+					if field == "x" && data != "" {
+						chance = 1
+					}
+					if rng.Intn(11) < chance {
+						if data != "" {
+							data += ","
+						}
+						data += fmt.Sprintf(`%q:%s`, field, values[rng.Intn(len(values))])
+					}
+				}
+				event := ruleEvent([]string{"A", "B", "C"}[rng.Intn(3)], "{"+data+"}")
+				row := prepareEventRow(event)
+				conn, err := h.pool.Write.Take(t.Context())
+				require.NoError(t, err)
+				verdict := checkRules(conn, active, &row)
+				h.pool.Write.Put(conn)
+				if len(active.For(event.EventType)) > 0 {
+					want.Evaluated++
+				}
+				if verdict != nil {
+					require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(verdict))
+					want.Rejected++
+					want.Violations = append(want.Violations, rules.Violation{
+						Position: eventstore.Position{CommitPosition: position, PreparePosition: position}, Reason: verdict.Error(),
+					})
+				}
+				h.accept(event)
+			}
+			require.Positive(t, want.Rejected)
+			require.Less(t, want.Rejected, want.Evaluated)
+			got := h.dryRun(definition, 1000)
+			got.MissingIndexes = nil // covered by the index advice tests
+			require.Equal(t, want, got)
+		})
+	}
+}
+
+func BenchmarkSqlite_DryRunRule(b *testing.B) {
+	const events = 100_000
+	saver, getter, _, teardown := setupBenchmarkPools(b)
+	defer teardown()
+	for start := 0; start < events; start += 1000 {
+		batch := make(eventstore.PreparedEventBatch, 1000)
+		for i := range batch {
+			batch[i] = registered(fmt.Sprintf("user-%d", (start+i)%(events-100)))
+		}
+		_, _, err := saver.SavePrepared(b.Context(), batch, benchBoundary, nil)
+		require.NoError(b, err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		result, err := getter.DryRunRule(b.Context(), benchBoundary, usernameRule, 10)
+		require.NoError(b, err)
+		require.Equal(b, 100, result.Rejected)
+	}
+}

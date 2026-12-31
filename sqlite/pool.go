@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	config "github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/rules"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -25,6 +26,10 @@ type BoundaryPools struct {
 	Boundary string
 	Write    *sqlitex.Pool
 	Read     *sqlitex.Pool
+
+	// activeRules reflects the committed log, or is nil before the first flush.
+	// Only the holder of the write connection may access it.
+	activeRules *rules.Set
 }
 
 // OpenBoundaryPools opens write+read pools for one boundary at {dir}/{boundary}.db.

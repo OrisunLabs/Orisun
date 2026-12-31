@@ -5,6 +5,7 @@ import (
 
 	"github.com/OrisunLabs/Orisun/internal/eventdata"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
 	"github.com/goccy/go-json"
 )
 
@@ -15,6 +16,8 @@ type preparedEventRow struct {
 	metadata  string
 	data      string
 	err       error
+	// ruleChange is set only for a readable rule event.
+	ruleChange *rules.Change
 }
 
 func prepareEventRow(event eventstore.PreparedEvent) preparedEventRow {
@@ -22,6 +25,9 @@ func prepareEventRow(event eventstore.PreparedEvent) preparedEventRow {
 	row.metadata, row.err = compactMetadata(event.MetadataJSON)
 	if row.err == nil {
 		row.err = eventdata.ValidateObject(event.DataJSON)
+	}
+	if row.err == nil {
+		row.ruleChange, row.err = ruleChangeOf(event.EventType, event.DataJSON)
 	}
 	return row
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"github.com/OrisunLabs/Orisun/rules"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -33,10 +34,12 @@ func (s *SqliteSaveEvents) executeBatch(ctx context.Context, boundary string, li
 		s.gcTestFlushHook(len(live))
 	}
 	start := time.Now()
-	outcomes, err := s.executeTransaction(conn, live)
+	outcomes, active, err := s.executeTransaction(conn, pool.activeRules, live)
 	if err != nil {
 		return nil, err
 	}
+	// Published only after commit: a failed flush leaves the rules of the log.
+	pool.activeRules = active
 	accepted := 0
 	for _, outcome := range outcomes {
 		if outcome.err == nil {
@@ -55,14 +58,16 @@ func (s *SqliteSaveEvents) executeBatch(ctx context.Context, boundary string, li
 
 // executeTransaction keeps all CCC reads and mutations under BEGIN IMMEDIATE.
 // Savepoints isolate request failures. A transaction failure invalidates every
-// provisional outcome; no caller is completed before the deferred commit.
+// provisional outcome; no caller is completed before the deferred commit. The
+// returned rules are those in force after the flush, loaded first if active is nil.
 func (s *SqliteSaveEvents) executeTransaction(
 	conn *sqlite.Conn,
+	active *rules.Set,
 	live []preparedSQLiteSave,
-) (outcomes []sqliteSaveResult, flushErr error) {
+) (outcomes []sqliteSaveResult, next *rules.Set, flushErr error) {
 	endFn, beginErr := sqlitex.ImmediateTransaction(conn)
 	if beginErr != nil {
-		return nil, beginErr
+		return nil, nil, beginErr
 	}
 	defer endFn(&flushErr)
 
@@ -70,7 +75,12 @@ func (s *SqliteSaveEvents) executeTransaction(
 	// commit. Rolled-back requests leave no rows and so allocate nothing.
 	nextID, err := nextGlobalID(conn)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if active == nil {
+		if active, err = loadActiveRules(conn); err != nil {
+			return nil, nil, err
+		}
 	}
 	outcomes = make([]sqliteSaveResult, len(live))
 	for i := range live {
@@ -79,15 +89,17 @@ func (s *SqliteSaveEvents) executeTransaction(
 			outcomes[i].err = statuscode.FromContextError(ctxErr)
 			continue
 		}
-		txID, gid, err := s.saveSavepointed(conn, req, nextID)
+		txID, gid, err := s.saveSavepointed(conn, req, nextID, active)
 		if err != nil {
 			outcomes[i].err = err
 			continue
 		}
 		nextID = gid + 1
+		// A rule applies to saves after the one that defines it.
+		active = applyRuleChanges(active, req.inserts)
 		outcomes[i] = sqliteSaveResult{transactionID: txID, globalID: gid}
 	}
-	return outcomes, nil
+	return outcomes, active, nil
 }
 
 // nextGlobalIDSQL continues after the highest position ever recorded. Each write
@@ -113,6 +125,7 @@ func (s *SqliteSaveEvents) saveSavepointed(
 	conn *sqlite.Conn,
 	req *preparedSQLiteSave,
 	firstID int64,
+	active *rules.Set,
 ) (transactionID string, globalID int64, err error) {
 	for _, check := range req.preparedChecks {
 		if check.err != nil {
@@ -131,5 +144,5 @@ func (s *SqliteSaveEvents) saveSavepointed(
 
 	releaseFn := sqlitex.Save(conn)
 	defer releaseFn(&err)
-	return s.saveEventsOnConn(conn, req.inserts, req.consistencyJSON, firstID)
+	return s.saveEventsOnConn(conn, req.inserts, req.consistencyJSON, firstID, active)
 }

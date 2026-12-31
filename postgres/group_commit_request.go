@@ -6,6 +6,7 @@ import (
 	"github.com/OrisunLabs/Orisun/internal/eventdata"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
 )
 
 // preparedPostgresSave owns its serialized input and compiled CCC checks. No
@@ -46,6 +47,11 @@ func validatePostgresSaveInput(events eventstore.PreparedEventBatch, consistency
 	for _, event := range events {
 		if event.EventType == "" {
 			return errors.New("event_type cannot be empty")
+		}
+		// Storing a rule that commits do not enforce would claim a protection
+		// that does not exist.
+		if rules.IsRuleEvent(event.EventType) {
+			return statuscode.Errorf(statuscode.Unimplemented, "the PostgreSQL backend does not enforce rules yet, so it cannot store %s events", event.EventType)
 		}
 		// Storage owns top-level __* keys; data persists application fields only.
 		if err := eventdata.ValidateObject(event.DataJSON); err != nil {

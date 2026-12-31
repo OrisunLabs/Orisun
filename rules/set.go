@@ -1,0 +1,94 @@
+package rules
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/goccy/go-json"
+)
+
+// Change is the effect of one rule event on the active rules.
+type Change struct {
+	name string
+	rule *Rule // nil retires the rule
+}
+
+// IsRuleEvent reports whether an event of this type changes the active rules.
+func IsRuleEvent(eventType string) bool {
+	return eventType == DefinedEventType || eventType == RetiredEventType
+}
+
+// ParseChange reads a rule event. The event type must satisfy IsRuleEvent.
+func ParseChange(eventType, data string) (Change, error) {
+	if eventType == DefinedEventType {
+		rule, err := Parse(data)
+		if err != nil {
+			return Change{}, err
+		}
+		return Change{name: rule.name, rule: rule}, nil
+	}
+	name, err := parseRetired(data)
+	return Change{name: name}, err
+}
+
+// parseRetired reads only the name, so callers may record why a rule ended.
+func parseRetired(data string) (name string, err error) {
+	if !json.Valid([]byte(data)) {
+		return "", errors.New("rule retirement is not valid JSON")
+	}
+	err = visitObject(data, func(key, value string) (err error) {
+		if key == "rule" {
+			name, err = parseName(value)
+		}
+		return err
+	})
+	if err == nil && name == "" {
+		err = errors.New("rule is required")
+	}
+	if err != nil {
+		return "", fmt.Errorf("invalid rule retirement: %w", err)
+	}
+	return name, nil
+}
+
+// Set is an immutable collection of active rules. The nil Set is empty.
+type Set struct {
+	byName      map[string]*Rule
+	byEventType map[string][]*Rule
+}
+
+// With returns the set after the changes, in log order. The last change to a
+// name wins.
+func (s *Set) With(changes ...Change) *Set {
+	next := &Set{byName: make(map[string]*Rule), byEventType: make(map[string][]*Rule)}
+	if s != nil {
+		maps.Copy(next.byName, s.byName)
+	}
+	for _, change := range changes {
+		if change.rule == nil {
+			delete(next.byName, change.name)
+		} else {
+			next.byName[change.name] = change.rule
+		}
+	}
+	for _, rule := range next.byName {
+		next.byEventType[rule.on] = append(next.byEventType[rule.on], rule)
+	}
+	// A fixed order makes the reported violation deterministic.
+	for _, active := range next.byEventType {
+		slices.SortFunc(active, func(a, b *Rule) int { return strings.Compare(a.name, b.name) })
+	}
+	return next
+}
+
+// For returns the active rules triggered by an event type, ordered by name.
+// Callers must not modify the result.
+func (s *Set) For(eventType string) []*Rule {
+	if s == nil {
+		return nil
+	}
+	return s.byEventType[eventType]
+}
