@@ -13,6 +13,7 @@ import (
 	l "github.com/OrisunLabs/Orisun/logging"
 	natsruntime "github.com/OrisunLabs/Orisun/nats"
 	"github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
 	sqlitebackend "github.com/OrisunLabs/Orisun/sqlite"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -24,6 +25,7 @@ type Store struct {
 	*orisun.OrisunServer
 
 	indexManager    orisun.BoundaryIndexManager
+	dryRunRule      rules.DryRunner
 	adminBoundary   string
 	boundaryEvents  *eventstoreadapter.Adapter
 	cancel          context.CancelFunc
@@ -190,6 +192,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	return &Store{
 		OrisunServer:    store,
 		indexManager:    runtime.AdminDB,
+		dryRunRule:      runtime.DryRunRule,
 		adminBoundary:   config.Admin.Boundary,
 		boundaryEvents:  boundaryEvents,
 		cancel:          cancel,
@@ -252,6 +255,17 @@ func (s *Store) GetBoundaryIndex(ctx context.Context, boundary, name string) (*o
 		return nil, err
 	}
 	return s.indexManager.GetBoundaryIndex(ctx, boundary, name)
+}
+
+// DryRunRule reports how a proposed rule would have judged the boundary's
+// history, and which indexes it needs. definition is the JSON payload of a
+// $RuleDefined event; saving that event is what enables the rule. All
+// violations are counted, and the earliest limit of them are returned.
+func (s *Store) DryRunRule(ctx context.Context, boundary, definition string, limit int) (rules.DryRunResult, error) {
+	if err := s.RequireBoundaryActive(boundary); err != nil {
+		return rules.DryRunResult{}, err
+	}
+	return s.dryRunRule(ctx, boundary, definition, limit)
 }
 
 func (s *Store) NATSConnection() *natsgo.Conn {

@@ -17,6 +17,7 @@ import (
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/logging"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
 	"github.com/goccy/go-json"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -767,6 +768,7 @@ type DatabaseRuntime struct {
 	SignalProvider    func(string) eventstore.EventSignal
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
+	DryRunRule        rules.DryRunner
 }
 
 func InitializePostgresDatabaseRuntime(
@@ -918,5 +920,6 @@ func InitializePostgresDatabaseRuntime(
 		SignalProvider:    notifier.Signal,
 		ProvisionBoundary: provisioner.ProvisionBoundary,
 		InstallBoundary:   provisioner.InstallBoundary,
+		DryRunRule:        getEvents.DryRunRule,
 	}
 }

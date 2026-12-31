@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
@@ -218,3 +219,7 @@ func appendKey(key *strings.Builder, value string) {
 	key.WriteByte(':')
 	key.WriteString(value)
 }
+
+// DryRunner judges a boundary's history by a proposed $RuleDefined payload and
+// returns at most limit violations. It neither saves nor enables the rule.
+type DryRunner func(ctx context.Context, boundary, definition string, limit int) (DryRunResult, error)

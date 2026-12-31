@@ -1217,6 +1217,7 @@ type DatabaseRuntime struct {
 	SignalProvider    func(string) eventstore.EventSignal
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
+	DryRunRule        rules.DryRunner
 }
 
 func InitializeSqliteDatabaseRuntimeWithLockProvider(
@@ -1282,6 +1283,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		AdminDB: admin, SignalProvider: notifier.Signal,
 		ProvisionBoundary: provisioner.ProvisionBoundary,
 		InstallBoundary:   provisioner.InstallBoundary,
+		DryRunRule:        getter.DryRunRule,
 	}, nil
 }
 

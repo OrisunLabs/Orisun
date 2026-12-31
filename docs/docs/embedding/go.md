@@ -353,6 +353,58 @@ err := store.CreateBoundaryIndex(
 )
 ```
 
+## Dry-Run a Rule
+
+A rule is an event that Orisun enforces on every later save to the same
+boundary. This one allows a username to be registered only once:
+
+```go
+rule := map[string]any{
+	"rule": "username-registered-once",
+	"on":   "UserRegistered",
+	"latest": []any{map[string]any{
+		"__eventType": "UserRegistered",
+		"username":    map[string]any{"$event": "username"},
+	}},
+	"reject_if": []any{map[string]any{"__eventType": "UserRegistered"}},
+}
+```
+
+`DryRunRule` reports how the rule would have judged the events already in the
+boundary. It saves nothing and does not block writers:
+
+```go
+definition, err := json.Marshal(rule)
+if err != nil {
+	return err
+}
+result, err := store.DryRunRule(ctx, "users", string(definition), 10)
+if err != nil {
+	return err
+}
+```
+
+- `Evaluated` and `Rejected` count the events that the rule judges and the ones
+  that break it.
+- `Violations` holds the earliest rejected events with their positions and
+  reasons, up to the limit, which is `10` here.
+- `MissingIndexes` lists the fields of each index that the rule needs. Create
+  them with `CreateBoundaryIndex` before enabling the rule; otherwise saves
+  that the rule judges can scan the boundary's history.
+
+A dry run reads every event that can affect the result, so run it on demand and
+not on a request path. On PostgreSQL it judges events as JSONB stores them: only
+the last of repeated fields remains, and `1e2` reads as `100`.
+
+Existing violations do not prevent you from enabling the rule, because rules
+never judge events that are already saved. To enable it, save it:
+
+```go
+_, err = store.SaveEventsV2(ctx, []orisun.EventWithMapTags{
+	{EventType: "$RuleDefined", Data: rule},
+}, "users", nil)
+```
+
 ## Capabilities
 
 Embedded stores expose the same high-level behavior as the server:
@@ -363,6 +415,7 @@ Embedded stores expose the same high-level behavior as the server:
 - create and import boundaries
 - list and inspect boundary lifecycle state
 - create and drop boundary indexes
+- dry-run rules against existing events
 - deliver ordered events from durable backend reads
 
 ## Shutdown
