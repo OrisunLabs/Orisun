@@ -51,23 +51,8 @@ func TestIndexDefinitionsAreImmutable(t *testing.T) {
 		require.Equal(t, before, after)
 		require.Equal(t, ddl, physical())
 	}
-	// Adopt only a physical definition matching the requested one.
-	conn, err := pools["test"].Write.Take(ctx)
-	require.NoError(t, err)
-	require.NoError(t, sqlitex.Execute(conn, "DELETE FROM orisun_boundary_index_metadata WHERE name='guard'", nil))
-	pools["test"].Write.Put(conn)
-	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(admin.CreateBoundaryIndex(ctx, "test", "guard", fields, nil, "")))
-	_, err = admin.GetBoundaryIndex(ctx, "test", "guard")
-	require.Equal(t, statuscode.NotFound, statuscode.CodeOf(err))
-	require.NoError(t, admin.CreateBoundaryIndex(ctx, "test", "guard", fields, conditions, "AND"))
 	require.NoError(t, admin.DropBoundaryIndex(ctx, "test", "guard"))
 	require.NoError(t, admin.CreateBoundaryIndex(ctx, "test", "guard", fields, nil, ""))
-	conn, err = pools["test"].Write.Take(ctx)
-	require.NoError(t, err)
-	require.NoError(t, sqlitex.ExecuteScript(conn, `DROP INDEX guard_idx; CREATE INDEX guard_idx ON orisun_es_event(global_id);`, nil))
-	pools["test"].Write.Put(conn)
-	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(admin.CreateBoundaryIndex(ctx, "test", "guard", fields, nil, "")))
-
 }
 
 func TestConcurrentIndexDefinitionsHaveOneWinner(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	createboundary "github.com/OrisunLabs/Orisun/admin/slices/create_boundary"
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
 	c "github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/indexing"
 	"github.com/OrisunLabs/Orisun/internal/eventstoreadapter"
 	l "github.com/OrisunLabs/Orisun/logging"
 	natsruntime "github.com/OrisunLabs/Orisun/nats"
@@ -24,14 +25,15 @@ type Store struct {
 	notifications *orisun.BoundaryNotificationManager
 	*orisun.OrisunServer
 
-	indexManager    orisun.BoundaryIndexManager
-	dryRunRule      rules.DryRunner
-	storageClosed   <-chan struct{}
-	adminBoundary   string
-	boundaryEvents  *eventstoreadapter.Adapter
-	cancel          context.CancelFunc
-	boundaryWorkers *errgroup.Group
-	natsRuntime     *natsruntime.Runtime
+	indexManager     orisun.BoundaryIndexManager
+	indexControllers *indexing.Controllers
+	dryRunRule       rules.DryRunner
+	storageClosed    <-chan struct{}
+	adminBoundary    string
+	boundaryEvents   *eventstoreadapter.Adapter
+	cancel           context.CancelFunc
+	boundaryWorkers  *errgroup.Group
+	natsRuntime      *natsruntime.Runtime
 }
 
 type StartOption func(*startOptions)
@@ -132,6 +134,8 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		natsRuntime.Close()
 		return nil, err
 	}
+	indexControllers := indexing.StartControllers(runCtx, runtime.SaveEvents, runtime.GetEvents, runtime.Indexes, runtime.LockProvider, store.SubscribeToEvents, logger)
+	indexControllers.StartBoundary(config.Admin.Boundary)
 	provisionBoundary := func(provisionCtx context.Context, definition boundarymodel.Definition) error {
 		return runtime.ProvisionBoundary(provisionCtx, definition)
 	}
@@ -152,7 +156,13 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		config.Admin.Boundary,
 		boundaryEvents,
 		installBoundary,
-		store.ActivateBoundary,
+		func(activateCtx context.Context, boundary string) error {
+			if err := store.ActivateBoundary(activateCtx, boundary); err != nil {
+				return err
+			}
+			indexControllers.StartBoundary(boundary)
+			return nil
+		},
 	)
 	createdAdmin, err := createboundary.EnsureBootstrapBoundary(
 		runCtx,
@@ -163,6 +173,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	)
 	if err != nil {
 		cancel()
+		indexControllers.Stop()
 		notificationManager.Stop()
 		natsRuntime.Close()
 		return nil, fmt.Errorf("bootstrap admin boundary catalog: %w", err)
@@ -184,6 +195,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	)
 	if err := runtimeSubscriber.Replay(runCtx); err != nil {
 		cancel()
+		indexControllers.Stop()
 		notificationManager.Stop()
 		natsRuntime.Close()
 		return nil, fmt.Errorf("replay boundary catalog into embedded SQLite runtime: %w", err)
@@ -199,16 +211,17 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	})
 
 	return &Store{
-		OrisunServer:    store,
-		indexManager:    runtime.AdminDB,
-		dryRunRule:      runtime.DryRunRule,
-		storageClosed:   runtime.Closed,
-		adminBoundary:   config.Admin.Boundary,
-		boundaryEvents:  boundaryEvents,
-		cancel:          cancel,
-		notifications:   notificationManager,
-		boundaryWorkers: boundaryWorkers,
-		natsRuntime:     natsRuntime,
+		OrisunServer:     store,
+		indexManager:     indexing.NewManager(runtime.SaveEvents, runtime.GetEvents, runtime.Indexes),
+		indexControllers: indexControllers,
+		dryRunRule:       runtime.DryRunRule,
+		storageClosed:    runtime.Closed,
+		adminBoundary:    config.Admin.Boundary,
+		boundaryEvents:   boundaryEvents,
+		cancel:           cancel,
+		notifications:    notificationManager,
+		boundaryWorkers:  boundaryWorkers,
+		natsRuntime:      natsRuntime,
 	}, nil
 }
 
@@ -300,6 +313,9 @@ func (s *Store) Close() {
 	}
 	if s.cancel != nil {
 		s.cancel()
+		if s.indexControllers != nil {
+			s.indexControllers.Stop()
+		}
 		if s.notifications != nil {
 			s.notifications.Stop()
 		}

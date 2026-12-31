@@ -226,17 +226,6 @@ BEGIN
     EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I.%I (event_type, global_id DESC)',
                    boundary_name || '_idx_event_type_order', schema_name, boundary_name || '_orisun_es_event');
 
-    -- Persist definitions for indexes created through Orisun's index API.
-    EXECUTE format('CREATE TABLE IF NOT EXISTS %I.%I (
-        name         TEXT PRIMARY KEY,
-        fields       JSONB NOT NULL,
-        conditions   JSONB NOT NULL DEFAULT ''[]''::JSONB,
-        combinator   TEXT NOT NULL DEFAULT ''AND'',
-        state        TEXT NOT NULL DEFAULT ''ready'',
-        date_created TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-        date_updated TIMESTAMPTZ DEFAULT NOW() NOT NULL
-    )', schema_name, boundary_name || '_orisun_boundary_index_metadata');
-
     -- Create the admin event-count cache table.
     EXECUTE format('CREATE TABLE IF NOT EXISTS %I.%I (
         id          VARCHAR(255) PRIMARY KEY,

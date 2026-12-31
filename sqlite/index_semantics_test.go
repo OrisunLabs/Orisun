@@ -111,6 +111,7 @@ func TestTypedIndexPreservesDistinctContextsInGroupCommit(t *testing.T) {
 	require.NoError(t, err)
 	admin := NewSqliteAdminDB(map[string]*BoundaryPools{"test": pool}, "test", logger)
 	require.NoError(t, admin.CreateBoundaryIndex(t.Context(), "test", "value", []eventstore.BoundaryIndexField{{JsonKey: "value", ValueType: "numeric"}}, nil, ""))
+	first := readSeqNextID(t, pool)
 	var requests []*sqliteTestRequest
 	for _, value := range []string{"42", "042"} {
 		requests = append(requests, &sqliteTestRequest{
@@ -125,7 +126,7 @@ func TestTypedIndexPreservesDistinctContextsInGroupCommit(t *testing.T) {
 	for i, req := range requests {
 		result := <-req.result
 		require.NoError(t, result.err)
-		require.EqualValues(t, i+1, result.globalID)
+		require.EqualValues(t, first+int64(i), result.globalID)
 	}
 	require.Equal(t, 1, countEventsMatching(t, pool, map[string]any{"value": "42"}))
 	require.Equal(t, 1, countEventsMatching(t, pool, map[string]any{"value": "042"}))

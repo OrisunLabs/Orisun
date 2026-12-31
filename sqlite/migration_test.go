@@ -193,7 +193,7 @@ func TestStorageUpgradeSplitsEnvelopeFromDocuments(t *testing.T) {
 			if connSchemaVersion(t, conn) != eventSchemaVersion {
 				t.Fatal("version not upgraded")
 			}
-			got := queryStrings(t, conn, "SELECT json_array(global_id, transaction_id, write_id, event_type, date_created, metadata) || data FROM orisun_es_event ORDER BY global_id")
+			got := queryStrings(t, conn, "SELECT json_array(global_id, transaction_id, write_id, event_type, date_created, metadata) || data FROM orisun_es_event WHERE event_type NOT LIKE '$%' ORDER BY global_id")
 			want := []string{
 				`[0,1,null,"Historical","2026-10-08T00:00:00Z","null"]{"account":"b"}`,
 				`[10,11,10,"Created","2026-10-09T00:00:00Z","{\"source\":\"api\"}"]{"account":"a","big":9007199254740993,"ratio":0.123456789012345678901,"text":"caf\u00e9"}`,
@@ -205,8 +205,17 @@ func TestStorageUpgradeSplitsEnvelopeFromDocuments(t *testing.T) {
 			if got := queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE name = 'orisun_es_seq'"); len(got) != 0 {
 				t.Fatal("position counter table remained")
 			}
-			if next, err := nextGlobalID(conn); err != nil || next != 100 {
-				t.Fatalf("next global id = %d, %v; want 100", next, err)
+			// Five rules, then a definition and an outcome for each index.
+			log := queryStrings(t, conn, "SELECT global_id || ' ' || event_type || ' ' || json_extract(data, coalesce('$.' || CASE WHEN event_type LIKE '$Rule%' THEN 'on' ELSE 'index' END, '')) FROM orisun_es_event WHERE event_type LIKE '$%' ORDER BY global_id")
+			if len(log) != 9 || !strings.HasPrefix(log[0], "100 $RuleDefined ") || strings.Join(log[5:], ",") !=
+				"105 $IndexDefined created_accounts,106 $IndexReady created_accounts,107 $IndexDefined managed_account,108 $IndexReady managed_account" {
+				t.Fatalf("system events: %s", strings.Join(log, "\n"))
+			}
+			if got := queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE name = 'orisun_boundary_index_metadata'"); len(got) != 0 {
+				t.Fatal("index metadata table remained")
+			}
+			if next, err := nextGlobalID(conn); err != nil || next != 109 {
+				t.Fatalf("next global id = %d, %v; want 109", next, err)
 			}
 			if got := queryStrings(t, conn, "SELECT consistency FROM orisun_es_write WHERE write_id=10"); got[0] != "[]" {
 				t.Fatalf("context changed: %v", got)
@@ -220,8 +229,8 @@ func TestStorageUpgradeSplitsEnvelopeFromDocuments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := verifyBoundaryIndexDefinition(conn, "created_accounts", ddl); err != nil {
-				t.Fatal(err)
+			if stored, _, err := storedIndexDDL(conn, "created_accounts"); err != nil || stored != ddl {
+				t.Fatalf("stored index %q, %v; want %q", stored, err, ddl)
 			}
 			if !strings.Contains(queryStrings(t, conn, "SELECT sql FROM sqlite_schema WHERE name='created_accounts_idx'")[0], "WHERE event_type = 'Created'") {
 				t.Fatal("managed condition still reads the document")
@@ -358,7 +367,7 @@ func TestStorageUpgradeDropsEventIDColumn(t *testing.T) {
 		t.Fatalf("columns: %s", columns)
 	}
 	// Positions, write contexts, envelope values, and data survive unchanged.
-	got := queryStrings(t, conn, "SELECT json_array(global_id, transaction_id, write_id, event_type, date_created, metadata) || data FROM orisun_es_event ORDER BY global_id")
+	got := queryStrings(t, conn, "SELECT json_array(global_id, transaction_id, write_id, event_type, date_created, metadata) || data FROM orisun_es_event WHERE event_type NOT LIKE '$%' ORDER BY global_id")
 	want := []string{
 		`[0,1,null,"Historical","2026-10-08T00:00:00Z","null"]{"account":"b"}`,
 		`[10,11,10,"Created","2026-10-09T00:00:00Z","{\"source\":\"api\"}"]{"account":"a"}`,
@@ -370,8 +379,8 @@ func TestStorageUpgradeDropsEventIDColumn(t *testing.T) {
 	if indexes != "custom_account,idx_event_type_order" {
 		t.Fatalf("indexes: %s", indexes)
 	}
-	if next, err := nextGlobalID(conn); err != nil || next != 11 {
-		t.Fatalf("next global id = %d, %v; want 11", next, err)
+	if next, err := nextGlobalID(conn); err != nil || next != 16 {
+		t.Fatalf("next global id = %d, %v; want 16", next, err)
 	}
 }
 
@@ -426,7 +435,7 @@ func TestStorageUpgradeRebuildsOwnedIndexesByRowid(t *testing.T) {
  INSERT INTO orisun_boundary_index_metadata(name,fields) VALUES('account','[{"JsonKey":"account","ValueType":"text"}]');
  CREATE INDEX account_idx ON orisun_es_event(json_extract(data, '$.account'), transaction_id, global_id);
  CREATE INDEX custom ON orisun_es_event(date_created, transaction_id);`)
-	rows := "SELECT json_array(global_id, transaction_id, write_id, event_type, date_created, metadata) || data FROM orisun_es_event ORDER BY global_id"
+	rows := "SELECT json_array(global_id, transaction_id, write_id, event_type, date_created, metadata) || data FROM orisun_es_event WHERE event_type NOT LIKE '$%' ORDER BY global_id"
 	before := queryStrings(t, conn, rows)
 	for range 2 {
 		if err := applyMigrations(conn); err != nil {
@@ -443,8 +452,8 @@ func TestStorageUpgradeRebuildsOwnedIndexesByRowid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyBoundaryIndexDefinition(conn, "account", ddl); err != nil {
-		t.Fatal(err)
+	if stored, _, err := storedIndexDDL(conn, "account"); err != nil || stored != ddl {
+		t.Fatalf("stored index %q, %v; want %q", stored, err, ddl)
 	}
 	got := queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='orisun_es_event' ORDER BY name")
 	if strings.Join(got, ",") != "account_idx,custom,idx_event_type_order" {
@@ -476,5 +485,36 @@ func TestStorageUpgradeRefusesEventsOutOfPositionOrder(t *testing.T) {
 				t.Fatal("refused upgrade changed indexes")
 			}
 		})
+	}
+}
+
+// Version 11 needs no rebuild, so the upgrade must judge the indexes it finds.
+func TestStorageUpgradeRecordsIndexesAsTheyAre(t *testing.T) {
+	field := func(key string) []eventstore.BoundaryIndexField {
+		return []eventstore.BoundaryIndexField{{JsonKey: key, ValueType: "text"}}
+	}
+	built, _, err := buildSQLiteBoundaryIndexDDL("built", field("a"), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := openMigrationTestConn(t, filepath.Join(t.TempDir(), "v11.db"))
+	execScript(t, conn, eventDDL+`
+ CREATE TABLE orisun_boundary_index_metadata (name TEXT PRIMARY KEY, fields TEXT NOT NULL, conditions TEXT NOT NULL DEFAULT '[]', combinator TEXT NOT NULL DEFAULT 'AND');
+ INSERT INTO orisun_boundary_index_metadata(name, fields) VALUES
+  ('built', '[{"JsonKey":"a","ValueType":"text"}]'), ('changed', '[{"JsonKey":"a","ValueType":"text"}]'), ('missing', '[{"JsonKey":"a","ValueType":"text"}]');
+ `+built+`; CREATE INDEX changed_idx ON orisun_es_event(metadata);
+ PRAGMA user_version=11;`)
+	for range 2 {
+		if err := applyMigrations(conn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := strings.Join(queryStrings(t, conn, "SELECT event_type || ' ' || json_extract(data, '$.index') FROM orisun_es_event WHERE event_type LIKE '$Index%' ORDER BY global_id"), ",")
+	if want := "$IndexDefined built,$IndexReady built,$IndexDefined changed,$IndexFailed changed,$IndexDefined missing,$IndexFailed missing"; got != want {
+		t.Fatalf("events %s, want %s", got, want)
+	}
+	names := strings.Join(queryStrings(t, conn, "SELECT name FROM sqlite_schema WHERE type='index' AND name LIKE '%_idx' ORDER BY name"), ",")
+	if names != "built_idx,changed_idx" {
+		t.Fatalf("indexes: %s", names)
 	}
 }

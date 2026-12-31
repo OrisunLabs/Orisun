@@ -58,7 +58,7 @@ func TestEnvelopeCriteriaMatchLegacyDocuments(t *testing.T) {
 				current, err := renderCriterionPredicate(key, []orisun.TagPredicate{{Operator: operator, Value: value}})
 				require.NoError(t, err)
 				want := queryStrings(t, legacy, "SELECT global_id FROM orisun_es_event WHERE "+legacyPredicate(key, sqlOperator, literal)+" ORDER BY transaction_id, global_id")
-				got := queryStrings(t, upgraded, "SELECT global_id FROM orisun_es_event WHERE "+current+" ORDER BY transaction_id, global_id")
+				got := queryStrings(t, upgraded, "SELECT global_id FROM orisun_es_event WHERE event_type NOT LIKE '$%' AND ("+current+") ORDER BY transaction_id, global_id")
 				require.Equal(t, strings.Join(want, ","), strings.Join(got, ","), "%s %s %q", key, operator, value)
 				checked++
 			}

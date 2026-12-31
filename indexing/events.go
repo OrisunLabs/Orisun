@@ -241,3 +241,33 @@ func State(latestEventType string) (state string, exists bool, err error) {
 	}
 	return "", false, errors.New(latestEventType + " is not an index event")
 }
+
+// FirstEvents returns what a boundary's log says about indexes before anyone
+// uses it: the rules, and then the indexes that an earlier release recorded
+// outside the log. An index in any state but ready is recorded as failed, so
+// that defining it again builds it.
+func FirstEvents(existing []orisun.BoundaryIndex) (orisun.PreparedEventBatch, error) {
+	batch, err := Rules()
+	if err != nil {
+		return nil, err
+	}
+	for _, index := range existing {
+		definition, err := NewDefinition(index.Name, index.Fields, index.Conditions, index.Combinator)
+		if err != nil {
+			return nil, fmt.Errorf("index %q: %w", index.Name, err)
+		}
+		defined, err := definition.Event()
+		if err != nil {
+			return nil, err
+		}
+		outcome, err := Ready(index.Name)
+		if index.State != orisun.BoundaryIndexStateReady {
+			outcome, err = Failed(index.Name, "the database held no valid index for this definition when the boundary was upgraded")
+		}
+		if err != nil {
+			return nil, err
+		}
+		batch = append(batch, defined, outcome)
+	}
+	return batch, nil
+}

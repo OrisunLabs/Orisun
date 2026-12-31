@@ -22,13 +22,37 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 )
 
+// openEmptyLog opens a new boundary without the index rules that every real log
+// starts with, for tests that state exact positions from 1.
+func openEmptyLog(ctx context.Context, dir, boundary string) (*BoundaryPools, error) {
+	pool, err := OpenBoundaryPools(ctx, dir, boundary)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := pool.Write.Take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer pool.Write.Put(conn)
+	return pool, sqlitex.ExecuteScript(conn, "DELETE FROM orisun_es_event; DELETE FROM orisun_es_write;", nil)
+}
+
+// refreshSchema lets EXPLAIN on this connection see an index that another
+// connection built. Real statements notice by themselves when they run.
+func refreshSchema(t testing.TB, conn *sqlite.Conn) {
+	t.Helper()
+	if err := sqlitex.ExecuteTransient(conn, "SELECT 1 FROM orisun_es_event LIMIT 1", nil); err != nil {
+		t.Fatalf("refresh schema: %v", err)
+	}
+}
+
 func newTestPools(t *testing.T) (map[string]*BoundaryPools, func()) {
 	t.Helper()
 	dir := t.TempDir()
 	const boundary = "test"
 	logger, _ := logging.ZapLogger("error")
 	_ = logger
-	bp, err := OpenBoundaryPools(context.Background(), dir, boundary)
+	bp, err := openEmptyLog(context.Background(), dir, boundary)
 	if err != nil {
 		t.Fatalf("open pools: %v", err)
 	}
@@ -40,7 +64,7 @@ func newTestPoolsWithMetadata(t *testing.T) (map[string]*BoundaryPools, map[stri
 	t.Helper()
 	dir := t.TempDir()
 	const boundary = "test"
-	bp, err := OpenBoundaryPools(context.Background(), dir, boundary)
+	bp, err := openEmptyLog(context.Background(), dir, boundary)
 	if err != nil {
 		t.Fatalf("open pools: %v", err)
 	}
@@ -670,7 +694,7 @@ func TestSqliteMetadataTablesAreSeparateFromBoundaryEventDB(t *testing.T) {
 	}
 	defer metadataPools["test"].Read.Put(metadataConn)
 
-	for _, table := range []string{"orisun_es_event", "orisun_boundary_index_metadata"} {
+	for _, table := range []string{"orisun_es_event", "orisun_es_write"} {
 		exists, err := tableExists(boundaryConn, table)
 		if err != nil {
 			t.Fatalf("boundary table check %s: %v", table, err)
@@ -807,29 +831,6 @@ func TestCreateDropBoundaryIndex_MetadataAndTypedCriteria(t *testing.T) {
 		return found
 	}
 
-	metadataCount := func(name string) int {
-		conn, err := pool.Read.Take(ctx)
-		if err != nil {
-			t.Fatalf("take conn: %v", err)
-		}
-		defer pool.Read.Put(conn)
-
-		count := 0
-		err = sqlitex.Execute(conn,
-			"SELECT COUNT(*) FROM orisun_boundary_index_metadata WHERE name = ?",
-			&sqlitex.ExecOptions{
-				Args: []any{name},
-				ResultFunc: func(stmt *sqlite.Stmt) error {
-					count = int(stmt.ColumnInt64(0))
-					return nil
-				},
-			})
-		if err != nil {
-			t.Fatalf("check metadata: %v", err)
-		}
-		return count
-	}
-
 	err := admin.CreateBoundaryIndex(ctx, "test", "amount",
 		[]eventstore.BoundaryIndexField{{JsonKey: "amount", ValueType: "numeric"}},
 		nil,
@@ -839,9 +840,6 @@ func TestCreateDropBoundaryIndex_MetadataAndTypedCriteria(t *testing.T) {
 	}
 	if !indexExists("amount_idx") {
 		t.Fatal("expected index to exist")
-	}
-	if got := metadataCount("amount"); got != 1 {
-		t.Fatalf("expected one metadata row, got %d", got)
 	}
 	indexes, err := admin.ListBoundaryIndexes(ctx, "test")
 	if err != nil {
@@ -899,9 +897,6 @@ func TestCreateDropBoundaryIndex_MetadataAndTypedCriteria(t *testing.T) {
 	if indexExists("amount_idx") {
 		t.Fatal("expected index to be dropped")
 	}
-	if got := metadataCount("amount"); got != 0 {
-		t.Fatalf("expected no metadata rows, got %d", got)
-	}
 	if _, err := admin.GetBoundaryIndex(ctx, "test", "amount"); statuscode.CodeOf(err) != statuscode.NotFound {
 		t.Fatalf("get dropped index error = %v, want NotFound", err)
 	}
@@ -936,6 +931,7 @@ func TestCreateDropBoundaryIndex_ValidationParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("take read conn: %v", err)
 		}
+		refreshSchema(t, conn)
 		var plan strings.Builder
 		{
 			where, buildErr := buildCriteriaSQL([]map[string]any{
@@ -1001,7 +997,7 @@ func TestCreateDropBoundaryIndex_ValidationParity(t *testing.T) {
 		}, []eventstore.BoundaryIndexCondition{
 			{Key: "__eventType", Operator: "LIKE", Value: "Order%"},
 		}, "")
-		if err == nil || !strings.Contains(err.Error(), "invalid operator") {
+		if err == nil || !strings.Contains(err.Error(), "unknown operator") {
 			t.Fatalf("expected invalid operator error, got %v", err)
 		}
 	})
@@ -1012,7 +1008,7 @@ func TestCreateDropBoundaryIndex_ValidationParity(t *testing.T) {
 		}, []eventstore.BoundaryIndexCondition{
 			{Key: "__eventType", Operator: "=", Value: "Placed"},
 		}, "XOR")
-		if err == nil || !strings.Contains(err.Error(), "invalid combinator") {
+		if err == nil || !strings.Contains(err.Error(), "combinator must be") {
 			t.Fatalf("expected invalid combinator error, got %v", err)
 		}
 	})
@@ -1103,6 +1099,7 @@ func TestCreateDropBoundaryIndex_ValidationParity(t *testing.T) {
 		}
 		defer pool.Read.Put(conn)
 
+		refreshSchema(t, conn)
 		var plan strings.Builder
 		err = sqlitex.ExecuteTransient(conn,
 			"EXPLAIN QUERY PLAN SELECT COUNT(*) FROM orisun_es_event WHERE "+where,
@@ -1186,6 +1183,7 @@ func TestCreateDropBoundaryIndex_ValidationParity(t *testing.T) {
 			t.Fatalf("take conn: %v", err)
 		}
 		defer pools["test"].Read.Put(conn)
+		refreshSchema(t, conn)
 		var plan strings.Builder
 		err = sqlitex.ExecuteTransient(conn,
 			"EXPLAIN QUERY PLAN SELECT COUNT(*) FROM orisun_es_event INDEXED BY "+

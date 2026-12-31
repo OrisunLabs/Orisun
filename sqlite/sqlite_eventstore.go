@@ -16,6 +16,7 @@ import (
 	common "github.com/OrisunLabs/Orisun/admin/slices/common"
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
 	config "github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/indexing"
 	"github.com/OrisunLabs/Orisun/internal/groupcommit"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/logging"
@@ -966,189 +967,9 @@ func buildSQLiteBoundaryIndexDDL(
 		whereClause = " WHERE " + strings.Join(predicates, " "+combinator+" ")
 	}
 
-	ddl := fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON orisun_es_event (%s)%s",
+	ddl := fmt.Sprintf("CREATE INDEX %s ON orisun_es_event (%s)%s",
 		quoteIdent(name+"_idx"), strings.Join(exprs, ", "), whereClause)
 	return ddl, normalizedFields, nil
-}
-
-// CreateBoundaryIndex builds a partial expression index over event keys.
-// Index name = "{name}_idx" inside the boundary's database.
-func (a *SqliteAdminDB) CreateBoundaryIndex(
-	ctx context.Context,
-	boundary, name string,
-	fields []eventstore.BoundaryIndexField,
-	conditions []eventstore.BoundaryIndexCondition,
-	combinator string,
-) (err error) {
-	pool, ok := a.registry.eventPool(boundary)
-	if !ok {
-		return fmt.Errorf("unknown boundary: %s", boundary)
-	}
-	ddl, normalizedFields, err := buildSQLiteBoundaryIndexDDL(
-		name, fields, conditions, combinator,
-	)
-	if err != nil {
-		return err
-	}
-	if combinator == "" {
-		combinator = eventstore.IndexCombinatorAND
-	}
-
-	conn, err := pool.Write.Take(ctx)
-	if err != nil {
-		return err
-	}
-	defer pool.Write.Put(conn)
-
-	endFn, err := sqlitex.ImmediateTransaction(conn)
-	if err != nil {
-		return err
-	}
-	defer endFn(&err)
-
-	if err = verifyBoundaryIndexDefinition(conn, name, ddl); err != nil {
-		return err
-	}
-
-	if err = sqlitex.Execute(conn, ddl, nil); err != nil {
-		return err
-	}
-
-	fieldsJSON, err := json.Marshal(normalizedFields)
-	if err != nil {
-		return err
-	}
-	conditionsJSON, err := json.Marshal(conditions)
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	err = sqlitex.Execute(conn,
-		`INSERT INTO orisun_boundary_index_metadata (name, fields, conditions, combinator, date_created, date_updated)
-		 VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(name) DO NOTHING`,
-		&sqlitex.ExecOptions{
-			Args: []any{name, string(fieldsJSON), string(conditionsJSON), combinator, now, now},
-		})
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func (a *SqliteAdminDB) DropBoundaryIndex(ctx context.Context, boundary, name string) (err error) {
-	pool, ok := a.registry.eventPool(boundary)
-	if !ok {
-		return fmt.Errorf("unknown boundary: %s", boundary)
-	}
-	if err := validateIdentifier(name); err != nil {
-		return fmt.Errorf("invalid index name %s: %w", name, err)
-	}
-	conn, err := pool.Write.Take(ctx)
-	if err != nil {
-		return err
-	}
-	defer pool.Write.Put(conn)
-
-	endFn, err := sqlitex.ImmediateTransaction(conn)
-	if err != nil {
-		return err
-	}
-	defer endFn(&err)
-
-	err = sqlitex.Execute(conn,
-		fmt.Sprintf("DROP INDEX IF EXISTS %s", quoteIdent(name+"_idx")), nil)
-	if err != nil {
-		return err
-	}
-	err = sqlitex.Execute(conn,
-		"DELETE FROM orisun_boundary_index_metadata WHERE name = ?",
-		&sqlitex.ExecOptions{Args: []any{name}})
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func (a *SqliteAdminDB) ListBoundaryIndexes(ctx context.Context, boundary string) ([]eventstore.BoundaryIndex, error) {
-	pool, ok := a.registry.eventPool(boundary)
-	if !ok {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "unknown boundary: %s", boundary)
-	}
-	conn, err := pool.Read.Take(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer pool.Read.Put(conn)
-
-	indexes := make([]eventstore.BoundaryIndex, 0)
-	err = sqlitex.Execute(conn,
-		`SELECT name, fields, conditions, combinator
-		 FROM orisun_boundary_index_metadata
-		 ORDER BY name`,
-		&sqlitex.ExecOptions{
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				index, err := sqliteBoundaryIndexFromRow(
-					stmt.ColumnText(0),
-					stmt.ColumnText(1),
-					stmt.ColumnText(2),
-					stmt.ColumnText(3),
-				)
-				if err != nil {
-					return err
-				}
-				indexes = append(indexes, index)
-				return nil
-			},
-		})
-	if err != nil {
-		return nil, err
-	}
-	return indexes, nil
-}
-
-func (a *SqliteAdminDB) GetBoundaryIndex(ctx context.Context, boundary, name string) (*eventstore.BoundaryIndex, error) {
-	pool, ok := a.registry.eventPool(boundary)
-	if !ok {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "unknown boundary: %s", boundary)
-	}
-	if err := validateIdentifier(name); err != nil {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid index name %s: %v", name, err)
-	}
-	conn, err := pool.Read.Take(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer pool.Read.Put(conn)
-
-	var result *eventstore.BoundaryIndex
-	err = sqlitex.Execute(conn,
-		`SELECT name, fields, conditions, combinator
-		 FROM orisun_boundary_index_metadata
-		 WHERE name = ?`,
-		&sqlitex.ExecOptions{
-			Args: []any{name},
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				index, err := sqliteBoundaryIndexFromRow(
-					stmt.ColumnText(0),
-					stmt.ColumnText(1),
-					stmt.ColumnText(2),
-					stmt.ColumnText(3),
-				)
-				if err != nil {
-					return err
-				}
-				result = &index
-				return nil
-			},
-		})
-	if err != nil {
-		return nil, err
-	}
-	if result == nil {
-		return nil, statuscode.Errorf(statuscode.NotFound, "index %q does not exist in boundary %q", name, boundary)
-	}
-	return result, nil
 }
 
 func sqliteBoundaryIndexFromRow(name, fieldsJSON, conditionsJSON, combinator string) (eventstore.BoundaryIndex, error) {
@@ -1218,6 +1039,7 @@ type DatabaseRuntime struct {
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
 	DryRunRule        rules.DryRunner
+	Indexes           indexing.Physical
 	// Closed is closed once the runtime's context has ended and every file is
 	// closed. Only then can another runtime open the same directory.
 	Closed <-chan struct{}
@@ -1301,6 +1123,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		ProvisionBoundary: provisioner.ProvisionBoundary,
 		InstallBoundary:   provisioner.InstallBoundary,
 		DryRunRule:        getter.DryRunRule,
+		Indexes:           physicalIndexes{registry: registry},
 		Closed:            closed,
 	}, nil
 }

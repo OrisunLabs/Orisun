@@ -12,6 +12,7 @@ import (
 	"github.com/OrisunLabs/Orisun/admin/slices/dashboard/event_count"
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
 	c "github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/indexing"
 	"github.com/OrisunLabs/Orisun/internal/eventstoreadapter"
 	l "github.com/OrisunLabs/Orisun/logging"
 	nats2 "github.com/OrisunLabs/Orisun/nats"
@@ -80,6 +81,7 @@ type Backend struct {
 	ProvisionBoundary boundaryprovisioning.ProvisionBoundary
 	InstallBoundary   boundaryprovisioning.InstallBoundary
 	BootstrapBoundary *boundarymodel.Definition
+	Indexes           indexing.Physical
 }
 
 type BackendInitializer func(context.Context, c.AppConfig, jetstream.JetStream, l.Logger) (Backend, error)
@@ -130,7 +132,7 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		backend.SaveEvents,
 		backend.GetEvents,
 		backend.LockProvider,
-		backend.AdminDB,
+		indexing.NewManager(backend.SaveEvents, backend.GetEvents, backend.Indexes),
 		js,
 		AppLogger,
 	)
@@ -146,6 +148,9 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 	if err := notificationManager.StartBoundary(config.Admin.Boundary); err != nil {
 		AppLogger.Fatalf("Failed to start admin boundary notification relay: %v", err)
 	}
+	indexControllers := indexing.StartControllers(ctx, backend.SaveEvents, backend.GetEvents, backend.Indexes, backend.LockProvider, eventStore.SubscribeToAllEvents, AppLogger)
+	defer indexControllers.Stop()
+	indexControllers.StartBoundary(config.Admin.Boundary)
 	provisionedBoundaries := map[string]struct{}{config.Admin.Boundary: {}}
 	var provisionedBoundariesMu sync.Mutex
 	var eventCountProjectors *eventCountProjectionManager
@@ -187,7 +192,11 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 			boundaryEvents,
 			installBoundary,
 			func(_ context.Context, boundary string) error {
-				return eventStore.ActivateBoundary(boundary)
+				if err := eventStore.ActivateBoundary(boundary); err != nil {
+					return err
+				}
+				indexControllers.StartBoundary(boundary)
+				return nil
 			},
 		)
 		provisioningSubscriber := boundaryprovisioning.NewBoundaryProvisioningSubscriber(

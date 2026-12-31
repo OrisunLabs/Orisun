@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/OrisunLabs/Orisun/indexing"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
@@ -38,17 +39,7 @@ CREATE TABLE orisun_es_write (
  write_id INTEGER PRIMARY KEY,
  consistency TEXT NOT NULL CHECK (json_valid(consistency) AND json_type(consistency) = 'array')
 );
-` + eventTableDDL("orisun_es_event") + eventTypeOrderIndexDDL + `
-
-CREATE TABLE IF NOT EXISTS orisun_boundary_index_metadata (
-    name         TEXT PRIMARY KEY,
-    fields       TEXT NOT NULL CHECK (json_valid(fields)),
-    conditions   TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(conditions)),
-    combinator   TEXT NOT NULL DEFAULT 'AND',
-    date_created TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-    date_updated TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
-`
+` + eventTableDDL("orisun_es_event") + eventTypeOrderIndexDDL
 
 // The built-in index must use the same scalar representation as reads and CCC.
 // SQLite expression indexes require structural equality with the query expression.
@@ -139,6 +130,9 @@ func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) 
 		if err := refuseReservedEventTypes(conn); err != nil {
 			return fmt.Errorf("upgrade event storage: %w", err)
 		}
+		if err := moveIndexesIntoLog(conn); err != nil {
+			return fmt.Errorf("upgrade event storage: %w", err)
+		}
 		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
 	}
 	if supported == metadataSchemaVersion && (version == 1 || version == 2) {
@@ -163,7 +157,60 @@ DELETE FROM events_count;`, nil); err != nil {
 	if err := sqlitex.ExecuteScript(conn, ddl, nil); err != nil {
 		return err
 	}
+	if supported == eventSchemaVersion {
+		if err := saveFirstEvents(conn, nil); err != nil {
+			return err
+		}
+	}
 	return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
+}
+
+// saveFirstEvents puts the index rules into the log in the transaction that
+// makes it usable, so no save can ever precede them.
+func saveFirstEvents(conn *sqlite.Conn, existing []eventstore.BoundaryIndex) error {
+	events, err := indexing.FirstEvents(existing)
+	if err != nil {
+		return err
+	}
+	firstID, err := nextGlobalID(conn)
+	if err != nil {
+		return err
+	}
+	lastID := firstID + int64(len(events)) - 1
+	if err := insertWriteContext(conn, lastID, "[]"); err != nil {
+		return err
+	}
+	return insertEventBatch(conn, prepareEventRows(events), firstID, lastID, nil)
+}
+
+// moveIndexesIntoLog replaces the definitions that earlier releases kept in a
+// table of their own. It records what the database holds and builds nothing.
+func moveIndexesIntoLog(conn *sqlite.Conn) error {
+	indexes, err := managedBoundaryIndexes(conn)
+	if err != nil {
+		return err
+	}
+	for i := range indexes {
+		index := &indexes[i]
+		for j := range index.Fields {
+			index.Fields[j].ValueType = normalizeIndexValueType(index.Fields[j].ValueType)
+		}
+		ddl, _, err := buildSQLiteBoundaryIndexDDL(index.Name, index.Fields, index.Conditions, index.Combinator)
+		if err != nil {
+			return err
+		}
+		stored, _, err := storedIndexDDL(conn, index.Name)
+		if err != nil {
+			return err
+		}
+		if stored != ddl {
+			index.State = eventstore.BoundaryIndexStateFailed
+		}
+	}
+	if err := saveFirstEvents(conn, indexes); err != nil {
+		return err
+	}
+	return sqlitex.ExecuteTransient(conn, "DROP TABLE orisun_boundary_index_metadata", nil)
 }
 
 // refuseReservedEventTypes stops an upgrade from giving meaning to events that

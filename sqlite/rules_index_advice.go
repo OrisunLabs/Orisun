@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/OrisunLabs/Orisun/indexing"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
 	"zombiezen.com/go/sqlite"
@@ -46,27 +47,33 @@ func fieldsNarrowedByIndex(conn *sqlite.Conn, query string) ([]string, error) {
 	if !ok {
 		return nil, nil
 	}
+	defined, err := latestMatch(conn, map[string]any{orisun.EventTypeKey: orisun.IndexDefinedEventType, "index": name})
+	if err != nil || !defined.Found {
+		return nil, err
+	}
+	definition, err := indexing.ParseDefinition(defined.Event.Data)
+	if err != nil {
+		return nil, nil
+	}
+	// The name alone does not prove that the index has the shape of this event.
+	stored, _, err := storedIndexDDL(conn, name)
+	if err != nil {
+		return nil, err
+	}
+	if ddl, err := physicalIndexDDL(definition); err != nil || ddl != stored {
+		return nil, nil
+	}
 	var fields []string
-	err = sqlitex.Execute(conn, "SELECT fields, conditions, combinator FROM orisun_boundary_index_metadata WHERE name = ?", &sqlitex.ExecOptions{
-		Args: []any{name},
-		ResultFunc: func(stmt *sqlite.Stmt) error {
-			index, err := sqliteBoundaryIndexFromRow(name, stmt.ColumnText(0), stmt.ColumnText(1), stmt.ColumnText(2))
-			if err != nil {
-				return err
+	for _, field := range definition.Fields[:min(equalities, len(definition.Fields))] {
+		fields = append(fields, field.Key)
+	}
+	// A partial index holds only events that already satisfy these.
+	if len(definition.Conditions) == 1 || definition.Combinator == orisun.IndexCombinatorAND {
+		for _, condition := range definition.Conditions {
+			if condition.Operator == "=" {
+				fields = append(fields, condition.Key)
 			}
-			for _, field := range index.Fields[:min(equalities, len(index.Fields))] {
-				fields = append(fields, field.JsonKey)
-			}
-			// A partial index holds only events that already satisfy these.
-			if len(index.Conditions) == 1 || index.Combinator == orisun.IndexCombinatorAND {
-				for _, condition := range index.Conditions {
-					if condition.Operator == "=" {
-						fields = append(fields, condition.Key)
-					}
-				}
-			}
-			return nil
-		},
-	})
-	return fields, err
+		}
+	}
+	return fields, nil
 }

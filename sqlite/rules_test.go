@@ -328,6 +328,7 @@ func TestRuleStorageUpgrade(t *testing.T) {
 	h := newRuleHarness(t)
 	h.accept(registered("ada"))
 	upgrade := func() (int, error) {
+		h.exec("CREATE TABLE IF NOT EXISTS orisun_boundary_index_metadata (name TEXT, fields TEXT, conditions TEXT, combinator TEXT)")
 		h.exec("PRAGMA user_version = 11")
 		conn, err := h.pool.Write.Take(t.Context())
 		require.NoError(t, err)
@@ -338,13 +339,14 @@ func TestRuleStorageUpgrade(t *testing.T) {
 	version, err := upgrade()
 	require.NoError(t, err)
 	require.Equal(t, eventSchemaVersion, version)
-	require.EqualValues(t, 1, h.count())
+	require.EqualValues(t, 6, h.count(), "the event and the index rules")
 
+	h.exec("DELETE FROM orisun_es_event WHERE global_id > 1")
 	h.accept(defineRule(usernameRule))
 	for _, eventType := range eventstore.SystemEventTypes() {
-		h.exec("UPDATE orisun_es_event SET event_type = '" + eventType + "' WHERE global_id = 2")
+		h.exec("UPDATE orisun_es_event SET event_type = '" + eventType + "' WHERE global_id = 7")
 		version, err = upgrade()
-		require.ErrorContains(t, err, "position 2 has the type "+eventType)
+		require.ErrorContains(t, err, "position 7 has the type "+eventType)
 		require.Equal(t, 11, version)
 	}
 }

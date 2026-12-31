@@ -108,7 +108,9 @@ func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
 			// Even a completed upgrade is rolled back if initialization cannot commit.
 			tx, err := db.BeginTx(t.Context(), nil)
 			require.NoError(t, err)
-			require.NoError(t, requireBoundaryStorage(t.Context(), tx, "public", boundary))
+			needsFirstEvents, err := requireBoundaryStorage(t.Context(), tx, "public", boundary)
+			require.NoError(t, err)
+			require.True(t, needsFirstEvents)
 			require.NoError(t, tx.Rollback())
 			var stored int
 			require.NoError(t, db.QueryRow("SELECT version FROM "+table("_orisun_schema_version")).Scan(&stored))
@@ -128,10 +130,18 @@ func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
 
 			// Envelope fields moved to columns; data keeps application fields.
 			var rows string
-			require.NoError(t, db.QueryRow(`SELECT jsonb_agg(jsonb_build_array(global_id, transaction_id, write_id, date_created, event_type, metadata, data) ORDER BY global_id)::TEXT FROM `+table("_orisun_es_event")).Scan(&rows))
+			require.NoError(t, db.QueryRow(`SELECT jsonb_agg(jsonb_build_array(global_id, transaction_id, write_id, date_created, event_type, metadata, data) ORDER BY global_id)::TEXT FROM `+table("_orisun_es_event")+` WHERE event_type NOT LIKE '$%'`).Scan(&rows))
 			require.JSONEq(t, `[
  [0, 1, null, "2026-10-08T00:00:00Z", "Historical", {}, {"account":"b"}],
  [10, 11, 10, "2026-10-09T00:00:00.25Z", "Created", {"trace":"t"}, {"account":"a","n":7}]]`, rows)
+			// Five rules, then each index with the state the database really had.
+			var log string
+			require.NoError(t, db.QueryRow(`SELECT string_agg(global_id || ' ' || transaction_id || ' ' || write_id || ' ' || event_type || ' ' || (data->>'index'), ', ' ORDER BY global_id) FROM `+table("_orisun_es_event")+` WHERE event_type LIKE '$Index%'`).Scan(&log))
+			require.Equal(t, "105 111 110 $IndexDefined by_type, 106 111 110 $IndexReady by_type, "+
+				"107 111 110 $IndexDefined created_accounts, 108 111 110 $IndexReady created_accounts, "+
+				"109 111 110 $IndexDefined never_built, 110 111 110 $IndexFailed never_built", log)
+			require.NoError(t, db.QueryRow("SELECT to_regclass($1) IS NOT NULL", table("_orisun_boundary_index_metadata")).Scan(&exists))
+			require.False(t, exists)
 			var xidColumns int
 			require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = 'pg_xact_id'", boundary+"_orisun_es_event").Scan(&xidColumns))
 			require.Zero(t, xidColumns)
@@ -187,7 +197,7 @@ func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
 			defer saver.close()
 			_, lastID, err := saver.Save(t.Context(), []orisun.EventWithMapTags{{EventType: "AfterUpgrade", Data: map[string]any{"account": "a"}}}, boundary, nil)
 			require.NoError(t, err)
-			require.Equal(t, int64(100), lastID) // continues from the retired sequence
+			require.Equal(t, int64(111), lastID) // the first events continue from the retired sequence
 		})
 	}
 }
@@ -301,9 +311,9 @@ func TestBoundaryStorageUpgradeSkipsInvalidIndexes(t *testing.T) {
 	var exists bool
 	require.NoError(t, db.QueryRow("SELECT to_regclass('public.invalid_index_amount_idx') IS NOT NULL").Scan(&exists))
 	require.False(t, exists)
-	var state string
-	require.NoError(t, db.QueryRow("SELECT state FROM public.invalid_index_orisun_boundary_index_metadata WHERE name = 'amount'").Scan(&state))
-	require.Equal(t, "building", state)
+	var outcome string
+	require.NoError(t, db.QueryRow("SELECT event_type FROM public.invalid_index_orisun_es_event WHERE data->>'index' = 'amount' ORDER BY global_id DESC LIMIT 1").Scan(&outcome))
+	require.Equal(t, orisun.IndexFailedEventType, outcome)
 }
 
 // Positions that were ever handed out must never be handed out again, even if
@@ -335,7 +345,12 @@ func TestBoundaryStorageUpgradeNeverReusesPositions(t *testing.T) {
 			}
 			saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{boundary: {Boundary: boundary, Schema: "public"}})
 			defer saver.close()
-			for want := tc.next; want < tc.next+2; want++ {
+			// The first events of the upgraded log are positioned like any save.
+			var first int64
+			require.NoError(t, db.QueryRow("SELECT MIN(global_id) FROM public."+boundary+"_orisun_es_event WHERE event_type LIKE '$%'").Scan(&first))
+			require.Equal(t, tc.next, first)
+			const firstEvents = 5 + 2*3 // rules, and two events for each index
+			for want := tc.next + firstEvents; want < tc.next+firstEvents+2; want++ {
 				_, got, err := saver.Save(t.Context(), []orisun.EventWithMapTags{{EventType: "Next", Data: `{}`, Metadata: `{}`}}, boundary, nil)
 				require.NoError(t, err)
 				require.Equal(t, want, got)

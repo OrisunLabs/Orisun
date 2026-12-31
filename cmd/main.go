@@ -42,6 +42,7 @@ func initializeBackend(ctx context.Context, config c.AppConfig, js jetstream.Jet
 			SignalProvider:    runtime.SignalProvider,
 			ProvisionBoundary: runtime.ProvisionBoundary,
 			InstallBoundary:   runtime.InstallBoundary,
+			Indexes:           runtime.Indexes,
 			BootstrapBoundary: &adminBoundary,
 		}, nil
 	case "sqlite":
@@ -64,6 +65,7 @@ func initializeBackend(ctx context.Context, config c.AppConfig, js jetstream.Jet
 			SignalProvider:    runtime.SignalProvider,
 			ProvisionBoundary: runtime.ProvisionBoundary,
 			InstallBoundary:   runtime.InstallBoundary,
+			Indexes:           runtime.Indexes,
 			BootstrapBoundary: &adminBoundary,
 		}, nil
 	default:

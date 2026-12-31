@@ -23,6 +23,7 @@ import (
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/orisun/grpcapi"
+	"zombiezen.com/go/sqlite/sqlitex"
 )
 
 const (
@@ -49,6 +50,10 @@ func setupBenchmarkPoolsWithSynchronous(b testing.TB, synchronous string) (*Sqli
 		Synchronous: synchronous,
 	}, benchBoundary)
 	require.NoError(b, err, "open pools")
+	conn, err := bp.Write.Take(context.Background())
+	require.NoError(b, err)
+	require.NoError(b, sqlitex.ExecuteScript(conn, "DELETE FROM orisun_es_event; DELETE FROM orisun_es_write;", nil))
+	bp.Write.Put(conn)
 	pools := map[string]*BoundaryPools{benchBoundary: bp}
 
 	saver := NewSqliteSaveEvents(pools, logger)

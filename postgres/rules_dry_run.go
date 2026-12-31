@@ -3,14 +3,13 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/OrisunLabs/Orisun/indexing"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
-	"github.com/lib/pq"
 )
 
 // DryRunRule judges the boundary's history by a proposed $RuleDefined payload
@@ -74,7 +73,7 @@ func (s *PostgresGetEvents) dryRun(ctx context.Context, schema, boundary string,
 		return rules.DryRunResult{}, err
 	}
 	result := run.Result()
-	indexes, err := readyIndexes(ctx, s.db, schema, boundary)
+	indexes, err := s.readyIndexes(ctx, boundary)
 	if err != nil {
 		return rules.DryRunResult{}, err
 	}
@@ -110,23 +109,11 @@ func dryRunQuery(table string, run *rules.DryRun) (string, error) {
 	return query.String(), nil
 }
 
-func readyIndexes(ctx context.Context, db *sql.DB, schema, boundary string) ([]eventstore.BoundaryIndex, error) {
-	rows, err := db.QueryContext(ctx, "SELECT name, fields, conditions, combinator, state FROM "+
-		pq.QuoteIdentifier(schema)+"."+pq.QuoteIdentifier(boundary+"_orisun_boundary_index_metadata")+
-		" WHERE state = $1 ORDER BY name", eventstore.BoundaryIndexStateReady)
-	if err != nil {
-		return nil, fmt.Errorf("read indexes: %w", err)
-	}
-	defer rows.Close()
-	var indexes []eventstore.BoundaryIndex
-	for rows.Next() {
-		index, err := scanPostgresBoundaryIndex(rows)
-		if err != nil {
-			return nil, err
-		}
-		indexes = append(indexes, index)
-	}
-	return indexes, rows.Err()
+func (s *PostgresGetEvents) readyIndexes(ctx context.Context, boundary string) ([]eventstore.BoundaryIndex, error) {
+	indexes, err := indexing.List(ctx, s, boundary)
+	return slices.DeleteFunc(indexes, func(index eventstore.BoundaryIndex) bool {
+		return index.State != eventstore.BoundaryIndexStateReady
+	}), err
 }
 
 // fieldsNarrowedByIndex lists the fields that the most useful index matches by

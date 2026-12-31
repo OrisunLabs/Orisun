@@ -589,6 +589,7 @@ func TestPostgresGroupCommit_CheckedBatchMatchesSequentialSemantics(t *testing.T
 	require.NoError(t, err)
 	defer db.Close()
 	require.NoError(t, RunDbScripts(db, "reference_boundary", "public", t.Context()))
+	require.NoError(t, emptyLog(db, "public", "reference_boundary"))
 
 	logger, err := logging.ZapLogger("error")
 	require.NoError(t, err)
@@ -1215,6 +1216,7 @@ func TestPostgresGroupCommit_CriterionProjectionMatchesPersistedReads(t *testing
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, RunDbScripts(db, "reference_boundary", "public", t.Context()))
+	require.NoError(t, emptyLog(db, "public", "reference_boundary"))
 	logger, err := logging.ZapLogger("error")
 	require.NoError(t, err)
 	saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{

@@ -162,7 +162,8 @@ func initializeBoundaryTables(db *sql.DB, boundary string, schema string, ctx co
 		return fmt.Errorf("failed to set search path: %w", err)
 	}
 
-	if err := requireBoundaryStorage(ctx, tx, schema, boundary); err != nil {
+	needsFirstEvents, err := requireBoundaryStorage(ctx, tx, schema, boundary)
+	if err != nil {
 		return fmt.Errorf("boundary storage: %w", err)
 	}
 
@@ -171,6 +172,11 @@ func initializeBoundaryTables(db *sql.DB, boundary string, schema string, ctx co
 	_, err = tx.ExecContext(ctx, "SELECT initialize_boundary_tables($1, $2)", boundary, schema)
 	if err != nil {
 		return fmt.Errorf("failed to initialize boundary tables: %w", err)
+	}
+	if needsFirstEvents {
+		if err := saveFirstEvents(ctx, tx, schema, boundary); err != nil {
+			return fmt.Errorf("save the first events: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

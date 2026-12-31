@@ -53,32 +53,13 @@ func TestBoundaryIndexDefinitionOwnership(t *testing.T) {
 		require.Equal(t, before, after)
 		require.Equal(t, ddl, physical())
 	}
-	_, err = db.Exec("DELETE FROM public.test_boundary_orisun_boundary_index_metadata WHERE name='guard'")
-	require.NoError(t, err)
-	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(admin.CreateBoundaryIndex(ctx, "test_boundary", "guard", fields, nil, "")))
-	_, err = admin.GetBoundaryIndex(ctx, "test_boundary", "guard")
-	require.Equal(t, statuscode.NotFound, statuscode.CodeOf(err))
-	require.NoError(t, admin.CreateBoundaryIndex(ctx, "test_boundary", "guard", fields, conditions, "AND"))
 	require.NoError(t, admin.DropBoundaryIndex(ctx, "test_boundary", "guard"))
 	require.NoError(t, admin.CreateBoundaryIndex(ctx, "test_boundary", "guard", fields, nil, ""))
 
-	// Stored metadata alone is not proof of the physical definition.
-	_, err = db.Exec("DROP INDEX public.test_boundary_guard_idx; CREATE INDEX test_boundary_guard_idx ON public.test_boundary_orisun_es_event ((data->>'unexpected'))")
-	require.NoError(t, err)
-	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(admin.CreateBoundaryIndex(ctx, "test_boundary", "guard", fields, nil, "")))
-	require.NoError(t, admin.DropBoundaryIndex(ctx, "test_boundary", "guard"))
 	_, err = db.Exec("CREATE TABLE public.test_boundary_collision_idx (id int)")
 	require.NoError(t, err)
-	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(admin.CreateBoundaryIndex(ctx, "test_boundary", "collision", fields, nil, "")))
-	_, err = admin.GetBoundaryIndex(ctx, "test_boundary", "collision")
-	require.Equal(t, statuscode.NotFound, statuscode.CodeOf(err))
+	require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(admin.CreateBoundaryIndex(ctx, "test_boundary", "collision", fields, nil, "")))
 	require.Equal(t, statuscode.InvalidArgument, statuscode.CodeOf(admin.CreateBoundaryIndex(ctx, "test_boundary", strings.Repeat("x", 63), fields, nil, "")))
-
-	// A failed reservation retains its definition even before a physical index exists.
-	_, err = db.Exec(`INSERT INTO public.test_boundary_orisun_boundary_index_metadata(name,fields,conditions,combinator,state) VALUES ('building','[{"JsonKey":"value","ValueType":"text"}]','[]','AND','building')`)
-	require.NoError(t, err)
-	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(admin.CreateBoundaryIndex(ctx, "test_boundary", "building", []eventstore.BoundaryIndexField{{JsonKey: "other", ValueType: "text"}}, nil, "")))
-	require.NoError(t, admin.CreateBoundaryIndex(ctx, "test_boundary", "building", fields, nil, ""))
 
 	var wg sync.WaitGroup
 	results := make([]error, 2)

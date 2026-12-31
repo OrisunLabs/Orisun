@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/groupcommit"
 
 	common "github.com/OrisunLabs/Orisun/admin/slices/common"
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
 	config "github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/indexing"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/logging"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
@@ -40,8 +40,6 @@ SELECT * FROM %s.get_matching_events_v5($1::text, $2::text, $3::jsonb, $4::jsonb
 const selectLatestByCriteria = `
 SELECT * FROM %s.get_latest_by_criteria_v3($1::text, $2::text, $3::jsonb, $4::BOOLEAN)
 `
-
-const invalidIndexCleanupTimeout = 30 * time.Second
 
 type PostgresSaveEvents struct {
 	db            *sql.DB
@@ -457,309 +455,6 @@ func (s *PostgresAdminDB) advanceEventCountSQL(entry postgresBoundary) string {
 	return "WITH advanced AS (" + s.qAdvanceProjectorPos + ") " + entry.incrementEventCount
 }
 
-func (db *PostgresAdminDB) CreateBoundaryIndex(
-	ctx context.Context,
-	boundary, name string,
-	fields []eventstore.BoundaryIndexField,
-	conditions []eventstore.BoundaryIndexCondition,
-	combinator string,
-) error {
-	entry, ok := db.registry.lookup(boundary)
-	if !ok {
-		return fmt.Errorf("unknown boundary: %s", boundary)
-	}
-	schema := entry.mapping.Schema
-
-	if err := validateBoundaryName(name); err != nil {
-		return fmt.Errorf("invalid index name %s: %w", name, err)
-	}
-	if combinator == "" {
-		combinator = eventstore.IndexCombinatorAND
-	}
-	expressions, whereClause, err := boundaryIndexExpressions(fields, conditions, combinator)
-	if err != nil {
-		return err
-	}
-
-	if len(boundary+"_"+name+"_idx") > 63 {
-		return statuscode.Errorf(statuscode.InvalidArgument, "physical index name exceeds PostgreSQL's 63-byte limit")
-	}
-	indexName := pq.QuoteIdentifier(boundary + "_" + name + "_idx")
-	physicalIndexName := boundary + "_" + name + "_idx"
-	tableName := pq.QuoteIdentifier(boundary + "_orisun_es_event")
-	schemaName := pq.QuoteIdentifier(schema)
-	metadataTable := pq.QuoteIdentifier(boundary + "_orisun_boundary_index_metadata")
-
-	fieldsJSON, err := json.Marshal(fields)
-	if err != nil {
-		return fmt.Errorf("encode index fields: %w", err)
-	}
-	conditionsJSON, err := json.Marshal(conditions)
-	if err != nil {
-		return fmt.Errorf("encode index conditions: %w", err)
-	}
-	// Check logical ownership first, including types whose physical DDL may fail.
-	if _, err := db.checkBoundaryIndexMetadata(ctx, boundary, name, expressions, whereClause); err != nil {
-		return err
-	}
-	// Validate physical ownership before adopting an existing index into metadata.
-	if _, err := db.verifyBoundaryIndexDefinition(ctx, schema, boundary, name, expressions, whereClause); err != nil {
-		return err
-	}
-	reserved, err := db.reserveBoundaryIndex(ctx, schema, boundary, name, fieldsJSON, conditionsJSON, combinator, expressions, whereClause)
-	if err != nil {
-		return err
-	}
-	// Keep the original stored spelling of equivalent definitions, and use it
-	// as a compare-and-set guard against a concurrent drop and replacement.
-	fieldsJSON, err = json.Marshal(reserved.Fields)
-	if err != nil {
-		return err
-	}
-	conditionsJSON, err = json.Marshal(reserved.Conditions)
-	if err != nil {
-		return err
-	}
-	setState := func(state string) error {
-		result, err := db.db.ExecContext(ctx, fmt.Sprintf(
-			"UPDATE %s.%s SET state = $2, date_updated = NOW() WHERE name = $1 AND fields = $3::jsonb AND conditions = $4::jsonb AND combinator = $5",
-			schemaName, metadataTable), name, state, string(fieldsJSON), string(conditionsJSON), reserved.Combinator)
-		if err != nil {
-			return err
-		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if count != 1 {
-			return statuscode.Errorf(statuscode.FailedPrecondition, "index %q changed during creation", name)
-		}
-		return nil
-	}
-	if err := setState(eventstore.BoundaryIndexStateBuilding); err != nil {
-		return err
-	}
-
-	if dropped, err := db.dropInvalidBoundaryIndex(ctx, schema, physicalIndexName); err != nil {
-		return fmt.Errorf("remove invalid index before creation: %w", err)
-	} else if dropped {
-		db.logger.Warnf("Dropped invalid PostgreSQL index %s.%s before retry", schema, physicalIndexName)
-	}
-
-	ddl := fmt.Sprintf(
-		"CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON %s.%s USING btree (%s)%s",
-		indexName,
-		schemaName,
-		tableName,
-		expressions,
-		whereClause,
-	)
-
-	if _, err := db.db.ExecContext(ctx, ddl); err != nil {
-		cleanupErr := db.cleanupInvalidBoundaryIndex(ctx, schema, physicalIndexName)
-		if cleanupErr != nil {
-			return errors.Join(
-				fmt.Errorf("create index concurrently: %w", err),
-				fmt.Errorf("clean up invalid index: %w", cleanupErr),
-			)
-		}
-		return fmt.Errorf("create index concurrently: %w", err)
-	}
-	exists, valid, err := db.postgresIndexValidity(ctx, schema, physicalIndexName)
-	if err != nil {
-		return fmt.Errorf("verify created index: %w", err)
-	}
-	if !exists || !valid {
-		cleanupErr := db.cleanupInvalidBoundaryIndex(ctx, schema, physicalIndexName)
-		verificationErr := fmt.Errorf(
-			"created index %s.%s is not valid",
-			schema,
-			physicalIndexName,
-		)
-		if cleanupErr != nil {
-			return errors.Join(
-				verificationErr,
-				fmt.Errorf("clean up invalid index: %w", cleanupErr),
-			)
-		}
-		return verificationErr
-	}
-	physicalExists, err := db.verifyBoundaryIndexDefinition(ctx, schema, boundary, name, expressions, whereClause)
-	if err != nil {
-		return err
-	}
-	if !physicalExists {
-		return fmt.Errorf("index %q disappeared before it could be marked ready", name)
-	}
-
-	if err := setState(eventstore.BoundaryIndexStateReady); err != nil {
-		return fmt.Errorf("mark index metadata ready: %w", err)
-	}
-	return nil
-}
-
-func (db *PostgresAdminDB) postgresIndexValidity(
-	ctx context.Context,
-	schema, indexName string,
-) (exists, valid bool, err error) {
-	const query = `
-SELECT i.indisvalid
-FROM pg_catalog.pg_index AS i
-JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
-JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-WHERE n.nspname = $1
-  AND c.relname = LEFT($2, 63)
-`
-	if err := db.db.QueryRowContext(ctx, query, schema, indexName).Scan(&valid); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, false, nil
-		}
-		return false, false, err
-	}
-	return true, valid, nil
-}
-
-func (db *PostgresAdminDB) dropInvalidBoundaryIndex(
-	ctx context.Context,
-	schema, indexName string,
-) (bool, error) {
-	exists, valid, err := db.postgresIndexValidity(ctx, schema, indexName)
-	if err != nil || !exists || valid {
-		return false, err
-	}
-	ddl := fmt.Sprintf(
-		"DROP INDEX CONCURRENTLY IF EXISTS %s.%s",
-		pq.QuoteIdentifier(schema),
-		pq.QuoteIdentifier(indexName),
-	)
-	if _, err := db.db.ExecContext(ctx, ddl); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (db *PostgresAdminDB) cleanupInvalidBoundaryIndex(
-	parent context.Context,
-	schema, indexName string,
-) error {
-	cleanupCtx, cancel := context.WithTimeout(
-		context.WithoutCancel(parent),
-		invalidIndexCleanupTimeout,
-	)
-	defer cancel()
-	dropped, err := db.dropInvalidBoundaryIndex(cleanupCtx, schema, indexName)
-	if dropped {
-		db.logger.Warnf("Dropped invalid PostgreSQL index %s.%s after failed creation", schema, indexName)
-	}
-	return err
-}
-
-func (db *PostgresAdminDB) DropBoundaryIndex(
-	ctx context.Context,
-	boundary, name string,
-) error {
-	entry, ok := db.registry.lookup(boundary)
-	if !ok {
-		return fmt.Errorf("unknown boundary: %s", boundary)
-	}
-	schema := entry.mapping.Schema
-
-	if err := validateBoundaryName(name); err != nil {
-		return fmt.Errorf("invalid index name %s: %w", name, err)
-	}
-
-	indexName := pq.QuoteIdentifier(boundary + "_" + name + "_idx")
-	schemaName := pq.QuoteIdentifier(schema)
-	metadataTable := pq.QuoteIdentifier(boundary + "_orisun_boundary_index_metadata")
-
-	ddl := fmt.Sprintf("DROP INDEX CONCURRENTLY IF EXISTS %s.%s", schemaName, indexName)
-	if _, err := db.db.ExecContext(ctx, ddl); err != nil {
-		return err
-	}
-	deleteMetadata := fmt.Sprintf("DELETE FROM %s.%s WHERE name = $1", schemaName, metadataTable)
-	_, err := db.db.ExecContext(ctx, deleteMetadata, name)
-	return err
-}
-
-func (db *PostgresAdminDB) ListBoundaryIndexes(ctx context.Context, boundary string) ([]eventstore.BoundaryIndex, error) {
-	entry, ok := db.registry.lookup(boundary)
-	if !ok {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "unknown boundary: %s", boundary)
-	}
-	table := pq.QuoteIdentifier(boundary + "_orisun_boundary_index_metadata")
-	query := fmt.Sprintf(
-		"SELECT name, fields, conditions, combinator, state FROM %s.%s ORDER BY name",
-		pq.QuoteIdentifier(entry.mapping.Schema),
-		table,
-	)
-	rows, err := db.db.QueryContext(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	indexes := make([]eventstore.BoundaryIndex, 0)
-	for rows.Next() {
-		index, err := scanPostgresBoundaryIndex(rows)
-		if err != nil {
-			return nil, err
-		}
-		indexes = append(indexes, index)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return indexes, nil
-}
-
-func (db *PostgresAdminDB) GetBoundaryIndex(ctx context.Context, boundary, name string) (*eventstore.BoundaryIndex, error) {
-	entry, ok := db.registry.lookup(boundary)
-	if !ok {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "unknown boundary: %s", boundary)
-	}
-	if err := validateBoundaryName(name); err != nil {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid index name %s: %v", name, err)
-	}
-	query := fmt.Sprintf(
-		"SELECT name, fields, conditions, combinator, state FROM %s.%s WHERE name = $1",
-		pq.QuoteIdentifier(entry.mapping.Schema),
-		pq.QuoteIdentifier(boundary+"_orisun_boundary_index_metadata"),
-	)
-	index, err := scanPostgresBoundaryIndex(db.db.QueryRowContext(ctx, query, name))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, statuscode.Errorf(statuscode.NotFound, "index %q does not exist in boundary %q", name, boundary)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &index, nil
-}
-
-type postgresIndexScanner interface {
-	Scan(dest ...any) error
-}
-
-func scanPostgresBoundaryIndex(row postgresIndexScanner) (eventstore.BoundaryIndex, error) {
-	var (
-		index          eventstore.BoundaryIndex
-		fieldsJSON     []byte
-		conditionsJSON []byte
-	)
-	if err := row.Scan(&index.Name, &fieldsJSON, &conditionsJSON, &index.Combinator, &index.State); err != nil {
-		return eventstore.BoundaryIndex{}, err
-	}
-	if err := json.Unmarshal(fieldsJSON, &index.Fields); err != nil {
-		return eventstore.BoundaryIndex{}, fmt.Errorf("decode index %s fields: %w", index.Name, err)
-	}
-	if err := json.Unmarshal(conditionsJSON, &index.Conditions); err != nil {
-		return eventstore.BoundaryIndex{}, fmt.Errorf("decode index %s conditions: %w", index.Name, err)
-	}
-	if index.State == "" {
-		return eventstore.BoundaryIndex{}, fmt.Errorf("index %s has no stored lifecycle state", index.Name)
-	}
-	return index, nil
-}
-
 type DatabaseRuntime struct {
 	SaveEvents        eventstore.EventsSaver
 	GetEvents         eventstore.EventsRetriever
@@ -769,6 +464,7 @@ type DatabaseRuntime struct {
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
 	DryRunRule        rules.DryRunner
+	Indexes           indexing.Physical
 }
 
 func InitializePostgresDatabaseRuntime(
@@ -921,5 +617,6 @@ func InitializePostgresDatabaseRuntime(
 		ProvisionBoundary: provisioner.ProvisionBoundary,
 		InstallBoundary:   provisioner.InstallBoundary,
 		DryRunRule:        getEvents.DryRunRule,
+		Indexes:           physicalIndexes{db: adminDBPool, registry: boundaryRegistry, logger: logger},
 	}
 }

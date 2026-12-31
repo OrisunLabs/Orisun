@@ -74,8 +74,18 @@ func setupTestDatabase(t *testing.T, container *PostgresContainer) (*sql.DB, err
 		db.Close()
 		return nil, fmt.Errorf("failed to run database migrations: %v", err)
 	}
-
+	if err := emptyLog(db, "public", "test_boundary"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
+}
+
+// emptyLog removes the index rules that every real log starts with, for tests
+// that state exact positions from 0.
+func emptyLog(db *sql.DB, schema, boundary string) error {
+	_, err := db.Exec("TRUNCATE " + postgresEventTable(schema, boundary) + ", " + schema + "." + boundary + "_orisun_es_write")
+	return err
 }
 
 func TestSaveAndGetEvents(t *testing.T) {
@@ -1206,16 +1216,7 @@ func TestCreateAndDropBoundaryIndex(t *testing.T) {
 		return true, valid
 	}
 
-	t.Run("catalog installation upgrades the boundary before registration", func(t *testing.T) {
-		// Simulate a boundary created by a version before index metadata was
-		// introduced. Catalog replay must run the current initializer before
-		// exposing the boundary to SQL adapters.
-		_, err := db.ExecContext(
-			ctx,
-			"DROP TABLE public.test_boundary_orisun_boundary_index_metadata",
-		)
-		require.NoError(t, err)
-
+	t.Run("a boundary installed from the catalog accepts indexes", func(t *testing.T) {
 		registry := NewBoundaryRegistry(nil)
 		provisioner := NewPostgresBoundaryProvisioner(db, registry)
 		definition := boundarymodel.Definition{
@@ -1301,13 +1302,13 @@ func TestCreateAndDropBoundaryIndex(t *testing.T) {
 	})
 
 	t.Run("failed concurrent build drops invalid index and retries cleanly", func(t *testing.T) {
-		_, err = db.ExecContext(ctx, `INSERT INTO public.test_boundary_orisun_es_write(write_id,consistency) VALUES(0,'[]')`)
+		_, err = db.ExecContext(ctx, `INSERT INTO public.test_boundary_orisun_es_write(write_id,consistency) VALUES(1000,'[]')`)
 		require.NoError(t, err)
 
 		_, err := db.ExecContext(ctx, `
 			INSERT INTO public.test_boundary_orisun_es_event
 				(global_id, transaction_id, write_id, date_created, event_type, metadata, data)
-			VALUES (0, 1, 0, '2026-10-09T00:00:00Z', 'Created', '{}', '{"amount":"not-a-number"}')
+			VALUES (1000, 1001, 1000, '2026-10-09T00:00:00Z', 'Created', '{}', '{"amount":"not-a-number"}')
 		`)
 		require.NoError(t, err)
 
@@ -1327,7 +1328,7 @@ func TestCreateAndDropBoundaryIndex(t *testing.T) {
 
 		index, err := adminDB.GetBoundaryIndex(ctx, "test_boundary", "invalid_amount")
 		require.NoError(t, err)
-		assert.Equal(t, orisun.BoundaryIndexStateBuilding, index.State)
+		assert.Equal(t, orisun.BoundaryIndexStateFailed, index.State)
 
 		_, err = db.ExecContext(ctx, `
 			CREATE INDEX CONCURRENTLY test_boundary_invalid_amount_idx
@@ -1341,7 +1342,7 @@ func TestCreateAndDropBoundaryIndex(t *testing.T) {
 
 		_, err = db.ExecContext(
 			ctx,
-			"DELETE FROM public.test_boundary_orisun_es_event WHERE global_id = 0",
+			"DELETE FROM public.test_boundary_orisun_es_event WHERE global_id = 1000",
 		)
 		require.NoError(t, err)
 		require.NoError(t, adminDB.CreateBoundaryIndex(
@@ -1366,8 +1367,7 @@ func TestCreateAndDropBoundaryIndex(t *testing.T) {
 		err := adminDB.CreateBoundaryIndex(ctx, "nonexistent", "idx", []common.IndexField{
 			{JsonKey: "id", ValueType: "text"},
 		}, nil, "")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "unknown boundary")
+		require.Equal(t, statuscode.InvalidArgument, statuscode.CodeOf(err), "%v", err)
 	})
 
 	t.Run("no fields returns error", func(t *testing.T) {
@@ -1383,7 +1383,7 @@ func TestCreateAndDropBoundaryIndex(t *testing.T) {
 			{Key: "__eventType", Operator: "LIKE", Value: "Order%"},
 		}, "")
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "invalid operator")
+		assert.Contains(t, err.Error(), "unknown operator")
 	})
 
 	t.Run("invalid combinator returns error", func(t *testing.T) {
@@ -1393,13 +1393,12 @@ func TestCreateAndDropBoundaryIndex(t *testing.T) {
 			{Key: "__eventType", Operator: "=", Value: "Placed"},
 		}, "XOR")
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "invalid combinator")
+		assert.Contains(t, err.Error(), "combinator must be")
 	})
 
 	t.Run("drop unknown boundary returns error", func(t *testing.T) {
 		err := adminDB.DropBoundaryIndex(ctx, "nonexistent", "idx")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "unknown boundary")
+		require.Equal(t, statuscode.InvalidArgument, statuscode.CodeOf(err), "%v", err)
 	})
 }
 

@@ -19,7 +19,6 @@ type DB interface {
 	// checkpoint to it as one atomic change. An event at or before the checkpoint
 	// has already been counted: it changes nothing and reports false.
 	AdvanceEventCount(ctx context.Context, boundary, projectorName string, position *orisun.Position) (count int, advanced bool, err error)
-	orisun.BoundaryIndexManager
 }
 
 type SaveEventsType = func(ctx context.Context, in *orisun.SaveEventsV2Request) (resp *orisun.WriteResult, err error)
