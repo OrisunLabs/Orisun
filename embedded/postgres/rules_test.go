@@ -39,8 +39,8 @@ func TestEmbeddedDryRunThenEnableRule(t *testing.T) {
 
 	rule := map[string]any{
 		"rule": "username-registered-once", "on": "UserRegistered",
-		"latest":    []any{map[string]any{"__eventType": "UserRegistered", "username": map[string]any{"$event": "username"}}},
-		"reject_if": []any{map[string]any{"__eventType": "UserRegistered"}},
+		"latest":  map[string]any{"username": []any{map[string]any{"__eventType": "UserRegistered", "username": map[string]any{"$event": "username"}}}},
+		"require": []any{map[string]any{"$not": map[string]any{"$equal": []any{map[string]any{"$latest": "username.__eventType"}, "UserRegistered"}}}},
 	}
 	definition, err := json.Marshal(rule)
 	require.NoError(t, err)

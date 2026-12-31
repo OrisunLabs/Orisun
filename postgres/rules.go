@@ -98,9 +98,7 @@ func (s *PostgresSaveEvents) reloadRules(ctx context.Context, boundary, schema s
 
 // Rule modes understood by the write function.
 const (
-	ruleRejectIf     int32 = 0
-	ruleRejectUnless int32 = 1
-	ruleRejectAlways int32 = 2 // decided while binding, whatever the state
+	ruleRejectAlways int32 = 2 // whatever the state
 )
 
 // compiledRuleCheck is one rule bound to one event of a request.
@@ -125,10 +123,7 @@ func compileFlushRules(active activeRules, requests []preparedPostgresSave) (flu
 	for i, request := range requests {
 		for j, event := range request.events {
 			for _, rule := range active.set.For(event.EventType) {
-				check, err := compileRuleCheck(rule, event.DataJSON)
-				if err != nil {
-					return flushRules{}, err
-				}
+				check := unevaluatedRule(rule)
 				check.event = int32(j + 1)
 				flush.checks[i] = append(flush.checks[i], check)
 			}
@@ -137,36 +132,12 @@ func compileFlushRules(active activeRules, requests []preparedPostgresSave) (flu
 	return flush, nil
 }
 
-func compileRuleCheck(rule *rules.Rule, data string) (compiledRuleCheck, error) {
-	bound, err := rule.Bind(data)
-	if statuscode.CodeOf(err) == statuscode.FailedPrecondition {
-		// Still evaluated in order: a stale observation or an earlier event of
-		// the save may reject it first.
-		return compiledRuleCheck{mode: ruleRejectAlways, violation: func(eventstore.Position) error { return err }}, nil
-	}
-	if err != nil {
-		return compiledRuleCheck{}, err
-	}
-	check := compiledRuleCheck{mode: ruleRejectUnless, violation: bound.Violation}
-	if bound.RejectIf() {
-		check.mode = ruleRejectIf
-	}
-	if check.latest, err = compileRuleCriteria(bound.Latest()); err != nil {
-		return compiledRuleCheck{}, err
-	}
-	check.outcomes, err = compileRuleCriteria(bound.Outcomes())
-	return check, err
-}
-
-func compileRuleCriteria(criteria []eventstore.ReadCriterion) ([]compiledCriterion, error) {
-	compiled := make([]compiledCriterion, len(criteria))
-	for i, fields := range eventstore.EncodeReadCriteria(criteria) {
-		var err error
-		if compiled[i], err = compileCriterion(fields); err != nil {
-			return nil, err
-		}
-	}
-	return compiled, nil
+// unevaluatedRule refuses the event. The write function cannot evaluate the
+// current rule language, and storing the event would ignore the rule.
+func unevaluatedRule(rule *rules.Rule) compiledRuleCheck {
+	return compiledRuleCheck{mode: ruleRejectAlways, violation: func(eventstore.Position) error {
+		return statuscode.Errorf(statuscode.Unimplemented, "the PostgreSQL backend cannot evaluate rule %q yet", rule.Name())
+	}}
 }
 
 // Codes that the write function returns for outcomes other than a stale

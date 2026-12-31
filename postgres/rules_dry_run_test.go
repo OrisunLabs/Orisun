@@ -73,19 +73,19 @@ func TestPostgresDryRunMatchesCommitPath(t *testing.T) {
 	db, _, getter := newExecutionTest(t)
 	values := []string{`1`, `"1"`, `11`, `"1:1"`, `""`, `true`, `"true"`, `1.0`, `100`, `"100.0"`, `null`, `{"a":1}`, `"é"`, `"\u00e9"`}
 	for i, definition := range []string{
-		`{"rule":"r","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_if":[{"__eventType":"A"}]}`,
-		`{"rule":"r","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_unless":[{"__eventType":"B"}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"A"]}}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}]},"require":[{"$equal":[{"$latest":"found.__eventType"},"B"]}]}`,
 		// No literals: every event can matter.
-		`{"rule":"r","on":"A","latest":[{"x":{"$event":"x"}}],"reject_if":[{"y":{"$event":"y"}},{"y":"1"}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.y"},{"$event":"y"}]},{"$equal":[{"$latest":"found.y"},"1"]}]}}]}`,
 		// One stored field compared with two references.
-		`{"rule":"r","on":"B","latest":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}],"reject_unless":[{"x":{"$event":"y"}}]}`,
+		`{"rule":"r","on":"B","latest":{"found":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}]},"require":[{"$equal":[{"$latest":"found.x"},{"$event":"y"}]}]}`,
 		// Several references, where joined values could be confused.
-		`{"rule":"r","on":"A","latest":[{"x":{"$event":"x"},"y":{"$event":"y"}}],"reject_if":[{"__eventType":"B"},{"__eventType":"C"}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"x":{"$event":"x"},"y":{"$event":"y"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.__eventType"},"B"]},{"$equal":[{"$latest":"found.__eventType"},"C"]}]}}]}`,
 		// Rule events carry an "on" field, but only the second rule names their type.
-		`{"rule":"r","on":"A","latest":[{"on":"A"},{"x":{"$event":"x"}}],"reject_if":[{"on":"A"},{"x":"1"}]}`,
-		`{"rule":"r","on":"A","latest":[{"__eventType":"$RuleDefined","on":"A"},{"x":{"$event":"x"}}],"reject_if":[{"on":"A"},{"x":"1"}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"on":"A"},{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.on"},"A"]},{"$equal":[{"$latest":"found.x"},"1"]}]}}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"$RuleDefined","on":"A"},{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.on"},"A"]},{"$equal":[{"$latest":"found.x"},"1"]}]}}]}`,
 		// Literals only.
-		`{"rule":"r","on":"C","latest":[{"x":1},{"y":true}],"reject_if":[{"__eventType":"A"}]}`,
+		`{"rule":"r","on":"C","latest":{"found":[{"x":1},{"y":true}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"A"]}}]}`,
 	} {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			clearTestEvents(t, db)
@@ -202,12 +202,12 @@ func TestPostgresIndexAdviceMatchesWork(t *testing.T) {
 				require.Equal(t, [][]orisun.BoundaryIndexField{advised}, missing)
 			}
 
-			rule, err := rules.Parse(usernameRule)
-			require.NoError(t, err)
-			bound, err := rule.Bind(`{"username":"user-3-7"}`)
-			require.NoError(t, err)
-			criteria, err := compileRuleCriteria(bound.Latest())
-			require.NoError(t, err)
+			var criteria []compiledCriterion
+			for _, eventType := range []string{"UserRegistered", "UserDeregistered"} {
+				criterion, err := compileCriterion(map[string]any{"__eventType": eventType, "username": "user-3-7"})
+				require.NoError(t, err)
+				criteria = append(criteria, criterion)
+			}
 			// Count pages: PostgreSQL also lists a condition on an index that it
 			// walks from end to end.
 			var pages int

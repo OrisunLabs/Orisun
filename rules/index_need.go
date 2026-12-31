@@ -24,19 +24,11 @@ type IndexNeed struct {
 // IndexNeeds lists the lookups that need more than the event-type index.
 func (r *Rule) IndexNeeds() []IndexNeed {
 	var needs []IndexNeed
-	for _, terms := range r.latest {
-		if need, ok := terms.indexNeed(); ok {
-			needs = append(needs, need)
-		}
-	}
-	for _, terms := range r.outcomes {
-		// An outcome that keeps its context's references searches only the events
-		// that the context's own index already isolates.
-		isolated := slices.ContainsFunc(r.latest, func(context pattern) bool {
-			return context.hasReference() && !slices.ContainsFunc(context, func(t term) bool { return !slices.Contains(terms, t) })
-		})
-		if need, ok := terms.indexNeed(); ok && !isolated {
-			needs = append(needs, need)
+	for _, l := range r.latest {
+		for _, terms := range l.patterns {
+			if need, ok := terms.indexNeed(); ok {
+				needs = append(needs, need)
+			}
 		}
 	}
 	return needs
@@ -59,10 +51,6 @@ func (r *Rule) MissingIndexes(narrowedBy func(orisun.ReadCriterion) ([]string, e
 		}
 	}
 	return missing, nil
-}
-
-func (p pattern) hasReference() bool {
-	return slices.ContainsFunc(p, func(t term) bool { return t.fromEvent })
 }
 
 func (p pattern) indexNeed() (IndexNeed, bool) {

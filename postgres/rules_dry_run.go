@@ -44,7 +44,7 @@ func (s *PostgresGetEvents) dryRun(ctx context.Context, schema, boundary string,
 	if err != nil {
 		return rules.DryRunResult{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, query, run.Rule().On())
+	rows, err := s.db.QueryContext(ctx, query, run.Rule().On(), run.NeedsAllData())
 	if err != nil {
 		return rules.DryRunResult{}, err
 	}
@@ -100,7 +100,7 @@ func dryRunQuery(table string, run *rules.DryRun) (string, error) {
 		where = strings.Join(alternatives, " OR ")
 	}
 	var query strings.Builder
-	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN event_type = $1 THEN data::TEXT END")
+	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN $2 OR event_type = $1 THEN data::TEXT END")
 	for _, key := range run.Keys() {
 		scalar, _, _ := row.field(key)
 		query.WriteString(", " + scalar)

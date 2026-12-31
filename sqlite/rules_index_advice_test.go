@@ -24,12 +24,12 @@ func TestFollowingIndexAdviceSettlesIt(t *testing.T) {
 	}{
 		"one index serves both event types": {usernameRule, [][]eventstore.BoundaryIndexField{textFields("username", "__eventType")}},
 		"event type alone": {
-			`{"rule":"r","on":"A","latest":[{"__eventType":"A"},{"__eventType":"B"}],"reject_if":[{"__eventType":"A"}]}`, nil},
+			`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"A"},{"__eventType":"B"}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"A"]}}]}`, nil},
 		"several lookups": {
-			`{"rule":"r","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"},"y":{"$event":"y"}},{"z":{"$event":"z"}}],"reject_if":[{"done":true}]}`,
+			`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"A","x":{"$event":"x"},"y":{"$event":"y"}},{"z":{"$event":"z"}}]},"require":[{"$not":{"$equal":[{"$latest":"found.done"},true]}}]}`,
 			[][]eventstore.BoundaryIndexField{textFields("x", "y", "__eventType"), textFields("z")}},
-		"outcome literal": {
-			`{"rule":"r","on":"A","latest":[{"__eventType":"B"}],"reject_if":[{"status":"open"}]}`,
+		"literal": {
+			`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"B","status":"open"}]},"require":[{"$equal":[{"$latest":"found.x"},1]}]}`,
 			[][]eventstore.BoundaryIndexField{textFields("status", "__eventType")}},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -20,6 +20,10 @@ type DryRunResult struct {
 	Rejected int
 	// Violations holds the earliest rejected events, up to the requested limit.
 	Violations []Violation
+	// UnseenFields lists fields that the rule reads but that no judged event, or
+	// none of the events found for it, has. A name may be misspelled: a missing
+	// field equals nothing, so a $not around it always holds.
+	UnseenFields []string
 	// MissingIndexes lists the fields of each index that the rule needs and the
 	// boundary lacks. Without them, enabling the rule makes saves scan history
 	// while they hold the write lock. The storage backend fills it in.
@@ -40,12 +44,19 @@ type Violation struct {
 // found by the values it binds. The pass needs no index, and its memory grows
 // with the number of distinct values.
 type DryRun struct {
-	rule     *Rule
-	keys     []string
-	latest   []replayPattern
-	outcomes []replayPattern
-	limit    int
-	result   DryRunResult
+	rule    *Rule
+	keys    []string
+	latest  map[string]*replayLookup
+	reads   []fieldRead
+	allData bool
+	limit   int
+	result  DryRunResult
+}
+
+// replayLookup is a lookup with the history that can answer it.
+type replayLookup struct {
+	fields   []string // that expressions read from the found event
+	patterns []replayPattern
 }
 
 // replayPattern records the latest event for each combination of values that
@@ -53,14 +64,22 @@ type DryRun struct {
 type replayPattern struct {
 	terms  pattern
 	keys   []int // index of each term's key in DryRun.keys
-	latest map[string]orisun.Position
+	latest map[string]*record
+}
+
+// fieldRead tracks whether a field that an expression reads was ever present.
+type fieldRead struct {
+	lookup, field string // lookup is empty for the judged event
+	possible      bool   // some event could have had the field
+	seen          bool
 }
 
 // DryRunEvent is one stored event. Events must arrive in position order.
 type DryRunEvent struct {
 	Position  orisun.Position
 	EventType string
-	// Data is required only for events of type Rule.On.
+	// Data is required for events of type Rule.On, and for all events if
+	// NeedsAllData.
 	Data string
 	// Values aligns with DryRun.Keys.
 	Values []DryRunValue
@@ -84,8 +103,30 @@ func NewDryRun(definition string, limit int) (*DryRun, error) {
 		return nil, statuscode.New(statuscode.InvalidArgument, err.Error())
 	}
 	run := &DryRun{rule: rule, limit: limit}
-	run.latest = run.prepare(rule.latest)
-	run.outcomes = run.prepare(rule.outcomes)
+	run.latest = make(map[string]*replayLookup, len(rule.latest))
+	for _, l := range rule.latest {
+		run.latest[l.name] = &replayLookup{patterns: run.prepare(l.patterns)}
+	}
+	note := func(e expression) error {
+		read := fieldRead{lookup: e.lookup, field: e.field}
+		if e.field == "" || slices.Contains(run.reads, read) ||
+			(e.operator == eventReference && slices.ContainsFunc(rule.compute, func(c computation) bool { return c.field == e.field })) {
+			return nil
+		}
+		run.reads = append(run.reads, read)
+		if e.operator == latestReference {
+			l := run.latest[e.lookup]
+			l.fields = append(l.fields, e.field)
+			run.allData = run.allData || e.field != eventTypeKey
+		}
+		return nil
+	}
+	for _, c := range rule.compute {
+		_ = c.value.visit(note)
+	}
+	for _, condition := range rule.require {
+		_ = condition.visit(note)
+	}
 	return run, nil
 }
 
@@ -95,7 +136,7 @@ func (d *DryRun) Rule() *Rule { return d.rule }
 func (d *DryRun) prepare(patterns []pattern) []replayPattern {
 	prepared := make([]replayPattern, len(patterns))
 	for i, terms := range patterns {
-		prepared[i] = replayPattern{terms: terms, keys: make([]int, len(terms)), latest: make(map[string]orisun.Position)}
+		prepared[i] = replayPattern{terms: terms, keys: make([]int, len(terms)), latest: make(map[string]*record)}
 		for j, t := range terms {
 			index := slices.Index(d.keys, t.key)
 			if index < 0 {
@@ -111,21 +152,27 @@ func (d *DryRun) prepare(patterns []pattern) []replayPattern {
 // Keys lists the fields that Observe needs from every event.
 func (d *DryRun) Keys() []string { return d.keys }
 
+// NeedsAllData reports whether the rule reads fields of the events it finds, and
+// so whether Observe needs the data of every event.
+func (d *DryRun) NeedsAllData() bool { return d.allData }
+
 // Criteria selects every event that can affect the result. Nil selects all
 // events, including system events.
 func (d *DryRun) Criteria() []orisun.ReadCriterion {
 	criteria := []orisun.ReadCriterion{{Tags: []orisun.ReadTag{{Key: eventTypeKey, Value: d.rule.on}}}}
-	for _, terms := range d.rule.latest {
-		var criterion orisun.ReadCriterion
-		for _, t := range terms {
-			if !t.fromEvent {
-				criterion.Tags = append(criterion.Tags, orisun.ReadTag{Key: t.key, Value: t.value})
+	for _, l := range d.rule.latest {
+		for _, terms := range l.patterns {
+			var criterion orisun.ReadCriterion
+			for _, t := range terms {
+				if !t.fromEvent {
+					criterion.Tags = append(criterion.Tags, orisun.ReadTag{Key: t.key, Value: t.value})
+				}
 			}
+			if len(criterion.Tags) == 0 {
+				return nil
+			}
+			criteria = append(criteria, criterion)
 		}
-		if len(criterion.Tags) == 0 {
-			return nil
-		}
-		criteria = append(criteria, criterion)
 	}
 	return criteria
 }
@@ -134,7 +181,7 @@ func (d *DryRun) Criteria() []orisun.ReadCriterion {
 func (d *DryRun) Observe(event DryRunEvent) error {
 	if event.EventType == d.rule.on {
 		d.result.Evaluated++
-		if err := d.judge(event.Data); err != nil {
+		if err := d.judge(event); err != nil {
 			if statuscode.CodeOf(err) != statuscode.FailedPrecondition {
 				return err
 			}
@@ -145,39 +192,90 @@ func (d *DryRun) Observe(event DryRunEvent) error {
 		}
 	}
 	system := orisun.IsSystemEventType(event.EventType)
-	for _, patterns := range [][]replayPattern{d.latest, d.outcomes} {
-		for _, p := range patterns {
+	for _, l := range d.latest {
+		var found *record
+		for _, p := range l.patterns {
 			if system && !p.requiresEventType() {
 				continue
 			}
-			if key, ok := p.storedKey(event.Values); ok {
-				p.latest[key] = event.Position
+			key, ok := p.storedKey(event.Values)
+			if !ok {
+				continue
 			}
+			if found == nil {
+				var err error
+				if found, err = l.record(event, d.allData); err != nil {
+					return err
+				}
+			}
+			p.latest[key] = found
 		}
 	}
 	return nil
 }
 
-// Result returns the outcome for the events observed so far.
-func (d *DryRun) Result() DryRunResult { return d.result }
+// record keeps only what expressions can read, because a dry run holds one
+// record for every distinct value in history.
+func (l *replayLookup) record(event DryRunEvent, readsData bool) (*record, error) {
+	if !readsData {
+		return newRecord(event.Position, event.EventType, "")
+	}
+	full, err := newRecord(event.Position, event.EventType, event.Data)
+	if err != nil {
+		return nil, err
+	}
+	kept := &record{position: full.position, members: make(map[string]string, len(l.fields))}
+	for _, field := range l.fields {
+		if value, ok := full.members[field]; ok {
+			kept.members[field] = strings.Clone(value)
+		}
+	}
+	return kept, nil
+}
 
-func (d *DryRun) judge(data string) error {
-	fields, err := d.rule.referencedFields(data)
+// Result returns the outcome for the events observed so far.
+func (d *DryRun) Result() DryRunResult {
+	result := d.result
+	for _, read := range d.reads {
+		if read.possible && !read.seen {
+			name := read.field
+			if read.lookup != "" {
+				name = read.lookup + "." + name
+			}
+			result.UnseenFields = append(result.UnseenFields, name)
+		}
+	}
+	return result
+}
+
+func (d *DryRun) judge(event DryRunEvent) error {
+	judged, err := newRecord(event.Position, event.EventType, event.Data)
 	if err != nil {
 		return err
 	}
-	lookup := func(patterns []replayPattern) func() (orisun.Position, error) {
-		return func() (orisun.Position, error) {
-			latest := orisun.NotExistsPosition()
-			for _, p := range patterns {
-				if position, ok := p.latest[p.boundKey(fields)]; ok && position.PreparePosition > latest.PreparePosition {
-					latest = position
-				}
+	d.track("", judged)
+	_, err = judge([]*Rule{d.rule}, event.EventType, event.Data, func(l *lookup, fields map[string]string) (*record, error) {
+		var latest *record
+		for _, p := range d.latest[l.name].patterns {
+			if found := p.latest[p.boundKey(fields)]; found != nil && (latest == nil || found.position.PreparePosition > latest.position.PreparePosition) {
+				latest = found
 			}
-			return latest, nil
+		}
+		if latest != nil {
+			d.track(l.name, latest)
+		}
+		return latest, nil
+	})
+	return err
+}
+
+func (d *DryRun) track(lookup string, found *record) {
+	for i := range d.reads {
+		if read := &d.reads[i]; read.lookup == lookup {
+			_, present := found.members[read.field]
+			read.possible, read.seen = true, read.seen || present
 		}
 	}
-	return d.rule.evaluate(lookup(d.latest), lookup(d.outcomes))
 }
 
 // requiresEventType reports whether the bound criterion names an event type,

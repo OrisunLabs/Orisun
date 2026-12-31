@@ -39,7 +39,7 @@ func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition s
 
 	values := make([]rules.DryRunValue, len(run.Keys()))
 	err = sqlitex.ExecuteTransient(conn, query, &sqlitex.ExecOptions{
-		Args: []any{run.Rule().On()},
+		Args: []any{run.Rule().On(), run.NeedsAllData()},
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			for i := range values {
 				column := dryRunFixedColumns + i
@@ -79,7 +79,7 @@ func dryRunQuery(run *rules.DryRun) (string, error) {
 		}
 	}
 	var query strings.Builder
-	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN event_type = ?1 THEN data END")
+	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN ?2 OR event_type = ?1 THEN data END")
 	for _, key := range run.Keys() {
 		query.WriteString(", " + sqliteJSONScalarTextExpr(key))
 	}

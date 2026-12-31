@@ -557,8 +557,8 @@ func TestE2E_SQLite_RuleRejectsRawSave(t *testing.T) {
 	ctx := context.Background()
 	const registered = `{"username":"ada"}`
 	require.NoError(t, saveOnceActive(suite, ctx, boundary, "$RuleDefined", `{"rule":"username-registered-once","on":"UserRegistered",
-		"latest":[{"__eventType":"UserRegistered","username":{"$event":"username"}}],
-		"reject_if":[{"__eventType":"UserRegistered"}]}`))
+ "latest":{"found":[{"__eventType":"UserRegistered","username":{"$event":"username"}}]},
+ "require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"UserRegistered"]}}]}`))
 	require.NoError(t, saveOnceActive(suite, ctx, boundary, "UserRegistered", registered))
 	err := saveOnceActive(suite, ctx, boundary, "UserRegistered", registered)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err), "%v", err)

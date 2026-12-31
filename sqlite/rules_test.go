@@ -15,9 +15,9 @@ import (
 )
 
 const usernameRule = `{"rule":"username-registered-once","on":"UserRegistered",
- "latest":[{"__eventType":"UserRegistered","username":{"$event":"username"}},
-           {"__eventType":"UserDeregistered","username":{"$event":"username"}}],
- "reject_if":[{"__eventType":"UserRegistered"}]}`
+ "latest":{"found":[{"__eventType":"UserRegistered","username":{"$event":"username"}},
+   {"__eventType":"UserDeregistered","username":{"$event":"username"}}]},
+ "require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"UserRegistered"]}}]}`
 
 func ruleEvent(eventType, data string) eventstore.PreparedEvent {
 	return eventstore.PreparedEvent{EventType: eventType, DataJSON: data, MetadataJSON: "{}"}
@@ -148,7 +148,7 @@ func TestRulesSurviveRestartAndReplacement(t *testing.T) {
 	h.pool.activeRules = nil // the state of a newly opened boundary
 	h.violates(h.save(registered("ada")))
 
-	h.accept(defineRule(`{"rule":"username-registered-once","on":"Other","latest":[{"a":"1"}],"reject_if":[{"b":"2"}]}`))
+	h.accept(defineRule(`{"rule":"username-registered-once","on":"Other","latest":{"found":[{"a":"1"}]},"require":[{"$not":{"$equal":[{"$latest":"found.b"},"2"]}}]}`))
 	h.accept(registered("ada"))
 	h.pool.activeRules = nil
 	h.accept(registered("ada"))
@@ -210,8 +210,8 @@ func TestStaleObservationPrecedesRule(t *testing.T) {
 func TestRuleProtectsRule(t *testing.T) {
 	h := newRuleHarness(t)
 	h.accept(defineRule(usernameRule), defineRule(`{"rule":"permanent","on":"$RuleRetired",
-		"latest":[{"__eventType":"$RuleDefined","rule":{"$event":"rule"}}],
-		"reject_if":[{"rule":"username-registered-once"},{"rule":"permanent"}]}`))
+ "latest":{"found":[{"__eventType":"$RuleDefined","rule":{"$event":"rule"}}]},
+ "require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.rule"},"username-registered-once"]},{"$equal":[{"$latest":"found.rule"},"permanent"]}]}}]}`))
 	for _, name := range []string{"username-registered-once", "permanent"} {
 		err := h.save(ruleEvent(rules.RetiredEventType, fmt.Sprintf(`{"rule":%q}`, name)))
 		require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(err), "%v", err)
@@ -309,8 +309,8 @@ func BenchmarkSqlite_Rules(b *testing.B) {
 				flush(users(10_000))
 				for i := range count {
 					flush([]eventstore.PreparedEvent{defineRule(fmt.Sprintf(`{"rule":"r%d","on":"UserRegistered",
-						"latest":[{"__eventType":"UserRegistered","username":{"$event":"username"}}],
-						"reject_if":[{"__eventType":"UserRegistered"}]}`, i))})
+ "latest":{"found":[{"__eventType":"UserRegistered","username":{"$event":"username"}}]},
+ "require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"UserRegistered"]}}]}`, i))})
 				}
 				b.ResetTimer()
 				for range b.N {

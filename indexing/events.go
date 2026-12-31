@@ -191,31 +191,31 @@ var transitions = []struct {
 // index event. They make "an index is never defined twice" a law of the log,
 // which holds for every writer.
 func Rules() (orisun.PreparedEventBatch, error) {
-	type criterion = map[string]any
-	var latest []criterion
+	type object = map[string]any
+	var latest []object
 	for _, eventType := range eventTypes {
-		latest = append(latest, criterion{orisun.EventTypeKey: eventType, "index": map[string]string{"$event": "index"}})
+		latest = append(latest, object{orisun.EventTypeKey: eventType, "index": object{"$event": "index"}})
 	}
 	var batch orisun.PreparedEventBatch
 	for _, transition := range transitions {
-		definition := map[string]any{"rule": transition.rule, "on": transition.on, "latest": latest}
-		// Rejecting what may not come before also accepts an index with no
+		// Forbidding what may not come before also accepts an index with no
 		// events; requiring what must come before does not.
-		clause, listed := "reject_unless", transition.after
-		if transition.on == orisun.IndexDefinedEventType {
-			clause, listed = "reject_if", nil
-			for _, eventType := range eventTypes {
-				if !slices.Contains(transition.after, eventType) {
-					listed = append(listed, eventType)
-				}
+		first := transition.on == orisun.IndexDefinedEventType
+		var isListed []object
+		for _, eventType := range eventTypes {
+			if slices.Contains(transition.after, eventType) != first {
+				isListed = append(isListed, object{"$equal": []any{object{"$latest": "index." + orisun.EventTypeKey}, eventType}})
 			}
 		}
-		var outcomes []criterion
-		for _, eventType := range listed {
-			outcomes = append(outcomes, criterion{orisun.EventTypeKey: eventType})
+		condition := object{"$any": isListed}
+		if first {
+			condition = object{"$not": condition}
 		}
-		definition[clause] = outcomes
-		event, err := prepare(rules.DefinedEventType, definition)
+		event, err := prepare(rules.DefinedEventType, object{
+			"rule": transition.rule, "on": transition.on,
+			"latest":  object{"index": latest},
+			"require": []object{condition},
+		})
 		if err != nil {
 			return nil, err
 		}

@@ -9,7 +9,7 @@ import (
 
 func TestSet(t *testing.T) {
 	define := func(name, on string) Change {
-		change, err := ParseChange(DefinedEventType, fmt.Sprintf(`{"rule":%q,"on":%q,"latest":[{"a":"1"}],"reject_if":[{"b":"2"}]}`, name, on))
+		change, err := ParseChange(DefinedEventType, fmt.Sprintf(`{"rule":%q,"on":%q,"latest":{"found":[{"a":"1"}]},"require":[{"$not":{"$equal":[{"$latest":"found.b"},"2"]}}]}`, name, on))
 		require.NoError(t, err)
 		return change
 	}

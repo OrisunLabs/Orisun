@@ -1,14 +1,15 @@
 // Package rules defines the language in which a boundary states its own laws.
 //
-// A rule is the data of a $RuleDefined event. It makes the same kind of
-// statement as a CCC observation, about the latest event matching a query, but
-// the log supplies it instead of the caller. The package owns the language only:
-// storage backends look up positions and decide when rules run.
+// A rule is the data of a $RuleDefined event. It says what is true about events
+// of one type: which earlier events matter (latest), which fields follow from
+// them (compute), and what must hold (require). The package owns the language
+// only: storage backends look up events and decide when rules run.
 package rules
 
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -28,17 +29,30 @@ const (
 	// eventReference marks a value taken from the event being saved, as in
 	// {"$event": "username"}.
 	eventReference = "$event"
+	// latestReference marks a value taken from a found event, as in
+	// {"$latest": "course.capacity"}.
+	latestReference = "$latest"
 )
 
 // Rule is a parsed, immutable rule. It is safe for concurrent use.
 type Rule struct {
+	name    string
+	on      string
+	latest  []lookup
+	compute []computation
+	require []expression
+}
+
+// lookup finds the latest event matching any of its patterns.
+type lookup struct {
 	name     string
-	on       string
-	rejectIf bool
-	latest   []pattern
-	// outcomes holds every combination of a latest criterion and an outcome
-	// criterion that one event could satisfy.
-	outcomes []pattern
+	patterns []pattern
+}
+
+// computation fills one field of the event being saved.
+type computation struct {
+	field string
+	value expression
 }
 
 // pattern is a conjunction of equalities with at most one term per key.
@@ -64,7 +78,7 @@ func Parse(data string) (*Rule, error) {
 		return nil, errors.New("rule is not valid JSON")
 	}
 	rule := &Rule{}
-	var rejectIf, rejectUnless []pattern
+	var compute, require string
 	err := visitObject(data, func(key, value string) (err error) {
 		switch key {
 		case "rule":
@@ -72,11 +86,12 @@ func Parse(data string) (*Rule, error) {
 		case "on":
 			rule.on, err = parseName(value)
 		case "latest":
-			rule.latest, err = parsePatterns(value)
-		case "reject_if":
-			rejectIf, err = parsePatterns(value)
-		case "reject_unless":
-			rejectUnless, err = parsePatterns(value)
+			rule.latest, err = parseLookups(value)
+		// Expressions refer to lookups, which can be written after them.
+		case "compute":
+			compute = value
+		case "require":
+			require = value
 		default:
 			return fmt.Errorf("unknown field %q", key)
 		}
@@ -85,65 +100,168 @@ func Parse(data string) (*Rule, error) {
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("invalid rule: %w", err)
-	}
-	switch {
-	case rule.name == "":
-		return nil, errors.New("invalid rule: rule is required")
-	case rule.on == "":
-		return nil, errors.New("invalid rule: on is required")
-	case rule.latest == nil:
-		return nil, errors.New("invalid rule: latest is required")
-	case (rejectIf == nil) == (rejectUnless == nil):
-		return nil, errors.New("invalid rule: exactly one of reject_if and reject_unless is required")
-	}
-	rule.rejectIf = rejectIf != nil
-	for _, context := range rule.latest {
-		for _, outcome := range append(rejectIf, rejectUnless...) {
-			if combined, ok := combine(context, outcome); ok {
-				rule.outcomes = append(rule.outcomes, combined)
-			}
+	if err == nil && compute != "" {
+		if rule.compute, err = parseCompute(compute); err != nil {
+			err = fmt.Errorf("compute: %w", err)
 		}
 	}
-	if rule.rejectIf && len(rule.outcomes) == 0 {
-		return nil, errors.New("invalid rule: no event matching latest can satisfy reject_if")
+	if err == nil && require != "" {
+		if rule.require, err = parseRequire(require); err != nil {
+			err = fmt.Errorf("require: %w", err)
+		}
+	}
+	if err == nil {
+		err = rule.validate()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("invalid rule: %w", err)
 	}
 	return rule, nil
 }
 
-// combine joins two conjunctions. It reports false when their literals
-// contradict, because no event can then satisfy both.
-func combine(a, b pattern) (pattern, bool) {
-	combined := append(pattern(nil), a...)
-next:
-	for _, added := range b {
-		for _, existing := range a {
-			if existing.key != added.key {
-				continue
-			}
-			if existing == added {
-				continue next
-			}
-			if !existing.fromEvent && !added.fromEvent {
-				return nil, false
+func (r *Rule) validate() error {
+	switch {
+	case r.name == "":
+		return errors.New("rule is required")
+	case r.on == "":
+		return errors.New("on is required")
+	case len(r.compute) == 0 && len(r.require) == 0:
+		return errors.New("compute or require is required")
+	case len(r.compute) > 0 && orisun.IsSystemEventType(r.on):
+		// Orisun reads these events strictly, and before rules judge them.
+		return fmt.Errorf("compute cannot change %s events", r.on)
+	}
+	computed := func(field string) bool {
+		return slices.ContainsFunc(r.compute, func(c computation) bool { return c.field == field })
+	}
+	for _, l := range r.latest {
+		for _, p := range l.patterns {
+			for _, t := range p {
+				if t.fromEvent && computed(t.value) {
+					return fmt.Errorf("latest: %q uses field %q, which this rule computes from what it finds", l.name, t.value)
+				}
 			}
 		}
-		combined = append(combined, added)
 	}
-	return combined, true
+	used := make(map[string]bool)
+	check := func(e expression) error {
+		if e.operator != latestReference {
+			return nil
+		}
+		if !slices.ContainsFunc(r.latest, func(l lookup) bool { return l.name == e.lookup }) {
+			return fmt.Errorf("%s names unknown lookup %q", latestReference, e.lookup)
+		}
+		used[e.lookup] = true
+		return nil
+	}
+	for _, c := range r.compute {
+		err := c.value.visit(func(e expression) error {
+			if e.operator == eventReference && computed(e.field) {
+				return fmt.Errorf("compute: %q depends on computed field %q", c.field, e.field)
+			}
+			return check(e)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	for _, condition := range r.require {
+		if err := condition.visit(check); err != nil {
+			return err
+		}
+	}
+	for _, l := range r.latest {
+		if !used[l.name] {
+			return fmt.Errorf("latest: %q is never used", l.name)
+		}
+	}
+	return nil
 }
 
-func parsePatterns(raw string) ([]pattern, error) {
+func parseLookups(raw string) ([]lookup, error) {
+	var lookups []lookup
+	err := visitObject(raw, func(name, value string) error {
+		if name == "" || strings.Contains(name, ".") {
+			return fmt.Errorf("name %q must not be empty or contain a dot", name)
+		}
+		patterns, err := parsePatterns(value)
+		if err != nil {
+			return fmt.Errorf("%q: %w", name, err)
+		}
+		lookups = append(lookups, lookup{name: name, patterns: patterns})
+		return nil
+	})
+	if err == nil && len(lookups) == 0 {
+		err = errors.New("must name at least one lookup")
+	}
+	return lookups, err
+}
+
+func parseCompute(raw string) ([]computation, error) {
+	var computations []computation
+	err := visitObject(raw, func(field, value string) error {
+		if err := validateField(field); err != nil {
+			return err
+		}
+		parsed, err := parseExpression(value, 0)
+		if err == nil && parsed.isCondition() {
+			err = errors.New("must be a value, not a condition")
+		}
+		if err != nil {
+			return fmt.Errorf("field %q: %w", field, err)
+		}
+		computations = append(computations, computation{field: field, value: parsed})
+		return nil
+	})
+	if err == nil && len(computations) == 0 {
+		err = errors.New("must name at least one field")
+	}
+	return computations, err
+}
+
+func parseRequire(raw string) ([]expression, error) {
+	items, err := parseArray(raw)
+	if err != nil {
+		return nil, err
+	}
+	conditions := make([]expression, len(items))
+	for i, item := range items {
+		if conditions[i], err = parseExpression(string(item), 0); err == nil && !conditions[i].isCondition() {
+			err = errors.New("must be a condition")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("requirement %d: %w", i+1, err)
+		}
+	}
+	return conditions, nil
+}
+
+// validateField refuses names that application data cannot hold.
+func validateField(field string) error {
+	if eventdata.IsReservedKey(field) {
+		return fmt.Errorf("field %q is reserved", field)
+	}
+	return orisun.ValidateTag(field, "", "")
+}
+
+func parseArray(raw string) ([]json.RawMessage, error) {
 	var items []json.RawMessage
 	if !strings.HasPrefix(raw, "[") {
-		return nil, errors.New("must be an array of criteria")
+		return nil, errors.New("must be an array")
 	}
 	if err := json.Unmarshal([]byte(raw), &items); err != nil {
 		return nil, err
 	}
 	if len(items) == 0 {
-		return nil, errors.New("must contain at least one criterion")
+		return nil, errors.New("must not be empty")
+	}
+	return items, nil
+}
+
+func parsePatterns(raw string) ([]pattern, error) {
+	items, err := parseArray(raw)
+	if err != nil {
+		return nil, err
 	}
 	patterns := make([]pattern, len(items))
 	for i, item := range items {

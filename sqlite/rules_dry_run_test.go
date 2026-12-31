@@ -67,19 +67,19 @@ func TestDryRunErrors(t *testing.T) {
 // the commit path's own verdict, taken just before each event was stored.
 func TestDryRunMatchesCommitPath(t *testing.T) {
 	definitions := []string{
-		`{"rule":"r","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_if":[{"__eventType":"A"}]}`,
-		`{"rule":"r","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_unless":[{"__eventType":"B"}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"A"]}}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}]},"require":[{"$equal":[{"$latest":"found.__eventType"},"B"]}]}`,
 		// No literals: every event can matter.
-		`{"rule":"r","on":"A","latest":[{"x":{"$event":"x"}}],"reject_if":[{"y":{"$event":"y"}},{"y":"1"}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.y"},{"$event":"y"}]},{"$equal":[{"$latest":"found.y"},"1"]}]}}]}`,
 		// One stored field compared with two references.
-		`{"rule":"r","on":"B","latest":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}],"reject_unless":[{"x":{"$event":"y"}}]}`,
+		`{"rule":"r","on":"B","latest":{"found":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}]},"require":[{"$equal":[{"$latest":"found.x"},{"$event":"y"}]}]}`,
 		// Several references, where joined values could be confused.
-		`{"rule":"r","on":"A","latest":[{"x":{"$event":"x"},"y":{"$event":"y"}}],"reject_if":[{"__eventType":"B"},{"__eventType":"C"}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"x":{"$event":"x"},"y":{"$event":"y"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.__eventType"},"B"]},{"$equal":[{"$latest":"found.__eventType"},"C"]}]}}]}`,
 		// Rule events carry an "on" field, but only the second rule names their type.
-		`{"rule":"r","on":"A","latest":[{"on":"Z"},{"x":{"$event":"x"}}],"reject_if":[{"on":"Z"},{"x":"1"}]}`,
-		`{"rule":"r","on":"A","latest":[{"__eventType":"$RuleDefined","on":"Z"},{"x":{"$event":"x"}}],"reject_if":[{"on":"Z"},{"x":"1"}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"on":"Z"},{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.on"},"Z"]},{"$equal":[{"$latest":"found.x"},"1"]}]}}]}`,
+		`{"rule":"r","on":"A","latest":{"found":[{"__eventType":"$RuleDefined","on":"Z"},{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.on"},"Z"]},{"$equal":[{"$latest":"found.x"},"1"]}]}}]}`,
 		// Literals only.
-		`{"rule":"r","on":"C","latest":[{"x":1},{"y":true}],"reject_if":[{"__eventType":"A"}]}`,
+		`{"rule":"r","on":"C","latest":{"found":[{"x":1},{"y":true}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"A"]}}]}`,
 	}
 	values := []string{`1`, `"1"`, `11`, `"1:1"`, `""`, `true`, `"true"`, `1.0`, `1e2`, `100`, `"100.0"`, `null`, `{"a":1}`, `"é"`, `"\u00e9"`}
 	for i, definition := range definitions {
@@ -107,12 +107,12 @@ func TestDryRunMatchesCommitPath(t *testing.T) {
 				}
 				event := ruleEvent([]string{"A", "B", "C"}[rng.Intn(3)], "{"+data+"}")
 				if rng.Intn(20) == 0 {
-					event = defineRule(`{"rule":"idle","on":"Z","latest":[{"a":"1"}],"reject_if":[{"b":"2"}]}`)
+					event = defineRule(`{"rule":"idle","on":"Z","latest":{"found":[{"a":"1"}]},"require":[{"$not":{"$equal":[{"$latest":"found.b"},"2"]}}]}`)
 				}
 				row := prepareEventRow(event)
 				conn, err := h.pool.Write.Take(t.Context())
 				require.NoError(t, err)
-				verdict := checkRules(conn, active, &row)
+				_, verdict := applyRules(conn, active, &row)
 				h.pool.Write.Put(conn)
 				if len(active.For(event.EventType)) > 0 {
 					want.Evaluated++
@@ -129,7 +129,7 @@ func TestDryRunMatchesCommitPath(t *testing.T) {
 			require.Positive(t, want.Rejected)
 			require.Less(t, want.Rejected, want.Evaluated)
 			got := h.dryRun(definition, 1000)
-			got.MissingIndexes = nil // covered by the index advice tests
+			got.MissingIndexes, got.UnseenFields = nil, nil // covered elsewhere
 			require.Equal(t, want, got)
 		})
 	}

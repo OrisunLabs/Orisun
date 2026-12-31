@@ -31,22 +31,28 @@ func loadActiveRules(conn *sqlite.Conn) (*rules.Set, error) {
 	return (*rules.Set)(nil).With(changes...), nil
 }
 
-// checkRules evaluates the rules for one event against the writer's current
-// state: history, earlier accepted requests, and earlier events of this save.
-func checkRules(conn *sqlite.Conn, active *rules.Set, event *preparedEventRow) error {
-	for _, rule := range active.For(event.eventType) {
-		check, err := rule.Bind(event.data)
+// applyRules judges one event against the writer's current state: history,
+// earlier accepted requests, and earlier events of this save. It returns the
+// data to store, which includes every field that the rules compute.
+func applyRules(conn *sqlite.Conn, active *rules.Set, event *preparedEventRow) (string, error) {
+	return active.Judge(event.eventType, event.data, func(criteria []orisun.ReadCriterion) (*rules.FoundEvent, error) {
+		commit, prepare, err := latestCriteriaPosition(conn, criteria)
+		if err != nil || prepare < 0 {
+			return nil, err
+		}
+		found := &rules.FoundEvent{Position: orisun.Position{CommitPosition: commit, PreparePosition: prepare}}
+		err = sqlitex.Execute(conn, "SELECT event_type, data FROM orisun_es_event WHERE global_id = ?1", &sqlitex.ExecOptions{
+			Args: []any{prepare},
+			ResultFunc: func(stmt *sqlite.Stmt) error {
+				found.EventType, found.Data = stmt.ColumnText(0), stmt.ColumnText(1)
+				return nil
+			},
+		})
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("read the event a rule refers to: %w", err)
 		}
-		if err := check.Evaluate(func(criteria []orisun.ReadCriterion) (orisun.Position, error) {
-			commit, prepare, err := latestCriteriaPosition(conn, criteria)
-			return orisun.Position{CommitPosition: commit, PreparePosition: prepare}, err
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+		return found, nil
+	})
 }
 
 // ruleChangeOf parses a rule event before writer ownership. Other events have

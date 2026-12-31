@@ -18,9 +18,9 @@ import (
 )
 
 const usernameRule = `{"rule":"username-registered-once","on":"UserRegistered",
- "latest":[{"__eventType":"UserRegistered","username":{"$event":"username"}},
-           {"__eventType":"UserDeregistered","username":{"$event":"username"}}],
- "reject_if":[{"__eventType":"UserRegistered"}]}`
+ "latest":{"found":[{"__eventType":"UserRegistered","username":{"$event":"username"}},
+   {"__eventType":"UserDeregistered","username":{"$event":"username"}}]},
+ "require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"UserRegistered"]}}]}`
 
 const retireUsernameRule = `{"rule":"username-registered-once"}`
 
@@ -86,6 +86,7 @@ func TestPostgresRulesWithinOneFlush(t *testing.T) {
 type memoryLog []struct {
 	position orisun.Position
 	fields   map[string]any
+	data     string
 }
 
 func (l memoryLog) latest(criteria []orisun.ReadCriterion) (orisun.Position, error) {
@@ -106,18 +107,28 @@ func (l memoryLog) latest(criteria []orisun.ReadCriterion) (orisun.Position, err
 	return orisun.NotExistsPosition(), nil
 }
 
+func (l memoryLog) find(criteria []orisun.ReadCriterion) (*rules.FoundEvent, error) {
+	latest, err := l.latest(criteria)
+	for _, event := range l {
+		if err == nil && event.position == latest {
+			return &rules.FoundEvent{Position: latest, EventType: event.fields["__eventType"].(string), Data: event.data}, nil
+		}
+	}
+	return nil, err
+}
+
 func TestPostgresRulesMatchSerialModel(t *testing.T) {
 	_, saver, _ := newExecutionTest(t)
 	definitions := []string{
-		`{"rule":"once","on":"A","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_if":[{"__eventType":"A"}]}`,
-		`{"rule":"after","on":"B","latest":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}],"reject_unless":[{"__eventType":"A"}]}`,
-		`{"rule":"any","on":"C","latest":[{"x":{"$event":"x"}}],"reject_if":[{"y":{"$event":"y"}},{"y":"1"}]}`,
-		`{"rule":"cross","on":"C","latest":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}],"reject_unless":[{"x":{"$event":"y"}},{"__eventType":"A"}]}`,
+		`{"rule":"once","on":"A","latest":{"found":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"A"]}}]}`,
+		`{"rule":"after","on":"B","latest":{"found":[{"__eventType":"A","x":{"$event":"x"}},{"__eventType":"B","x":{"$event":"x"}}]},"require":[{"$equal":[{"$latest":"found.__eventType"},"A"]}]}`,
+		`{"rule":"any","on":"C","latest":{"found":[{"x":{"$event":"x"}}]},"require":[{"$not":{"$any":[{"$equal":[{"$latest":"found.y"},{"$event":"y"}]},{"$equal":[{"$latest":"found.y"},"1"]}]}}]}`,
+		`{"rule":"cross","on":"C","latest":{"found":[{"x":{"$event":"x"}},{"y":{"$event":"x"}}]},"require":[{"$any":[{"$equal":[{"$latest":"found.x"},{"$event":"y"}]},{"$equal":[{"$latest":"found.__eventType"},"A"]}]}]}`,
 		// Rule events carry an "on" field, but only the second rule names their type.
-		`{"rule":"unnamed","on":"A","latest":[{"on":"B"}],"reject_if":[{"on":"B"}]}`,
-		`{"rule":"named","on":"D","latest":[{"__eventType":"$RuleDefined","on":"B"}],"reject_if":[{"on":"B"}]}`,
+		`{"rule":"unnamed","on":"A","latest":{"found":[{"on":"B"}]},"require":[{"$not":{"$equal":[{"$latest":"found.on"},"B"]}}]}`,
+		`{"rule":"named","on":"D","latest":{"found":[{"__eventType":"$RuleDefined","on":"B"}]},"require":[{"$not":{"$equal":[{"$latest":"found.on"},"B"]}}]}`,
 		// Replaces an earlier rule of the same name.
-		`{"rule":"once","on":"B","latest":[{"y":{"$event":"y"}}],"reject_if":[{"__eventType":"C"}]}`,
+		`{"rule":"once","on":"B","latest":{"found":[{"y":{"$event":"y"}}]},"require":[{"$not":{"$equal":[{"$latest":"found.__eventType"},"C"]}}]}`,
 	}
 	values := []string{`1`, `"1"`, `11`, `true`, `"true"`, `1.0`, `null`, `"é"`, `"\u00e9"`, `"1:1"`}
 	rng := rand.New(rand.NewSource(20261231))
@@ -170,14 +181,10 @@ func TestPostgresRulesMatchSerialModel(t *testing.T) {
 			candidate, changes := log[:len(log):len(log)], []rules.Change(nil)
 			commit := next + int64(len(request.events))
 			for i, event := range request.events {
-				for _, rule := range active.For(event.EventType) {
-					if failure == nil {
-						check, err := rule.Bind(event.DataJSON)
-						if err == nil {
-							err = check.Evaluate(candidate.latest)
-						}
-						failure = err
-					}
+				if failure == nil {
+					_, failure = active.Judge(event.EventType, event.DataJSON, func(criteria []orisun.ReadCriterion) (*rules.FoundEvent, error) {
+						return candidate.find(criteria)
+					})
 				}
 				if rules.IsRuleEvent(event.EventType) {
 					change, err := rules.ParseChange(event.EventType, event.DataJSON)
@@ -192,7 +199,8 @@ func TestPostgresRulesMatchSerialModel(t *testing.T) {
 				candidate = append(candidate, struct {
 					position orisun.Position
 					fields   map[string]any
-				}{orisun.Position{CommitPosition: commit, PreparePosition: next + int64(i)}, fields})
+					data     string
+				}{orisun.Position{CommitPosition: commit, PreparePosition: next + int64(i)}, fields, event.DataJSON})
 			}
 			if failure == nil {
 				log, next = candidate, commit

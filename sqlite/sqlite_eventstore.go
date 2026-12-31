@@ -430,7 +430,8 @@ func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, tra
 		if event.err != nil {
 			return event.err
 		}
-		if err := checkRules(conn, active, event); err != nil {
+		data, err := applyRules(conn, active, event)
+		if err != nil {
 			return err
 		}
 		stmt.BindInt64(1, firstID+int64(i))
@@ -439,7 +440,7 @@ func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, tra
 		stmt.BindText(4, event.eventType)
 		stmt.BindText(5, dateCreated)
 		stmt.BindText(6, event.metadata)
-		stmt.BindText(7, event.data)
+		stmt.BindText(7, data)
 		if _, err := stmt.Step(); err != nil {
 			return err
 		}
