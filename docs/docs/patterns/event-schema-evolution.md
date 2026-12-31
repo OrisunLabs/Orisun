@@ -121,7 +121,7 @@ if (data.get("version") == null || ((Number) data.get("version")).intValue() == 
 Upcasting happens in application code, not at the API. With `grpcurl` you only see the raw stored shapes:
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d '{"boundary":"orders","query":{"criteria":[{"tags":[{"key":"__eventType","value":"PaymentCaptured"}]}]},"count":100,"direction":"ASC"}' \
+grpcurl -plaintext -d '{"boundary":"orders","query":{"criteria":[{"tags":[{"key":"__eventType","value":"PaymentCaptured"}]}]},"count":100,"direction":"ASC"}' \
   localhost:5005 orisun.EventStore/GetEvents
 ```
 

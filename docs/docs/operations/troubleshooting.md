@@ -22,13 +22,9 @@ If `grpcurl localhost:5005 list` fails, check:
 - `ORISUN_GRPC_PORT`
 - container port mappings
 - `ORISUN_GRPC_ENABLE_REFLECTION`
-- authentication headers
-
-Use the default Basic auth header for examples:
 
 ```bash
-AUTH='Authorization: Basic YWRtaW46Y2hhbmdlaXQ='
-grpcurl -plaintext -H "$AUTH" localhost:5005 list
+grpcurl -plaintext localhost:5005 list
 ```
 
 ## Boundary Not Found
@@ -37,8 +33,8 @@ Requests to unknown or not-yet-installed boundaries are rejected. Query the
 catalog first:
 
 ```bash
-grpcurl -plaintext -H "$AUTH" localhost:5005 orisun.Admin/ListBoundaries
-grpcurl -plaintext -H "$AUTH" \
+grpcurl -plaintext localhost:5005 orisun.Admin/ListBoundaries
+grpcurl -plaintext \
   -d '{"name":"orders"}' \
   localhost:5005 orisun.Admin/GetBoundary
 ```

@@ -9,7 +9,7 @@ import TabItem from '@theme/TabItem';
 
 This tutorial builds a small account ledger and walks through the core Orisun workflow: save events, scope a consistency check with a query, handle a concurrency conflict, index the query field, and subscribe a projector to live updates.
 
-Start a server with [Getting Started](./getting-started) before continuing. The examples below use the default `admin:changeit` credentials and the `accounts` boundary.
+Start a server with [Getting Started](./getting-started) before continuing. The examples below use the `accounts` boundary.
 
 ## The scenario
 
@@ -22,7 +22,6 @@ the server starts:
 
 ```bash
 grpcurl -plaintext \
-  -H 'Authorization: Basic YWRtaW46Y2hhbmdlaXQ=' \
   -d '{"name":"accounts","description":"ledger","placement":{"backend":"postgres","namespace":"public"}}' \
   localhost:5005 orisun.Admin/CreateBoundary
 ```
@@ -39,7 +38,7 @@ ORISUN_PG_ADMIN_SCHEMA=admin
 
 ## Connect
 
-Pick your client once; every step below follows that choice. See [EventStore API](./api/eventstore#connect-and-authenticate) for full connection options.
+Pick your client once; every step below follows that choice. See [EventStore API](./api/eventstore#connect) for full connection options.
 
 <Tabs groupId="client-lang">
   <TabItem value="go" label="Go" default>
@@ -55,7 +54,6 @@ import (
 
 client, err := orisun.New(
 	"localhost:5005",
-	orisun.WithCredentials("admin", "changeit"),
 	orisun.WithInsecure(),
 )
 if err != nil {
@@ -75,8 +73,6 @@ import { EventStoreClient } from '@orisun/eventstore-client';
 const client = new EventStoreClient({
   host: 'localhost',
   port: 5005,
-  username: 'admin',
-  password: 'changeit',
 });
 ```
 
@@ -90,7 +86,6 @@ import com.orisun.eventstore.Eventstore;
 
 try (OrisunClient client = OrisunClient.newBuilder()
     .withServer("localhost", 5005)
-    .withBasicAuth("admin", "changeit")
     .build()) {
   // steps below run inside this block
 }
@@ -99,9 +94,7 @@ try (OrisunClient client = OrisunClient.newBuilder()
   </TabItem>
   <TabItem value="grpcurl" label="grpcurl">
 
-```bash
-AUTH='Authorization: Basic YWRtaW46Y2hhbmdlaXQ='
-```
+No setup is needed; each step below is a complete `grpcurl` command.
 
   </TabItem>
 </Tabs>
@@ -189,7 +182,7 @@ client.saveEventsV2(Eventstore.SaveEventsV2Request.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
 {
   "boundary": "accounts",
   "consistency": [{
@@ -322,7 +315,7 @@ Eventstore.GetLatestByCriteriaResponse latest = client.getLatestByCriteria(lates
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/GetLatestByCriteria <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/GetLatestByCriteria <<EOF
 {
   "boundary": "accounts",
   "criteria": [
@@ -470,7 +463,7 @@ client.saveEventsV2(Eventstore.SaveEventsV2Request.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
 {
   "boundary": "accounts",
   "consistency": [{
@@ -656,7 +649,7 @@ client.createIndex(Eventstore.CreateIndexRequest.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
 {
   "boundary": "accounts",
   "name": "account_root",
@@ -670,7 +663,7 @@ grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CreateIndex 
 }
 EOF
 
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
 {
   "boundary": "accounts",
   "name": "account_scope",
@@ -760,7 +753,7 @@ EventSubscription sub = client.subscribeToEvents(
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CatchUpSubscribeToEvents <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CatchUpSubscribeToEvents <<EOF
 {
   "subscriber_name": "balance-projector",
   "boundary": "accounts",

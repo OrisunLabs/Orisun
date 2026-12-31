@@ -47,7 +47,7 @@ SQLite is a complete single-node implementation, not a development-only fallback
 - JSON criteria queries
 - the same CCC save semantics as PostgreSQL
 
-SQLite creates one event-log database file and one metadata database file per boundary in `ORISUN_SQLITE_DIR`. `{boundary}_metadata.db` stores projector checkpoints, admin users, count caches for that boundary. Keeping derived operational state out of the boundary event files prevents projector writes from contending with the event writer.
+SQLite creates one event-log database file and one metadata database file per boundary in `ORISUN_SQLITE_DIR`. `{boundary}_metadata.db` stores projector checkpoints and count caches for that boundary. Keeping derived operational state out of the boundary event files prevents projector writes from contending with the event writer.
 
 ```bash
 ORISUN_BACKEND=sqlite

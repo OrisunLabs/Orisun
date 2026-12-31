@@ -31,7 +31,7 @@ func TestWriteContextContract(t *testing.T) {
 	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM public.test_boundary_orisun_es_write").Scan(&count))
 	require.Equal(t, 3, count)
 	// Re-running initialization preserves stored evidence.
-	require.NoError(t, RunDbScripts(db, "test_boundary", "public", false, t.Context()))
+	require.NoError(t, RunDbScripts(db, "test_boundary", "public", t.Context()))
 	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM public.test_boundary_orisun_es_write").Scan(&count))
 	require.Equal(t, 3, count)
 }
@@ -46,7 +46,7 @@ func TestWriteContextSQLGroupCommit(t *testing.T) {
 	for _, mode := range []string{"unconditional", "checked"} {
 		t.Run(mode, func(t *testing.T) {
 			boundary := "write_" + mode
-			require.NoError(t, RunDbScripts(db, boundary, "public", false, t.Context()))
+			require.NoError(t, RunDbScripts(db, boundary, "public", t.Context()))
 			payloads := make([]postgresBatchPayload, 3)
 			checks := make([][]orisun.ConsistencyCheck, 3)
 			for i := range payloads {

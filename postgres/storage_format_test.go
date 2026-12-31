@@ -29,7 +29,7 @@ func TestBoundaryStorageRejectsOlderFormatsWithoutConversion(t *testing.T) {
 				_, err = db.Exec("CREATE TABLE public." + boundary + "_orisun_schema_version(id INTEGER PRIMARY KEY,version INTEGER); INSERT INTO public." + boundary + "_orisun_schema_version VALUES (1," + fmt.Sprint(version) + ")")
 				require.NoError(t, err)
 			}
-			require.ErrorContains(t, RunDbScripts(db, boundary, "public", false, t.Context()), "unsupported")
+			require.ErrorContains(t, RunDbScripts(db, boundary, "public", t.Context()), "unsupported")
 			var data string
 			require.NoError(t, db.QueryRow("SELECT data::TEXT FROM "+table).Scan(&data))
 			require.JSONEq(t, `{"original":true}`, data)
@@ -118,7 +118,7 @@ func TestBoundaryStorageUpgradesEnvelopeColumns(t *testing.T) {
 			require.Equal(t, before, unchanged)
 
 			for range 2 {
-				require.NoError(t, RunDbScripts(db, boundary, "public", false, t.Context()))
+				require.NoError(t, RunDbScripts(db, boundary, "public", t.Context()))
 			}
 			require.NoError(t, db.QueryRow("SELECT version FROM "+table("_orisun_schema_version")).Scan(&stored))
 			require.Equal(t, boundarySchemaVersion, stored)
@@ -248,7 +248,7 @@ func TestBoundaryStorageUpgradeRefusesUnrepresentableDocuments(t *testing.T) {
 			}
 			var before string
 			require.NoError(t, db.QueryRow("SELECT jsonb_agg(data ORDER BY global_id)::TEXT FROM public."+boundary+"_orisun_es_event").Scan(&before))
-			require.ErrorContains(t, RunDbScripts(db, boundary, "public", false, t.Context()), tc.message)
+			require.ErrorContains(t, RunDbScripts(db, boundary, "public", t.Context()), tc.message)
 			var after string
 			require.NoError(t, db.QueryRow("SELECT jsonb_agg(data ORDER BY global_id)::TEXT FROM public."+boundary+"_orisun_es_event").Scan(&after))
 			require.Equal(t, before, after)
@@ -274,7 +274,7 @@ func TestBoundaryStorageUpgradesLongBoundaryNames(t *testing.T) {
 			// The index API refuses physical names over 63 bytes.
 			_, err := db.Exec("DROP INDEX public." + boundary + "_created_accounts_idx; DELETE FROM public." + boundary + "_orisun_boundary_index_metadata WHERE name = 'created_accounts'")
 			require.NoError(t, err)
-			require.NoError(t, RunDbScripts(db, boundary, "public", false, t.Context()))
+			require.NoError(t, RunDbScripts(db, boundary, "public", t.Context()))
 			var retired int
 			require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM pg_indexes WHERE tablename = left($1, 63) AND (indexdef LIKE '%pg_xact_id%' OR indexdef LIKE '%transaction_id%' AND indexname NOT LIKE '%custom%')", boundary+"_orisun_es_event").Scan(&retired))
 			require.Zero(t, retired)
@@ -297,7 +297,7 @@ func TestBoundaryStorageUpgradeSkipsInvalidIndexes(t *testing.T) {
 	_, err = db.Exec(`CREATE INDEX CONCURRENTLY invalid_index_amount_idx ON public.invalid_index_orisun_es_event (((data->>'account')::numeric), transaction_id DESC, global_id DESC)`)
 	require.Error(t, err)
 
-	require.NoError(t, RunDbScripts(db, "invalid_index", "public", false, t.Context()))
+	require.NoError(t, RunDbScripts(db, "invalid_index", "public", t.Context()))
 	var exists bool
 	require.NoError(t, db.QueryRow("SELECT to_regclass('public.invalid_index_amount_idx') IS NOT NULL").Scan(&exists))
 	require.False(t, exists)
@@ -331,7 +331,7 @@ func TestBoundaryStorageUpgradeNeverReusesPositions(t *testing.T) {
 			_, err := db.Exec(strings.ReplaceAll(tc.setup, "B_", boundary+"_"))
 			require.NoError(t, err)
 			for range 2 {
-				require.NoError(t, RunDbScripts(db, boundary, "public", false, t.Context()))
+				require.NoError(t, RunDbScripts(db, boundary, "public", t.Context()))
 			}
 			saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{boundary: {Boundary: boundary, Schema: "public"}})
 			defer saver.close()

@@ -19,39 +19,23 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Admin_CreateBoundary_FullMethodName             = "/orisun.Admin/CreateBoundary"
-	Admin_ListBoundaries_FullMethodName             = "/orisun.Admin/ListBoundaries"
-	Admin_GetBoundary_FullMethodName                = "/orisun.Admin/GetBoundary"
-	Admin_CreateUser_FullMethodName                 = "/orisun.Admin/CreateUser"
-	Admin_DeleteUser_FullMethodName                 = "/orisun.Admin/DeleteUser"
-	Admin_ChangePassword_FullMethodName             = "/orisun.Admin/ChangePassword"
-	Admin_SetUserBoundaryPermissions_FullMethodName = "/orisun.Admin/SetUserBoundaryPermissions"
-	Admin_ListUsers_FullMethodName                  = "/orisun.Admin/ListUsers"
-	Admin_ValidateCredentials_FullMethodName        = "/orisun.Admin/ValidateCredentials"
-	Admin_GetUserCount_FullMethodName               = "/orisun.Admin/GetUserCount"
-	Admin_GetEventCount_FullMethodName              = "/orisun.Admin/GetEventCount"
+	Admin_CreateBoundary_FullMethodName = "/orisun.Admin/CreateBoundary"
+	Admin_ListBoundaries_FullMethodName = "/orisun.Admin/ListBoundaries"
+	Admin_GetBoundary_FullMethodName    = "/orisun.Admin/GetBoundary"
+	Admin_GetEventCount_FullMethodName  = "/orisun.Admin/GetEventCount"
 )
 
 // AdminClient is the client API for Admin service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Admin service provides user management and administrative operations
+// Admin service manages the boundary catalog and reports operational counts
 type AdminClient interface {
 	// Boundary Management
 	CreateBoundary(ctx context.Context, in *CreateBoundaryRequest, opts ...grpc.CallOption) (*CreateBoundaryResponse, error)
 	ListBoundaries(ctx context.Context, in *ListBoundariesRequest, opts ...grpc.CallOption) (*ListBoundariesResponse, error)
 	GetBoundary(ctx context.Context, in *GetBoundaryRequest, opts ...grpc.CallOption) (*GetBoundaryResponse, error)
-	// User Management
-	CreateUser(ctx context.Context, in *CreateUserRequest, opts ...grpc.CallOption) (*CreateUserResponse, error)
-	DeleteUser(ctx context.Context, in *DeleteUserRequest, opts ...grpc.CallOption) (*DeleteUserResponse, error)
-	ChangePassword(ctx context.Context, in *ChangePasswordRequest, opts ...grpc.CallOption) (*ChangePasswordResponse, error)
-	SetUserBoundaryPermissions(ctx context.Context, in *SetUserBoundaryPermissionsRequest, opts ...grpc.CallOption) (*SetUserBoundaryPermissionsResponse, error)
-	ListUsers(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error)
-	// Authentication
-	ValidateCredentials(ctx context.Context, in *ValidateCredentialsRequest, opts ...grpc.CallOption) (*ValidateCredentialsResponse, error)
 	// Statistics
-	GetUserCount(ctx context.Context, in *GetUserCountRequest, opts ...grpc.CallOption) (*GetUserCountResponse, error)
 	GetEventCount(ctx context.Context, in *GetEventCountRequest, opts ...grpc.CallOption) (*GetEventCountResponse, error)
 }
 
@@ -93,76 +77,6 @@ func (c *adminClient) GetBoundary(ctx context.Context, in *GetBoundaryRequest, o
 	return out, nil
 }
 
-func (c *adminClient) CreateUser(ctx context.Context, in *CreateUserRequest, opts ...grpc.CallOption) (*CreateUserResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CreateUserResponse)
-	err := c.cc.Invoke(ctx, Admin_CreateUser_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *adminClient) DeleteUser(ctx context.Context, in *DeleteUserRequest, opts ...grpc.CallOption) (*DeleteUserResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(DeleteUserResponse)
-	err := c.cc.Invoke(ctx, Admin_DeleteUser_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *adminClient) ChangePassword(ctx context.Context, in *ChangePasswordRequest, opts ...grpc.CallOption) (*ChangePasswordResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ChangePasswordResponse)
-	err := c.cc.Invoke(ctx, Admin_ChangePassword_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *adminClient) SetUserBoundaryPermissions(ctx context.Context, in *SetUserBoundaryPermissionsRequest, opts ...grpc.CallOption) (*SetUserBoundaryPermissionsResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SetUserBoundaryPermissionsResponse)
-	err := c.cc.Invoke(ctx, Admin_SetUserBoundaryPermissions_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *adminClient) ListUsers(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ListUsersResponse)
-	err := c.cc.Invoke(ctx, Admin_ListUsers_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *adminClient) ValidateCredentials(ctx context.Context, in *ValidateCredentialsRequest, opts ...grpc.CallOption) (*ValidateCredentialsResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ValidateCredentialsResponse)
-	err := c.cc.Invoke(ctx, Admin_ValidateCredentials_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *adminClient) GetUserCount(ctx context.Context, in *GetUserCountRequest, opts ...grpc.CallOption) (*GetUserCountResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(GetUserCountResponse)
-	err := c.cc.Invoke(ctx, Admin_GetUserCount_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *adminClient) GetEventCount(ctx context.Context, in *GetEventCountRequest, opts ...grpc.CallOption) (*GetEventCountResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetEventCountResponse)
@@ -177,22 +91,13 @@ func (c *adminClient) GetEventCount(ctx context.Context, in *GetEventCountReques
 // All implementations must embed UnimplementedAdminServer
 // for forward compatibility.
 //
-// Admin service provides user management and administrative operations
+// Admin service manages the boundary catalog and reports operational counts
 type AdminServer interface {
 	// Boundary Management
 	CreateBoundary(context.Context, *CreateBoundaryRequest) (*CreateBoundaryResponse, error)
 	ListBoundaries(context.Context, *ListBoundariesRequest) (*ListBoundariesResponse, error)
 	GetBoundary(context.Context, *GetBoundaryRequest) (*GetBoundaryResponse, error)
-	// User Management
-	CreateUser(context.Context, *CreateUserRequest) (*CreateUserResponse, error)
-	DeleteUser(context.Context, *DeleteUserRequest) (*DeleteUserResponse, error)
-	ChangePassword(context.Context, *ChangePasswordRequest) (*ChangePasswordResponse, error)
-	SetUserBoundaryPermissions(context.Context, *SetUserBoundaryPermissionsRequest) (*SetUserBoundaryPermissionsResponse, error)
-	ListUsers(context.Context, *ListUsersRequest) (*ListUsersResponse, error)
-	// Authentication
-	ValidateCredentials(context.Context, *ValidateCredentialsRequest) (*ValidateCredentialsResponse, error)
 	// Statistics
-	GetUserCount(context.Context, *GetUserCountRequest) (*GetUserCountResponse, error)
 	GetEventCount(context.Context, *GetEventCountRequest) (*GetEventCountResponse, error)
 	mustEmbedUnimplementedAdminServer()
 }
@@ -212,27 +117,6 @@ func (UnimplementedAdminServer) ListBoundaries(context.Context, *ListBoundariesR
 }
 func (UnimplementedAdminServer) GetBoundary(context.Context, *GetBoundaryRequest) (*GetBoundaryResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetBoundary not implemented")
-}
-func (UnimplementedAdminServer) CreateUser(context.Context, *CreateUserRequest) (*CreateUserResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method CreateUser not implemented")
-}
-func (UnimplementedAdminServer) DeleteUser(context.Context, *DeleteUserRequest) (*DeleteUserResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method DeleteUser not implemented")
-}
-func (UnimplementedAdminServer) ChangePassword(context.Context, *ChangePasswordRequest) (*ChangePasswordResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ChangePassword not implemented")
-}
-func (UnimplementedAdminServer) SetUserBoundaryPermissions(context.Context, *SetUserBoundaryPermissionsRequest) (*SetUserBoundaryPermissionsResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SetUserBoundaryPermissions not implemented")
-}
-func (UnimplementedAdminServer) ListUsers(context.Context, *ListUsersRequest) (*ListUsersResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ListUsers not implemented")
-}
-func (UnimplementedAdminServer) ValidateCredentials(context.Context, *ValidateCredentialsRequest) (*ValidateCredentialsResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ValidateCredentials not implemented")
-}
-func (UnimplementedAdminServer) GetUserCount(context.Context, *GetUserCountRequest) (*GetUserCountResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetUserCount not implemented")
 }
 func (UnimplementedAdminServer) GetEventCount(context.Context, *GetEventCountRequest) (*GetEventCountResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetEventCount not implemented")
@@ -312,132 +196,6 @@ func _Admin_GetBoundary_Handler(srv interface{}, ctx context.Context, dec func(i
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Admin_CreateUser_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CreateUserRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AdminServer).CreateUser(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Admin_CreateUser_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AdminServer).CreateUser(ctx, req.(*CreateUserRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Admin_DeleteUser_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(DeleteUserRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AdminServer).DeleteUser(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Admin_DeleteUser_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AdminServer).DeleteUser(ctx, req.(*DeleteUserRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Admin_ChangePassword_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ChangePasswordRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AdminServer).ChangePassword(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Admin_ChangePassword_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AdminServer).ChangePassword(ctx, req.(*ChangePasswordRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Admin_SetUserBoundaryPermissions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SetUserBoundaryPermissionsRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AdminServer).SetUserBoundaryPermissions(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Admin_SetUserBoundaryPermissions_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AdminServer).SetUserBoundaryPermissions(ctx, req.(*SetUserBoundaryPermissionsRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Admin_ListUsers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListUsersRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AdminServer).ListUsers(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Admin_ListUsers_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AdminServer).ListUsers(ctx, req.(*ListUsersRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Admin_ValidateCredentials_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ValidateCredentialsRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AdminServer).ValidateCredentials(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Admin_ValidateCredentials_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AdminServer).ValidateCredentials(ctx, req.(*ValidateCredentialsRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Admin_GetUserCount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetUserCountRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(AdminServer).GetUserCount(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Admin_GetUserCount_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(AdminServer).GetUserCount(ctx, req.(*GetUserCountRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _Admin_GetEventCount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetEventCountRequest)
 	if err := dec(in); err != nil {
@@ -474,34 +232,6 @@ var Admin_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetBoundary",
 			Handler:    _Admin_GetBoundary_Handler,
-		},
-		{
-			MethodName: "CreateUser",
-			Handler:    _Admin_CreateUser_Handler,
-		},
-		{
-			MethodName: "DeleteUser",
-			Handler:    _Admin_DeleteUser_Handler,
-		},
-		{
-			MethodName: "ChangePassword",
-			Handler:    _Admin_ChangePassword_Handler,
-		},
-		{
-			MethodName: "SetUserBoundaryPermissions",
-			Handler:    _Admin_SetUserBoundaryPermissions_Handler,
-		},
-		{
-			MethodName: "ListUsers",
-			Handler:    _Admin_ListUsers_Handler,
-		},
-		{
-			MethodName: "ValidateCredentials",
-			Handler:    _Admin_ValidateCredentials_Handler,
-		},
-		{
-			MethodName: "GetUserCount",
-			Handler:    _Admin_GetUserCount_Handler,
 		},
 		{
 			MethodName: "GetEventCount",

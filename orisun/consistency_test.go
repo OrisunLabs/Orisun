@@ -1,28 +1,10 @@
 package orisun
 
 import (
-	"context"
 	"testing"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
-	"github.com/OrisunLabs/Orisun/logging"
 )
-
-func TestSaveEndpointsAuthorizeBeforeValidatingRequests(t *testing.T) {
-	logger, err := logging.ZapLogger("error")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := &EventStore{logger: logger}
-	ctx := context.WithValue(t.Context(), UserContextKey, User{Roles: nil})
-
-	if _, err = store.SaveEventsV2(ctx, nil); statuscode.CodeOf(err) != statuscode.PermissionDenied {
-		t.Fatalf("SaveEvents() error = %v, want permission denied", err)
-	}
-	if _, err := store.SaveEventsV2(ctx, nil); statuscode.CodeOf(err) != statuscode.PermissionDenied {
-		t.Fatalf("SaveEventsV2() error = %v, want permission denied", err)
-	}
-}
 
 func TestConsistencyChecksKeepOnePositionPerCompleteQuery(t *testing.T) {
 	position := &Position{CommitPosition: 12, PreparePosition: 9}

@@ -21,7 +21,7 @@ type PostgresBoundaryProvisioner struct {
 
 func NewPostgresBoundaryProvisioner(db *sql.DB, registry *BoundaryRegistry) *PostgresBoundaryProvisioner {
 	return newPostgresBoundaryProvisioner(registry, func(ctx context.Context, boundary, schema string) error {
-		return RunDbScripts(db, boundary, schema, false, ctx)
+		return RunDbScripts(db, boundary, schema, ctx)
 	})
 }
 

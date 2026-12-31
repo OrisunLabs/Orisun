@@ -424,7 +424,7 @@ export default function Home(): ReactNode {
                 <li>Runtime boundary creation through a durable event-backed catalog</li>
                 <li>Subscription cursors and consumer checkpoints</li>
                 <li>Ordered backend reads for catch-up and new events</li>
-                <li>gRPC, auth, indexes, telemetry, and admin APIs</li>
+                <li>gRPC, indexes, telemetry, and admin APIs</li>
               </ul>
               <aside
                 className={styles.guaranteeCarousel}

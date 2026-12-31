@@ -16,7 +16,6 @@ func TestValidateConfigSupportedBackends(t *testing.T) {
 				Admin:                     AdminConfig{Boundary: "orisun_admin"},
 				SubscriptionIdleThreshold: time.Second,
 			}
-			cfg.Auth.SessionTTL = time.Hour
 			err := validateConfig(cfg)
 			if backend == "unknown" {
 				if err == nil || !strings.Contains(err.Error(), "unknown backend type") {

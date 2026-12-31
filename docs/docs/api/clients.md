@@ -120,8 +120,6 @@ import { AdminClient, BoundaryStatus } from '@orisun/eventstore-client';
 const admin = new AdminClient({
   host: 'localhost',
   port: 5005,
-  username: 'admin',
-  password: 'changeit',
 });
 
 const {boundary: definition} = await admin.createBoundary({
@@ -174,7 +172,6 @@ import (
 func main() {
 	client, err := orisun.New(
 		"localhost:5005",
-		orisun.WithCredentials("admin", "changeit"),
 		orisun.WithInsecure(),
 	)
 	if err != nil {
@@ -276,8 +273,6 @@ import { EventStoreClient } from '@orisun/eventstore-client';
 const client = new EventStoreClient({
   host: 'localhost',
   port: 5005,
-  username: 'admin',
-  password: 'changeit',
 });
 
 const accountOpenedId = '018f2d5e-0001-7000-8000-000000000001';
@@ -362,7 +357,6 @@ import java.util.concurrent.CountDownLatch;
 
 try (OrisunClient client = OrisunClient.newBuilder()
     .withServer("localhost", 5005)
-    .withBasicAuth("admin", "changeit")
     .build()) {
 
   String accountOpenedId = "018f2d5e-0001-7000-8000-000000000001";
@@ -521,21 +515,12 @@ data. Returned data has already been stripped by the backend. See the
 [upgrade guide](../operations/upgrading-event-envelope) before upgrading an
 existing deployment. Both client save methods are supported.
 
-## Authenticating from a client
+## Client credentials
 
-Every call needs credentials. The typed clients take a username and password at
-construction and reuse the session token the server returns on later calls, so
-you only supply Basic credentials once. After changing that user's password,
-construct a new client with the new password because the server revokes the
-cached session and the existing client retains its original Basic credentials.
-
-With `grpcurl`, send HTTP Basic in the `authorization` metadata header:
-
-```bash
-grpcurl -plaintext -H 'Authorization: Basic YWRtaW46Y2hhbmdlaXQ=' localhost:5005 orisun.EventStore/Ping
-```
-
-Each authenticated response sets an `x-auth-token` header. A long-lived client can capture that token once and send it as `x-auth-token` on subsequent calls instead of re-sending Basic credentials; Orisun validates the token first and falls back to Basic. Read the full model in [Security & Authorization](../operations/security).
+Orisun does not authenticate requests, so clients need no credentials. The current
+Go, Node.js, and Java clients still accept a username and password; the server
+ignores them. Their user-management methods return `UNIMPLEMENTED`. See
+[Security](../operations/security).
 
 ## Proto Files
 
@@ -561,8 +546,8 @@ python -m grpc_tools.protoc \
 Swap the `*_out` plugins for your target language. With gRPC reflection enabled (the default), you can also explore the API live:
 
 ```bash
-grpcurl -plaintext -H "$AUTH" localhost:5005 list
-grpcurl -plaintext -H "$AUTH" localhost:5005 describe orisun.EventStore
+grpcurl -plaintext localhost:5005 list
+grpcurl -plaintext localhost:5005 describe orisun.EventStore
 ```
 
 ## Single-query saves

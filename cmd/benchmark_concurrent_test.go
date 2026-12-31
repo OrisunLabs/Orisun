@@ -33,7 +33,6 @@ const (
 
 type ConcurrentBenchmark struct {
 	client    grpcapi.EventStoreClient
-	authCtx   context.Context
 	serverCmd *exec.Cmd
 }
 
@@ -88,7 +87,7 @@ func BenchmarkConcurrentSaveEvents(b *testing.B) {
 							event := cb.createTestEvent(workerID, e)
 
 							_, err := cb.client.SaveEventsV2(
-								cb.authCtx,
+								context.Background(),
 								&grpcapi.SaveEventsV2Request{
 									Events:   []*grpcapi.EventToSave{event},
 									Boundary: testBoundary,
@@ -206,7 +205,7 @@ func BenchmarkConcurrentWithBatching(b *testing.B) {
 							event := cb.createTestEvent(workerID, e)
 
 							_, err := cb.client.SaveEventsV2(
-								cb.authCtx,
+								context.Background(),
 								&grpcapi.SaveEventsV2Request{
 									Events:   []*grpcapi.EventToSave{event},
 									Boundary: testBoundary,
@@ -326,23 +325,16 @@ func (cb *ConcurrentBenchmark) setupClient(b *testing.B) {
 
 	cb.client = grpcapi.NewEventStoreClient(conn)
 
-	// Setup authentication context - retry until admin user exists
+	// Wait until the server answers
 	for i := 0; i < 30; i++ {
 		pingResp, err := cb.client.Ping(context.Background(), &grpcapi.PingRequest{})
 		if err == nil && pingResp != nil {
-			b.Logf("Authentication successful on attempt %d", i+1)
+			b.Logf("Server ready on attempt %d", i+1)
 			break
 		}
-		b.Logf("Authentication attempt %d failed: %v, retrying...", i+1, err)
+		b.Logf("Ping attempt %d failed: %v, retrying...", i+1, err)
 		time.Sleep(time.Second)
 	}
-
-	// Create authenticated context
-	adminUser := &orisun.User{
-		Username: "admin",
-		Roles:    []orisun.Role{orisun.RoleAdmin},
-	}
-	cb.authCtx = context.WithValue(context.Background(), orisun.UserContextKey, adminUser)
 }
 
 func (cb *ConcurrentBenchmark) createTestEvent(workerID, eventID int) *grpcapi.EventToSave {

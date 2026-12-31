@@ -142,7 +142,7 @@ EventSubscription sub = client.subscribeToEvents(
 `grpcurl` opens a streaming subscription you can watch, but a real rebuild needs a program that applies and checkpoints. Use it to verify the replay starts from the beginning:
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CatchUpSubscribeToEvents <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CatchUpSubscribeToEvents <<EOF
 {
   "subscriber_name": "balance-projector-rebuild",
   "boundary": "accounts",

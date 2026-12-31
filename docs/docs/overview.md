@@ -17,7 +17,7 @@ The mechanism behind that promise is **Command Context Consistency**: commands q
 
 It stores the event log transactionally in PostgreSQL or SQLite, and delivers committed events from backend reads with Core NATS wake-ups, including
 catch-up replay and live subscriptions. Storage, consistency checks,
-notification relays, indexes, auth, and gRPC APIs ship as one deployable server.
+notification relays, indexes, and gRPC APIs ship as one deployable server.
 
 ## Guarantees
 
@@ -75,6 +75,6 @@ Use Orisun when:
 - stale context would make an otherwise valid command unsafe,
 - consistency depends on a subset of events, not always a fixed stream,
 - projectors need to recover from downtime without relying only on broker retention,
-- you want the event store, subscriptions, gRPC API, auth, indexes, and telemetry in one server.
+- you want the event store, subscriptions, gRPC API, indexes, and telemetry in one server.
 
 Choose another tool when you only need transient messaging or a general-purpose queue with no durable event-log semantics. See [Comparing Orisun](comparison.md) for how Orisun differs from Kafka, EventStoreDB, PostgreSQL `LISTEN/NOTIFY`, and NATS JetStream.

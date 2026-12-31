@@ -47,11 +47,6 @@ type AppConfig struct {
 
 	Nats NatsConfig
 	// Prod bool
-	Auth struct {
-		AdminUsername string
-		AdminPassword string
-		SessionTTL    time.Duration
-	}
 
 	Admin AdminConfig
 
@@ -214,6 +209,17 @@ func LoadConfig() (AppConfig, error) {
 		)
 	}
 
+	// Starting anyway would leave an operator who configured credentials with a
+	// server that accepts every caller.
+	for _, name := range []string{"ORISUN_ADMIN_USERNAME", "ORISUN_ADMIN_PASSWORD", "ORISUN_AUTH_SESSION_TTL"} {
+		if _, configured := os.LookupEnv(name); configured {
+			return AppConfig{}, fmt.Errorf(
+				"%s was removed: Orisun no longer has users or authenticates requests; restrict access with the network or mutual TLS, then unset it",
+				name,
+			)
+		}
+	}
+
 	viper.SetConfigType("yaml")
 
 	if err := viper.ReadConfig(bytes.NewReader(configData)); err != nil {
@@ -275,9 +281,6 @@ func validateConfig(config AppConfig) error {
 		if err := validateBoundaryName(config.Postgres.AdminSchema); err != nil {
 			return fmt.Errorf("invalid ORISUN_PG_ADMIN_SCHEMA %q: %w", config.Postgres.AdminSchema, err)
 		}
-	}
-	if config.Auth.SessionTTL <= 0 {
-		return fmt.Errorf("ORISUN_AUTH_SESSION_TTL must be greater than zero, got %s", config.Auth.SessionTTL)
 	}
 
 	if config.SubscriptionIdleThreshold <= 0 {

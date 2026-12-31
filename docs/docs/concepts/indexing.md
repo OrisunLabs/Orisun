@@ -19,16 +19,12 @@ Create indexes for fields used in:
 
 Index management is exposed on the EventStore gRPC service, not the Admin service. This matters for embedded deployments: applications can manage indexes without exposing Admin.
 
-Examples assume an authenticated client from
-[Connect and authenticate](../api/eventstore#connect-and-authenticate). The Go
+Examples assume a client from
+[Connect](../api/eventstore#connect). The Go
 examples import `github.com/oexza/orisun-client-go/eventstore`; the Node.js
 examples import `ValueType` and `ConditionCombinator` from
 `@orisun/eventstore-client`; the Java examples import
-`com.orisun.eventstore.Eventstore`. The grpcurl examples assume:
-
-```bash
-AUTH='Authorization: Basic YWRtaW46Y2hhbmdlaXQ='
-```
+`com.orisun.eventstore.Eventstore`.
 
 ## Simple Index
 
@@ -78,7 +74,7 @@ client.createIndex(Eventstore.CreateIndexRequest.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
 {
   "boundary": "orders",
   "name": "customer_id",
@@ -149,7 +145,7 @@ client.createIndex(Eventstore.CreateIndexRequest.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
 {
   "boundary": "orders",
   "name": "category_priority",
@@ -254,7 +250,7 @@ client.createIndex(Eventstore.CreateIndexRequest.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
 {
   "boundary": "orders",
   "name": "placed_customer",
@@ -316,7 +312,7 @@ client.dropIndex(Eventstore.DropIndexRequest.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" \
+grpcurl -plaintext \
   -d '{"boundary":"orders","name":"customer_id"}' \
   localhost:5005 orisun.EventStore/DropIndex
 ```
@@ -378,10 +374,10 @@ System.out.println(one.getIndex().getName() + ": " + one.getIndex().getState());
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d '{"boundary":"orders"}' \
+grpcurl -plaintext -d '{"boundary":"orders"}' \
   localhost:5005 orisun.EventStore/ListIndexes
 
-grpcurl -plaintext -H "$AUTH" \
+grpcurl -plaintext \
   -d '{"boundary":"orders","name":"customer_id"}' \
   localhost:5005 orisun.EventStore/GetIndex
 ```

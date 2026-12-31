@@ -47,7 +47,7 @@ The core difference is the consistency boundary. EventStoreDB asks you to choose
 
 Choose EventStoreDB when your domain maps cleanly to aggregate streams and you want a mature, stream-focused tool with a broad ecosystem.
 
-Choose Orisun when consistency spans a subset of events that does not map to one fixed stream, or when you want the store, delivery, auth, indexes, and API in one server.
+Choose Orisun when consistency spans a subset of events that does not map to one fixed stream, or when you want the store, delivery, indexes, and API in one server.
 
 ## Orisun vs PostgreSQL LISTEN/NOTIFY
 
@@ -73,7 +73,7 @@ Choose Orisun when:
 
 - commands read event history and commit conditionally on it,
 - consistency spans a subset of events rather than always a fixed stream,
-- you want the store, subscriptions, API, auth, indexes, and telemetry in one deployable server,
+- you want the store, subscriptions, API, indexes, and telemetry in one deployable server,
 - projectors must recover from downtime without depending only on broker retention.
 
 Reach for another tool when:

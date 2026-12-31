@@ -20,9 +20,9 @@ The EventStore service owns event operations:
 - `ListIndexes`
 - `GetIndex`
 
-## Connect and authenticate
+## Connect
 
-Every example on this page assumes an authenticated client connected to a running server. The default credentials are `admin:changeit`; change `ORISUN_ADMIN_PASSWORD` before exposing the server.
+Every example on this page assumes a client connected to a running server. Orisun does not authenticate requests; see [Security](../operations/security) before exposing the server.
 
 Pick your client once; every tabbed example below follows that choice across this page and the tutorial.
 
@@ -48,7 +48,6 @@ import (
 
 client, err := orisun.New(
 	"localhost:5005",
-	orisun.WithCredentials("admin", "changeit"),
 	orisun.WithInsecure(), // plaintext transport; use WithTransportCredentials for TLS
 )
 if err != nil {
@@ -68,8 +67,6 @@ import { EventStoreClient, ValueType } from '@orisun/eventstore-client';
 const client = new EventStoreClient({
   host: 'localhost',
   port: 5005,
-  username: 'admin',
-  password: 'changeit',
 });
 ```
 
@@ -83,7 +80,6 @@ import com.orisun.eventstore.Eventstore;
 
 try (OrisunClient client = OrisunClient.newBuilder()
     .withServer("localhost", 5005)
-    .withBasicAuth("admin", "changeit")
     .build()) {
   // use client; Eventstore.* holds the generated message types
 }
@@ -93,13 +89,7 @@ try (OrisunClient client = OrisunClient.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-AUTH='Authorization: Basic YWRtaW46Y2hhbmdlaXQ='
-```
-
-Send the header on every call:
-
-```bash
-grpcurl -plaintext -H "$AUTH" localhost:5005 orisun.EventStore/Ping
+grpcurl -plaintext localhost:5005 orisun.EventStore/Ping
 ```
 
   </TabItem>
@@ -248,7 +238,7 @@ _, err = client.SaveEventsV2(ctx, &eventstore.SaveEventsV2Request{
 For multiple independently read contexts, include multiple observations:
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
 {
   "boundary": "orders",
   "events": [{
@@ -439,7 +429,7 @@ Eventstore.WriteResult result = client.saveEventsV2(
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
 {
   "boundary": "orders",
   "events": [
@@ -554,7 +544,7 @@ client.saveEventsV2(Eventstore.SaveEventsV2Request.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
 {
   "boundary": "orders",
   "consistency": [{
@@ -679,7 +669,7 @@ Eventstore.GetEventsResponse resp = client.getEvents(
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/GetEvents <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/GetEvents <<EOF
 {
   "boundary": "orders",
   "from_position": {
@@ -751,7 +741,7 @@ Eventstore.GetEventsResponse resp = client.getEvents(
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/GetEvents <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/GetEvents <<EOF
 {
   "boundary": "orders",
   "query": {
@@ -816,7 +806,7 @@ Eventstore.GetEventsResponse resp = client.getEvents(
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/GetEvents <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/GetEvents <<EOF
 {
   "boundary": "orders",
   "from_position": {
@@ -980,7 +970,7 @@ Eventstore.GetLatestByCriteriaResponse latest = client.getLatestByCriteria(
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/GetLatestByCriteria <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/GetLatestByCriteria <<EOF
 {
   "boundary": "ledger",
   "criteria": [
@@ -1097,7 +1087,7 @@ EventSubscription sub = client.subscribeToEvents(
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CatchUpSubscribeToEvents <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CatchUpSubscribeToEvents <<EOF
 {
   "subscriber_name": "order-projector",
   "boundary": "orders",
@@ -1172,7 +1162,7 @@ client.subscribeToEvents(Eventstore.CatchUpSubscribeToEventStoreRequest.newBuild
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CatchUpSubscribeToEvents <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CatchUpSubscribeToEvents <<EOF
 {
   "subscriber_name": "placed-orders",
   "boundary": "orders",
@@ -1198,7 +1188,7 @@ EOF
 
 ## Ping
 
-`Ping` is an authenticated liveness check that takes no arguments:
+`Ping` is a liveness check that takes no arguments:
 
 <Tabs groupId="client-lang">
   <TabItem value="go" label="Go" default>
@@ -1227,7 +1217,7 @@ client.ping();
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d '{}' localhost:5005 orisun.EventStore/Ping
+grpcurl -plaintext -d '{}' localhost:5005 orisun.EventStore/Ping
 ```
 
   </TabItem>
@@ -1235,8 +1225,7 @@ grpcurl -plaintext -H "$AUTH" -d '{}' localhost:5005 orisun.EventStore/Ping
 
 ## GetServerInfo
 
-`GetServerInfo` returns information about the node that handles the call. It is
-authenticated but does not require a particular role.
+`GetServerInfo` returns information about the node that handles the call.
 
 <Tabs groupId="client-lang">
   <TabItem value="go" label="Go" default>
@@ -1271,7 +1260,7 @@ System.out.printf("node=%s version=%s backend=%s%n",
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d '{}' \
+grpcurl -plaintext -d '{}' \
   localhost:5005 orisun.EventStore/GetServerInfo
 ```
 
@@ -1346,7 +1335,7 @@ client.createIndex(Eventstore.CreateIndexRequest.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
 {
   "boundary": "orders",
   "name": "customer_id",
@@ -1399,19 +1388,16 @@ Eventstore.GetIndexResponse one = client.getIndex("orders", "customer_id");
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" -d '{"boundary":"orders"}' \
+grpcurl -plaintext -d '{"boundary":"orders"}' \
   localhost:5005 orisun.EventStore/ListIndexes
 
-grpcurl -plaintext -H "$AUTH" \
+grpcurl -plaintext \
   -d '{"boundary":"orders","name":"customer_id"}' \
   localhost:5005 orisun.EventStore/GetIndex
 ```
 
   </TabItem>
 </Tabs>
-
-`ADMIN` and `OPERATIONS` users can inspect indexes. Creating and dropping
-indexes remains restricted to `ADMIN`.
 
 ## DropIndex
 
@@ -1449,7 +1435,7 @@ client.dropIndex(Eventstore.DropIndexRequest.newBuilder()
   <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
-grpcurl -plaintext -H "$AUTH" \
+grpcurl -plaintext \
   -d '{"boundary":"orders","name":"customer_id"}' \
   localhost:5005 orisun.EventStore/DropIndex
 ```
@@ -1519,7 +1505,5 @@ The EventStore protobuf source lives at [`proto/eventstore.proto`](https://githu
 | Status | Meaning |
 | --- | --- |
 | `INVALID_ARGUMENT` | The request is malformed, uses invalid JSON, or references invalid index fields. |
-| `UNAUTHENTICATED` | Missing or invalid credentials. |
-| `PERMISSION_DENIED` | Authenticated user does not have a required role. |
 | `ALREADY_EXISTS` | One or more observations changed during `SaveEventsV2`; re-query and retry if still valid. |
 | `INTERNAL` | Storage, publishing, or unexpected server failure. |

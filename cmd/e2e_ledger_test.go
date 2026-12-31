@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
 	"sync"
@@ -62,7 +63,7 @@ type ledgerWorkloadConfig struct {
 
 func runLedgerWorkloadWithConfig(t *testing.T, suite *E2ETestSuite, cfg ledgerWorkloadConfig) {
 	t.Helper()
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 	client := suite.eventStoreClient
 	const boundary = "orisun_test_1"
 
@@ -387,7 +388,7 @@ func cmpPositions(a, b *pb.Position) int {
 func TestE2E_GetLatestByCriteria_SQLite(t *testing.T) {
 	suite := setupSQLiteE2ETest(t)
 	defer suite.teardown(t)
-	ctx := createAuthenticatedContext("admin", "changeit")
+	ctx := context.Background()
 	client := suite.eventStoreClient
 	const boundary = "orisun_test_2"
 

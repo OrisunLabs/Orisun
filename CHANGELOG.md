@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Removed
+
+- **Breaking:** users, roles, credentials, and sessions. The server no longer
+  authenticates or authorizes requests; restrict access with the network or mutual
+  TLS. It refuses to start while `ORISUN_ADMIN_USERNAME`, `ORISUN_ADMIN_PASSWORD`,
+  or `ORISUN_AUTH_SESSION_TTL` is set.
+- **Breaking:** the `CreateUser`, `DeleteUser`, `ChangePassword`,
+  `SetUserBoundaryPermissions`, `ListUsers`, `ValidateCredentials`, and
+  `GetUserCount` Admin RPCs. Existing user events and tables are left in place.
+
 ## 0.17.1 - 2026-12-27
 
 ### Fixed
