@@ -400,7 +400,9 @@ func (e *expression) missing(s *scope) error {
 		why.cause = absentResult
 	} else if found, isLookup := s.found[e.source]; isLookup {
 		why.cause = absentLookup
-		if found == nil {
+		if found == nil && s.rule.rows != nil && e.source == rowName {
+			why.reason = "there is no row yet"
+		} else if found == nil {
 			why.reason = fmt.Sprintf("no earlier event matches %q", e.source)
 		}
 	} else if s.rule.let[e.source] != nil {

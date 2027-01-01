@@ -59,7 +59,7 @@ $$;
 -- type matches them. This list must equal orisun.SystemEventTypes in Go.
 CREATE OR REPLACE FUNCTION orisun_system_event_types()
 RETURNS TEXT LANGUAGE SQL IMMUTABLE AS $$
- SELECT '''$RuleDefined'', ''$RuleRetired'', ''$FunctionDefined'', ''$FunctionRetired'', ''$TypeDefined'', ''$TypeRetired'', ''$IndexDefined'', ''$IndexReady'', ''$IndexFailed'', ''$IndexDropRequested'', ''$IndexDropped'''
+ SELECT '''$RuleDefined'', ''$RuleRetired'', ''$FunctionDefined'', ''$FunctionRetired'', ''$TypeDefined'', ''$TypeRetired'', ''$ViewDefined'', ''$ViewReady'', ''$ViewFailed'', ''$ViewRetired'', ''$IndexDefined'', ''$IndexReady'', ''$IndexFailed'', ''$IndexDropRequested'', ''$IndexDropped'''
 $$;
 
 -- The predicate for every query that names no type. The Go compiler renders it

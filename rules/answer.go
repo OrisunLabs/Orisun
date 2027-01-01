@@ -77,8 +77,16 @@ func (s *Set) Answer(requests []Request, dateCreated string, find Find) ([][]Fac
 		save.add(request, answers[i])
 	}
 	if len(changes) > 0 {
-		if err := s.With(changes...).check(); err != nil {
+		next := s.With(changes...)
+		if err := next.check(); err != nil {
 			return nil, err
+		}
+		for _, change := range changes {
+			if change.view != nil {
+				if err := next.checkView(change.view); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	return answers, nil
@@ -271,17 +279,12 @@ func (r *Rule) scope(request *record, item *group, work *work) *scope {
 func (r *Rule) run(s *scope, find finder) (run, error) {
 	result := run{rule: r, lookups: make([][]criterion, len(r.find))}
 	for i := range r.find {
-		l := &r.find[i]
-		s.found[l.name] = nil
-		criteria, err := l.bind(s)
+		criteria, err := r.find[i].bind(s)
 		if err != nil {
-			return run{}, r.violation("", fmt.Sprintf("lookup %q: %v", l.name, err))
+			return run{}, r.violation("", fmt.Sprintf("lookup %q: %v", r.find[i].name, err))
 		}
 		result.lookups[i] = criteria
-		if len(criteria) == 0 {
-			continue // it depends on a lookup that found nothing
-		}
-		if s.found[l.name], err = find(r, l, criteria); err != nil {
+		if err := r.lookUp(s, i, criteria, find); err != nil {
 			return run{}, err
 		}
 	}
@@ -311,6 +314,17 @@ func (r *Rule) run(s *scope, find finder) (run, error) {
 		result.facts = append(result.facts, Fact{EventType: r.record[i].eventType, Data: data, rule: r})
 	}
 	return result, nil
+}
+
+// lookUp answers one lookup. Without criteria it finds nothing, because it
+// depends on another that found nothing.
+func (r *Rule) lookUp(s *scope, i int, criteria []criterion, find finder) (err error) {
+	l := &r.find[i]
+	s.found[l.name] = nil
+	if len(criteria) > 0 {
+		s.found[l.name], err = find(r, l, criteria)
+	}
+	return err
 }
 
 // data works out a fact and holds it against its type. If the type declares a
@@ -417,7 +431,8 @@ type criterion struct {
 
 // bind leaves out patterns that need something an earlier lookup did not find,
 // because a missing value equals nothing. The request and its items must have the
-// fields that a lookup uses.
+// fields that a lookup uses. An event that a view applies need not: it was
+// accepted long ago, and may lack what is optional.
 func (l *lookup) bind(s *scope) ([]criterion, error) {
 	criteria := make([]criterion, 0, len(l.patterns))
 	for i, p := range l.patterns {
@@ -433,7 +448,7 @@ func (l *lookup) bind(s *scope) ([]criterion, error) {
 	return criteria, nil
 }
 
-var errFoundNothing = errors.New("an earlier lookup found nothing")
+var errFoundNothing = errors.New("there is no value to look for")
 
 // values works out what each term compares with.
 func (p pattern) values(s *scope) ([]string, error) {
@@ -444,7 +459,7 @@ func (p pattern) values(s *scope) ([]string, error) {
 			continue
 		}
 		v, err := t.value.present(s)
-		if why := (*absent)(nil); errors.As(err, &why) && t.fromLookup && why.cause != absentField {
+		if why := (*absent)(nil); errors.As(err, &why) && (s.rule.rows != nil || t.fromLookup && why.cause != absentField) {
 			return nil, errFoundNothing
 		}
 		if err != nil {

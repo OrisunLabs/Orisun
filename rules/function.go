@@ -101,24 +101,27 @@ func (e *expression) calls(visit func(name string, values int) error) error {
 	})
 }
 
+// checkCallsOf makes sure that everything one expression calls exists.
+func (s *Set) checkCallsOf(caller string, e *expression) error {
+	return e.calls(func(name string, values int) error {
+		function := s.functions[name]
+		if function == nil {
+			return statuscode.Errorf(statuscode.FailedPrecondition, "%s calls function %q, which is not defined", caller, name)
+		}
+		if len(function.of) != values {
+			return statuscode.Errorf(statuscode.FailedPrecondition, "%s calls function %q with %d values instead of %d", caller, name, values, len(function.of))
+		}
+		return nil
+	})
+}
+
 // checkCalls makes sure that every call has a function to go to, and that no
 // function can come back to itself.
 func (s *Set) checkCalls() error {
 	refuse := func(format string, args ...any) error {
 		return statuscode.Errorf(statuscode.FailedPrecondition, format, args...)
 	}
-	check := func(caller string, e *expression) error {
-		return e.calls(func(name string, values int) error {
-			function := s.functions[name]
-			if function == nil {
-				return refuse("%s calls function %q, which is not defined", caller, name)
-			}
-			if len(function.of) != values {
-				return refuse("%s calls function %q with %d values instead of %d", caller, name, values, len(function.of))
-			}
-			return nil
-		})
-	}
+	check := s.checkCallsOf
 	for _, name := range slices.Sorted(maps.Keys(s.byName)) {
 		rule := s.byName[name]
 		err := rule.visitExpressions(func(e *expression) error { return check(fmt.Sprintf("rule %q", name), e) })

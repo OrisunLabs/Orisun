@@ -125,6 +125,9 @@ func (c *OrisunServer) saveWithConsistency(
 	}, nil
 }
 
+// SetViewReader must be called before the store is used.
+func (c *OrisunServer) SetViewReader(read ViewReader) { c.eventStore.SetViewReader(read) }
+
 // Query reads matching events once, or continuously when the request follows.
 // It covers GetEvents, GetLatestByCriteria, and SubscribeToEvents.
 func (c *OrisunServer) Query(ctx context.Context, request coreeventstore.QueryRequest, handler coreeventstore.QueryHandler) error {

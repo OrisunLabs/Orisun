@@ -21,6 +21,12 @@ const (
 	TypeDefinedEventType = "$TypeDefined"
 	TypeRetiredEventType = "$TypeRetired"
 
+	// View events describe a boundary's views. See package views.
+	ViewDefinedEventType = "$ViewDefined"
+	ViewReadyEventType   = "$ViewReady"
+	ViewFailedEventType  = "$ViewFailed"
+	ViewRetiredEventType = "$ViewRetired"
+
 	// Index events describe a boundary's indexes. See package indexing.
 	IndexDefinedEventType       = "$IndexDefined"
 	IndexReadyEventType         = "$IndexReady"
@@ -37,6 +43,7 @@ const (
 var systemEventTypes = []string{
 	RuleDefinedEventType, RuleRetiredEventType, FunctionDefinedEventType, FunctionRetiredEventType,
 	TypeDefinedEventType, TypeRetiredEventType,
+	ViewDefinedEventType, ViewReadyEventType, ViewFailedEventType, ViewRetiredEventType,
 	IndexDefinedEventType, IndexReadyEventType, IndexFailedEventType, IndexDropRequestedEventType, IndexDroppedEventType,
 }
 

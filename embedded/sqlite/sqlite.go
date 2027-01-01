@@ -17,6 +17,7 @@ import (
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
 	sqlitebackend "github.com/OrisunLabs/Orisun/sqlite"
+	"github.com/OrisunLabs/Orisun/views"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
@@ -28,6 +29,7 @@ type Store struct {
 
 	indexManager     orisun.BoundaryIndexManager
 	indexControllers *indexing.Controllers
+	viewControllers  *views.Controllers
 	dryRunRule       rules.DryRunner
 	storageClosed    <-chan struct{}
 	adminBoundary    string
@@ -146,6 +148,9 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	}
 	indexControllers := indexing.StartControllers(runCtx, runtime.SaveEvents, runtime.GetEvents, runtime.Indexes, runtime.LockProvider, store.SubscribeToEvents, logger)
 	indexControllers.StartBoundary(config.Admin.Boundary)
+	viewControllers := views.StartControllers(runCtx, runtime.Views, runtime.SaveEvents, runtime.GetEvents, runtime.LockProvider, store.SubscribeToEvents, logger)
+	viewControllers.StartBoundary(config.Admin.Boundary)
+	store.SetViewReader(views.NewReader(runtime.Views, runtime.GetEvents).Query)
 	provisionBoundary := func(provisionCtx context.Context, definition boundarymodel.Definition) error {
 		return runtime.ProvisionBoundary(provisionCtx, definition)
 	}
@@ -171,6 +176,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 				return err
 			}
 			indexControllers.StartBoundary(boundary)
+			viewControllers.StartBoundary(boundary)
 			return nil
 		},
 	)
@@ -184,6 +190,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	if err != nil {
 		cancel()
 		indexControllers.Stop()
+		viewControllers.Stop()
 		notificationManager.Stop()
 		natsRuntime.Close()
 		return nil, fmt.Errorf("bootstrap admin boundary catalog: %w", err)
@@ -206,6 +213,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	if err := runtimeSubscriber.Replay(runCtx); err != nil {
 		cancel()
 		indexControllers.Stop()
+		viewControllers.Stop()
 		notificationManager.Stop()
 		natsRuntime.Close()
 		return nil, fmt.Errorf("replay boundary catalog into embedded SQLite runtime: %w", err)
@@ -224,6 +232,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		OrisunServer:     store,
 		indexManager:     indexing.NewManager(runtime.SaveEvents, runtime.GetEvents, runtime.Indexes),
 		indexControllers: indexControllers,
+		viewControllers:  viewControllers,
 		dryRunRule:       runtime.DryRunRule,
 		storageClosed:    runtime.Closed,
 		adminBoundary:    config.Admin.Boundary,
@@ -325,6 +334,9 @@ func (s *Store) Close() {
 		s.cancel()
 		if s.indexControllers != nil {
 			s.indexControllers.Stop()
+		}
+		if s.viewControllers != nil {
+			s.viewControllers.Stop()
 		}
 		if s.notifications != nil {
 			s.notifications.Stop()

@@ -29,6 +29,7 @@ type EventStore struct {
 	getEventsFn               EventsRetriever
 	lockProvider              LockProvider
 	indexManager              BoundaryIndexManager
+	viewReader                ViewReader
 	logger                    logging.Logger
 	subscriptionIdleThreshold time.Duration
 	metrics                   atomic.Pointer[eventStoreMetrics]

@@ -22,6 +22,7 @@ import (
 	"github.com/OrisunLabs/Orisun/logging"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
+	"github.com/OrisunLabs/Orisun/views"
 	"github.com/goccy/go-json"
 	"github.com/google/uuid"
 
@@ -1079,6 +1080,7 @@ type DatabaseRuntime struct {
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
 	DryRunRule        rules.DryRunner
 	Indexes           indexing.Physical
+	Views             views.Storage
 	// Closed is closed once the runtime's context has ended and every file is
 	// closed. Only then can another runtime open the same directory.
 	Closed <-chan struct{}
@@ -1167,6 +1169,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	admin := newSqliteAdminDBWithRegistry(registry, adminCfg.Boundary, logger)
 	provisioner := NewSqliteBoundaryProvisioner(sqliteCfg, adminCfg, registry, saver)
 
+	viewStorage := newViewStorage(sqliteCfg, registry)
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -1174,6 +1177,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		// Stop the group-commit workers before the pools close so no flush
 		// runs against a closed pool.
 		saver.close()
+		viewStorage.close()
 		eventPools, metadataPools := registry.snapshots()
 		closeAll(eventPools)
 		closeAll(metadataPools)
@@ -1187,6 +1191,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		InstallBoundary:   provisioner.InstallBoundary,
 		DryRunRule:        getter.DryRunRule,
 		Indexes:           physicalIndexes{registry: registry},
+		Views:             viewStorage,
 		Closed:            closed,
 	}, nil
 }

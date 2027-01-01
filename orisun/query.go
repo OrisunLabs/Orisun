@@ -9,11 +9,26 @@ import (
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 )
 
+// ViewReader answers queries that name a view. See package views.
+type ViewReader func(context.Context, coreeventstore.QueryRequest, coreeventstore.QueryHandler) error
+
+// SetViewReader must be called before the store is used.
+func (s *EventStore) SetViewReader(read ViewReader) { s.viewReader = read }
+
 // Query reads matching events once, or continuously when the request follows.
 // It returns nil after a read that does not follow.
 func (s *EventStore) Query(ctx context.Context, request coreeventstore.QueryRequest, handler coreeventstore.QueryHandler) error {
 	if handler == nil {
 		return statuscode.New(statuscode.InvalidArgument, "query handler is required")
+	}
+	if request.View != nil {
+		if s.viewReader == nil {
+			return statuscode.New(statuscode.InvalidArgument, "this server cannot read views")
+		}
+		if err := s.RequireBoundaryActive(request.Boundary); err != nil {
+			return err
+		}
+		return s.viewReader(ctx, request, handler)
 	}
 	if err := validateQueryRequest(request); err != nil {
 		return err

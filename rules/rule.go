@@ -63,6 +63,8 @@ type Rule struct {
 	when    *expression
 	require []requirement
 	record  []recording
+	// rows is set for a handler of a view, which also knows the row it changes.
+	rows []assignment
 	// position is where the log defines the rule, once a backend has said so.
 	position orisun.Position
 }
@@ -217,6 +219,11 @@ func (r *Rule) visitExpressions(visit func(*expression) error) error {
 			return fmt.Errorf("require: %q: %w", r.require[i].name, err)
 		}
 	}
+	for i := range r.rows {
+		if err := r.rows[i].value.visit(visit); err != nil {
+			return fmt.Errorf("rows: field %q: %w", r.rows[i].field, err)
+		}
+	}
 	for _, fact := range r.record {
 		for i := range fact.fields {
 			if err := fact.fields[i].value.visit(visit); err != nil {
@@ -235,8 +242,11 @@ func (r *Rule) checkNames() error {
 		names = append(names, l.name)
 	}
 	names = append(names, slices.Sorted(maps.Keys(r.let))...)
-	taken := map[string]bool{requestName: true}
+	taken := map[string]bool{requestName: true, rowName: r.rows != nil}
 	if r.each != nil {
+		if taken[r.each.name] {
+			return fmt.Errorf("%q names two things", r.each.name)
+		}
 		taken[r.each.name] = true
 	}
 	for _, name := range names {
@@ -350,6 +360,9 @@ func (r *Rule) checkReference(e *expression) error {
 		if len(e.path) > 0 && e.path[0] != eventTypeKey && e.path[0] != dateCreatedKey {
 			return validateField(e.path[0])
 		}
+		return nil
+	}
+	if r.rows != nil && e.source == rowName {
 		return nil
 	}
 	return fmt.Errorf("unknown name %q", e.source)

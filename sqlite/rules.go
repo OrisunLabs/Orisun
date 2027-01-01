@@ -40,23 +40,32 @@ func loadActiveRules(conn *sqlite.Conn) (*rules.Set, error) {
 // earlier accepted saves of the same group.
 func findForRules(conn *sqlite.Conn) rules.Find {
 	return func(criteria []orisun.ReadCriterion) (*rules.FoundEvent, error) {
-		commit, prepare, err := latestCriteriaPosition(conn, criteria)
-		if err != nil || prepare < 0 {
-			return nil, err
-		}
-		found := &rules.FoundEvent{Position: orisun.Position{CommitPosition: commit, PreparePosition: prepare}}
-		err = sqlitex.Execute(conn, "SELECT event_type, data, date_created FROM orisun_es_event WHERE global_id = ?1", &sqlitex.ExecOptions{
-			Args: []any{prepare},
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				found.EventType, found.Data, found.DateCreated = stmt.ColumnText(0), stmt.ColumnText(1), stmt.ColumnText(2)
-				return nil
-			},
-		})
+		queries, err := latestCriteriaQueries(criteria)
 		if err != nil {
-			return nil, fmt.Errorf("read the event a rule refers to: %w", err)
+			return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid consistency criteria: %v", err)
 		}
-		return found, nil
+		return findLatest(conn, queries)
 	}
+}
+
+// findLatest reads the newest event that any of the queries finds, or nil.
+func findLatest(conn *sqlite.Conn, queries []latestQuery) (*rules.FoundEvent, error) {
+	commit, prepare, err := latestPreparedCriteriaPosition(conn, queries)
+	if err != nil || prepare < 0 {
+		return nil, err
+	}
+	found := &rules.FoundEvent{Position: orisun.Position{CommitPosition: commit, PreparePosition: prepare}}
+	err = sqlitex.Execute(conn, "SELECT event_type, data, date_created FROM orisun_es_event WHERE global_id = ?1", &sqlitex.ExecOptions{
+		Args: []any{prepare},
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			found.EventType, found.Data, found.DateCreated = stmt.ColumnText(0), stmt.ColumnText(1), stmt.ColumnText(2)
+			return nil
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the event a rule refers to: %w", err)
+	}
+	return found, nil
 }
 
 // savedEvents returns a function that reads whole saves, given the position of

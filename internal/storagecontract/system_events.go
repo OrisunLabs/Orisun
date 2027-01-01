@@ -95,6 +95,10 @@ func systemEventData(eventType, fields string) string {
 		return `{"function":"f",` + fields + `}`
 	case orisun.TypeDefinedEventType: // nor has this one
 		return `{"type":"T","fields":{}}`
+	case orisun.ViewDefinedEventType: // nor this
+		return `{"view":"v","key":["k"],"on":{"E":{"rows":{"k":{"$":"event.k"}},"set":{}}}}`
+	case orisun.ViewRetiredEventType:
+		return `{"view":"v",` + fields + `}`
 	case orisun.TypeRetiredEventType:
 		return `{"type":"T",` + fields + `}`
 	}

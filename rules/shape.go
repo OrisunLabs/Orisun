@@ -430,6 +430,9 @@ func (c *shapes) named(e *expression, locals []shape) (_ shape, owner string, is
 	if found, ok := c.found[e.source]; ok {
 		return found, fmt.Sprintf("the events that %q finds", e.source), true, nil
 	}
+	if c.rule.rows != nil && e.source == rowName {
+		return unknownShape, "the row", false, nil
+	}
 	known, err := c.step(e.source)
 	return known, fmt.Sprintf("%q", e.source), false, err
 }

@@ -1,6 +1,7 @@
 package eventdata
 
 import (
+	"fmt"
 	"math/big"
 	"regexp"
 	"strings"
@@ -85,4 +86,31 @@ func decimalParts(s string) (digits string, magnitude *big.Int, negative, ok boo
 	}
 	magnitude.Add(magnitude, big.NewInt(int64(len(digits)-fractional)))
 	return digits, magnitude, negative, true
+}
+
+// OrderedNumber returns text that stands for a JSON number: equal for equal
+// numbers, and in the same order by plain comparison of bytes. It reports false
+// for anything that is not a number, or whose exponent has over nine digits.
+func OrderedNumber(s string) (string, bool) {
+	digits, magnitude, negative, ok := decimalParts(s)
+	if !ok {
+		return "", false
+	}
+	if digits = strings.TrimRight(digits, "0"); digits == "" {
+		return "1", true
+	}
+	const offset, width = 1_000_000_000, 10
+	if magnitude.CmpAbs(big.NewInt(offset)) >= 0 {
+		return "", false
+	}
+	text := fmt.Sprintf("%0*d%s", width, magnitude.Int64()+offset, digits)
+	if !negative {
+		return "2" + text, true
+	}
+	// A larger magnitude comes first, and so do more digits after equal ones.
+	complement := []byte(text)
+	for i, digit := range complement {
+		complement[i] = '0' + '9' - digit
+	}
+	return "0" + string(complement) + "~", true
 }

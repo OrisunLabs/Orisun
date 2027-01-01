@@ -19,6 +19,7 @@ type Change struct {
 	rule      *Rule
 	function  *Function
 	typed     *Type
+	view      *View
 }
 
 var definitionEventTypes = []string{
@@ -29,9 +30,11 @@ var definitionEventTypes = []string{
 // DefinitionEventTypes lists the events that change a Set.
 func DefinitionEventTypes() []string { return slices.Clone(definitionEventTypes) }
 
-// IsDefinition reports whether events of this type change a Set.
+// IsDefinition reports whether events of this type have to be read by ParseChange
+// before they are saved. Those of a view are checked against a Set, but are not
+// part of it, because views judge no saves.
 func IsDefinition(eventType string) bool {
-	return strings.HasPrefix(eventType, "$") && slices.Contains(definitionEventTypes, eventType)
+	return eventType == orisun.ViewDefinedEventType || eventType == orisun.ViewRetiredEventType || strings.HasPrefix(eventType, "$") && slices.Contains(definitionEventTypes, eventType)
 }
 
 // ParseChange reads a definition. The event type must satisfy IsDefinition.
@@ -51,6 +54,12 @@ func ParseChange(eventType, data string) (Change, error) {
 		if change.typed, err = ParseType(data); err == nil {
 			change.name = change.typed.name
 		}
+	case orisun.ViewDefinedEventType:
+		if change.view, err = ParseView(data); err == nil {
+			change.name = change.view.name
+		}
+	case orisun.ViewRetiredEventType:
+		change.name, err = parseRetired("view", data)
 	case RetiredEventType:
 		change.name, err = parseRetired("rule", data)
 	case orisun.FunctionRetiredEventType:
