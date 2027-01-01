@@ -363,7 +363,7 @@ func TestCheckInAdvanceRefusesOnlyWhatCannotWork(t *testing.T) {
 			return `{"$":"` + path + `"}`
 		}
 		v := func() string { return value(depth-1, locals) }
-		switch op := pick("$add", "$min", "$less_than", "$at_most", "$not", "$sum", "$fold", "$let", "$get", "$add_days", "$year", "$append", "$merge", "$date_in"); op {
+		switch op := pick("$add", "$min", "$less_than", "$at_most", "$not", "$sum", "$fold", "$let", "$get", "$add_days", "$year", "$append", "$merge", "$date_in", "$join"); op {
 		case "$not", "$year":
 			return `{"` + op + `":` + v() + `}`
 		case "$date_in":

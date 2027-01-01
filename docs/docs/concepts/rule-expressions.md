@@ -124,6 +124,24 @@ up the lines that are fees:
 }
 ```
 
+## Text
+
+`{"$join": [list, separator]}` puts single values together as text, with the separator
+between them. This makes a key out of an account, a fee, and a date:
+
+```json
+{"$join": [[{"$": "event.account"}, {"$": "event.fee"}, {"$": "event.period"}], "/"]}
+```
+
+- As [short text](./rule-notation), it is
+  `join([event.account, event.fee, event.period], "/")`.
+- With `""`, nothing is put between the values. An empty list gives empty text.
+- A missing value refuses the save, as it does elsewhere. Use `$default` if a value can be
+  missing.
+- Different values can give the same text if they contain the separator. For a key, use
+  one that they cannot contain.
+- The result has at most 65,536 bytes.
+
 ## Names within an expression
 
 `{"$let": {"name": a, ...}, "in": b}` gives names to values that `b` uses. The names

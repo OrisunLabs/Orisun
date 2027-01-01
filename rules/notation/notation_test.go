@@ -476,6 +476,9 @@ func (g *generator) value(depth int) string {
 	case 4:
 		return g.op("$merge", g.object(depth), g.object(depth))
 	case 5:
+		if g.Intn(2) == 0 {
+			return g.op("$join", g.list(depth), g.pick(`"/"`, `""`, g.reference()))
+		}
 		return g.op("$append", g.list(depth), g.value(depth))
 	case 6:
 		return `{"$entries":` + g.object(depth) + `}`

@@ -2,13 +2,20 @@ package rules
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/goccy/go-json"
 )
 
-const opRound = "$round"
+const (
+	opRound = "$round"
+
+	// maxJoined is the most bytes of text that $join makes.
+	maxJoined = 1 << 16
+)
 
 // operations are the operators that need no more than the values of their
 // operands.
@@ -100,6 +107,31 @@ var operations = map[string]*operation{
 			entries = append(entries, object{"name": scalar(encoded), "value": fields[name]})
 		}
 		return entries, work.spend(len(fields))
+	}},
+
+	"$join": {needs: []kind{kindList, kindSingle}, gives: kindOrdered | kindText, apply: func(work *work, operands []any) (value, error) {
+		list, separator := operands[0].([]value), operands[1].(string)
+		if err := work.spend(len(list)); err != nil {
+			return nil, err
+		}
+		var joined strings.Builder
+		for i, item := range list {
+			text, err := textOf(item)
+			if err != nil {
+				return nil, fmt.Errorf("item %d: %w", i+1, err)
+			}
+			if i > 0 {
+				joined.WriteString(separator)
+			}
+			if joined.WriteString(text); joined.Len() > maxJoined {
+				return nil, fmt.Errorf("the text would have more than %d bytes", maxJoined)
+			}
+		}
+		encoded, err := json.Marshal(joined.String())
+		if err != nil {
+			return nil, err
+		}
+		return scalar(encoded), work.spend(joined.Len() / 32)
 	}},
 }
 
