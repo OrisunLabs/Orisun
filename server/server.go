@@ -18,6 +18,7 @@ import (
 	nats2 "github.com/OrisunLabs/Orisun/nats"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/orisun/grpcapi"
+	"github.com/OrisunLabs/Orisun/views"
 	"github.com/goccy/go-json"
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
@@ -82,6 +83,7 @@ type Backend struct {
 	InstallBoundary   boundaryprovisioning.InstallBoundary
 	BootstrapBoundary *boundarymodel.Definition
 	Indexes           indexing.Physical
+	Views             views.Storage
 }
 
 type BackendInitializer func(context.Context, c.AppConfig, jetstream.JetStream, l.Logger) (Backend, error)
@@ -151,6 +153,10 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 	indexControllers := indexing.StartControllers(ctx, backend.SaveEvents, backend.GetEvents, backend.Indexes, backend.LockProvider, eventStore.SubscribeToAllEvents, AppLogger)
 	defer indexControllers.Stop()
 	indexControllers.StartBoundary(config.Admin.Boundary)
+	viewControllers := views.StartControllers(ctx, backend.Views, backend.SaveEvents, backend.GetEvents, backend.LockProvider, eventStore.SubscribeToAllEvents, AppLogger)
+	defer viewControllers.Stop()
+	viewControllers.StartBoundary(config.Admin.Boundary)
+	eventStore.SetViewReader(views.NewReader(backend.Views, backend.GetEvents).Query)
 	provisionedBoundaries := map[string]struct{}{config.Admin.Boundary: {}}
 	var provisionedBoundariesMu sync.Mutex
 	var eventCountProjectors *eventCountProjectionManager
@@ -196,6 +202,7 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 					return err
 				}
 				indexControllers.StartBoundary(boundary)
+				viewControllers.StartBoundary(boundary)
 				return nil
 			},
 		)

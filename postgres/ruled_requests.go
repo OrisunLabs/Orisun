@@ -184,7 +184,7 @@ func (w *ruledWrite) read(criteria map[string]eventstore.ReadCriterion, expected
 		keys = append(keys, key)
 		fields = append(fields, eventstore.EncodeCriterion(criterion.Tags))
 	}
-	query, err := latestEventsSQL(w.table, fields)
+	query, err := latestEventsSQL(w.table, fields, nil)
 	if err != nil {
 		return false, err
 	}

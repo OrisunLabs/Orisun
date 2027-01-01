@@ -823,3 +823,22 @@ BEGIN
     RETURN QUERY EXECUTE array_to_string(selects, ' UNION ALL ');
 END;
 $$;
+
+
+-- The builds of views, and how far each has come. The rows of a build are in
+-- orisun_view_<id>. Names leave the boundary out, because with it they could
+-- exceed what PostgreSQL keeps of a name.
+CREATE TABLE IF NOT EXISTS orisun_view_build (
+    id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    boundary        TEXT    NOT NULL,
+    view            TEXT    NOT NULL,
+    definition      TEXT    NOT NULL,
+    defined_commit  BIGINT  NOT NULL,
+    defined_prepare BIGINT  NOT NULL,
+    through_commit  BIGINT  NOT NULL,
+    through_prepare BIGINT  NOT NULL,
+    through_date    TEXT    NOT NULL,
+    serving         BOOLEAN NOT NULL DEFAULT FALSE,
+    failure         TEXT    NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS orisun_view_serving ON orisun_view_build (boundary, view) WHERE serving;

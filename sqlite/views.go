@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -137,6 +136,14 @@ func prepareViewSchema(conn *sqlite.Conn) (err error) {
 // rowTable holds the rows of one build. Its indexes go with it.
 func rowTable(build int64) string { return fmt.Sprintf("row_%d", build) }
 
+func viewSQL(build int64) views.SQL {
+	return views.SQL{
+		Table: rowTable(build), Field: orderedField,
+		Raw:      func(field string) string { return "coalesce(data -> " + jsonPathLiteral(field) + ", '')" },
+		Argument: func(int) string { return "?" },
+	}
+}
+
 // orderedField is the text that stands for a field, or ” without one. Queries
 // and indexes must spell it in the same way.
 func orderedField(field string) string {
@@ -226,11 +233,15 @@ func (s *viewStorage) Create(ctx context.Context, boundary string, build views.B
 	return build, err
 }
 
-func (s *viewStorage) Apply(ctx context.Context, boundary string, id int64, through views.Mark, change func(rules.Rows) error) error {
+func (s *viewStorage) Apply(ctx context.Context, boundary string, id int64, view *rules.View, events []rules.FoundEvent) error {
 	return s.write(ctx, boundary, func(conn *sqlite.Conn) error {
-		if err := change(&viewRows{conn: conn, table: rowTable(id)}); err != nil {
-			return err
+		rows := &viewRows{conn: conn, sql: viewSQL(id)}
+		for _, event := range events {
+			if err := view.Apply(event, s.findBefore(ctx, boundary, event.Position), rows); err != nil {
+				return err
+			}
 		}
+		through := views.MarkOf(events[len(events)-1])
 		return updateBuild(conn, "UPDATE build SET through_commit = ?, through_prepare = ?, through_date = ? WHERE id = ?",
 			through.CommitPosition, through.PreparePosition, through.Date, id)
 	})
@@ -278,15 +289,15 @@ func removeBuild(conn *sqlite.Conn, id int64) error {
 
 // viewRows are the rows of one build inside a write transaction.
 type viewRows struct {
-	conn  *sqlite.Conn
-	table string
+	conn *sqlite.Conn
+	sql  views.SQL
 }
 
-func (r *viewRows) read(condition string, args []any) (rows []rules.Row, err error) {
-	err = sqlitex.Execute(r.conn, "SELECT key, data, ord FROM "+r.table+" WHERE "+condition, &sqlitex.ExecOptions{
+func (r *viewRows) read(statement string, args []any) (rows []rules.Row, err error) {
+	err = sqlitex.Execute(r.conn, statement, &sqlitex.ExecOptions{
 		Args: args,
 		ResultFunc: func(stmt *sqlite.Stmt) error {
-			rows = append(rows, rules.Row{Key: stmt.ColumnText(0), Data: stmt.ColumnText(1), Order: stmt.ColumnText(2)})
+			rows = append(rows, rules.Row{Key: stmt.ColumnText(0), Data: stmt.ColumnText(1)})
 			return nil
 		},
 	})
@@ -294,7 +305,7 @@ func (r *viewRows) read(condition string, args []any) (rows []rules.Row, err err
 }
 
 func (r *viewRows) Get(key string) (*rules.Row, error) {
-	rows, err := r.read("key = ?", []any{key})
+	rows, err := r.read("SELECT key, data FROM "+r.sql.Table+" WHERE key = ?", []any{key})
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -302,65 +313,16 @@ func (r *viewRows) Get(key string) (*rules.Row, error) {
 }
 
 func (r *viewRows) Match(fields map[string][]string) ([]rules.Row, error) {
-	var conditions []views.Condition
-	for field, texts := range fields {
-		conditions = append(conditions, views.Condition{Field: field, Texts: texts})
-	}
-	var args []any
-	where := viewFilterSQL(views.Filter{conditions}, &args)
-	return r.read(where+" ORDER BY key", args)
+	return r.read(r.sql.Match(fields))
 }
 
 func (r *viewRows) Put(row rules.Row) error {
-	return sqlitex.Execute(r.conn, "INSERT INTO "+r.table+" (key, data, ord) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET data = excluded.data, ord = excluded.ord",
+	return sqlitex.Execute(r.conn, "INSERT INTO "+r.sql.Table+" (key, data, ord) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET data = excluded.data, ord = excluded.ord",
 		&sqlitex.ExecOptions{Args: []any{row.Key, row.Data, row.Order}})
 }
 
 func (r *viewRows) Delete(key string) error {
-	return sqlitex.Execute(r.conn, "DELETE FROM "+r.table+" WHERE key = ?", &sqlitex.ExecOptions{Args: []any{key}})
-}
-
-// viewFilterSQL renders a filter and appends its arguments in order.
-func viewFilterSQL(filter views.Filter, args *[]any) string {
-	if len(filter) == 0 {
-		return "true"
-	}
-	alternatives := make([]string, len(filter))
-	for i, conditions := range filter {
-		parts := make([]string, len(conditions))
-		for j, c := range conditions {
-			parts[j] = viewConditionSQL(c, args)
-		}
-		alternatives[i] = "(" + strings.Join(parts, " AND ") + ")"
-	}
-	return "(" + strings.Join(alternatives, " OR ") + ")"
-}
-
-func viewConditionSQL(c views.Condition, args *[]any) string {
-	field := orderedField(c.Field)
-	if len(c.Texts) > 0 {
-		for _, text := range c.Texts {
-			*args = append(*args, text)
-		}
-		places := strings.TrimSuffix(strings.Repeat("?, ", len(c.Texts)), ", ")
-		if c.Not {
-			return "(" + field + " <> '' AND " + field + " NOT IN (" + places + "))"
-		}
-		return field + " IN (" + places + ")"
-	}
-	ranges := make([]string, len(c.Ranges))
-	for i, r := range c.Ranges {
-		from, to := ">=", "<="
-		if r.AfterFrom {
-			from = ">"
-		}
-		if r.BeforeTo {
-			to = "<"
-		}
-		*args = append(*args, r.From, r.To)
-		ranges[i] = "(" + field + " " + from + " ? AND " + field + " " + to + " ?)"
-	}
-	return "(" + strings.Join(ranges, " OR ") + ")"
+	return sqlitex.Execute(r.conn, "DELETE FROM "+r.sql.Table+" WHERE key = ?", &sqlitex.ExecOptions{Args: []any{key}})
 }
 
 func (s *viewStorage) Read(ctx context.Context, boundary string, plan views.Plan) (result *views.Result, err error) {
@@ -382,9 +344,8 @@ func (s *viewStorage) Read(ctx context.Context, boundary string, plan views.Plan
 		return nil, err
 	}
 	result = &views.Result{Build: builds[0], Totals: make([][]views.Group, len(plan.Totals))}
-	table := rowTable(result.Build.ID)
-
-	statement, args := viewPageSQL(table, plan)
+	queries := viewSQL(result.Build.ID)
+	statement, args := queries.Page(plan)
 	// Transient, as for events: filters give these statements endless variety.
 	err = sqlitex.ExecuteTransient(conn, statement, &sqlitex.ExecOptions{
 		Args: args,
@@ -401,7 +362,7 @@ func (s *viewStorage) Read(ctx context.Context, boundary string, plan views.Plan
 		return nil, err
 	}
 	for i, total := range plan.Totals {
-		statement, args := viewTotalSQL(table, plan.Where, total)
+		statement, args := queries.Total(plan.Where, total)
 		err := sqlitex.ExecuteTransient(conn, statement, &sqlitex.ExecOptions{
 			Args: args,
 			ResultFunc: func(stmt *sqlite.Stmt) error {
@@ -416,77 +377,8 @@ func (s *viewStorage) Read(ctx context.Context, boundary string, plan views.Plan
 	return result, nil
 }
 
-func viewPageSQL(table string, plan views.Plan) (string, []any) {
-	var args []any
-	where := viewFilterSQL(plan.Where, &args)
-	terms := make([]string, 0, len(plan.Order)+1)
-	descending := make([]bool, 0, len(plan.Order)+1)
-	for _, order := range plan.Order {
-		terms, descending = append(terms, orderedField(order.Field)), append(descending, order.Descending)
-	}
-	// The key turns around with the order, so that a page can be read backwards.
-	terms, descending = append(terms, "key"), append(descending, len(descending) > 0 && descending[len(descending)-1])
-	if plan.After != nil {
-		where += " AND " + afterRowSQL(terms, descending, plan.After, &args)
-	}
-	ordered := make([]string, len(terms))
-	for i, term := range terms {
-		ordered[i] = term
-		if descending[i] {
-			ordered[i] += " DESC"
-		}
-	}
-	statement := "SELECT data, " + strings.Join(terms, ", ") + " FROM " + table + " WHERE " + where + " ORDER BY " + strings.Join(ordered, ", ")
-	if plan.Limit > 0 {
-		statement += " LIMIT " + strconv.FormatUint(uint64(plan.Limit), 10)
-	}
-	return statement, args
-}
-
-// afterRowSQL selects what follows a row. The condition on the first term alone
-// is redundant, but lets an index find the place.
-func afterRowSQL(terms []string, descending []bool, after []string, args *[]any) string {
-	operator := func(i int) string {
-		if descending[i] {
-			return " <"
-		}
-		return " >"
-	}
-	*args = append(*args, after[0])
-	condition := terms[0] + operator(0) + "= ? AND ("
-	for i := range terms {
-		if i > 0 {
-			condition += " OR "
-		}
-		condition += "("
-		for j := range i {
-			condition += terms[j] + " = ? AND "
-			*args = append(*args, after[j])
-		}
-		condition += terms[i] + operator(i) + " ?)"
-		*args = append(*args, after[i])
-	}
-	return condition + ")"
-}
-
-func viewTotalSQL(table string, where views.Filter, total views.TotalPlan) (string, []any) {
-	var args []any
-	condition := viewFilterSQL(where, &args) + " AND " + viewFilterSQL(total.Where, &args)
-	raw := func(field string) string {
-		if field == "" {
-			return "''"
-		}
-		return "coalesce(data -> " + jsonPathLiteral(field) + ", '')"
-	}
-	statement := "SELECT " + raw(total.By) + " AS by_value, " + raw(total.Sum) + " AS sum_value, count(*) FROM " + table + " WHERE " + condition + " GROUP BY by_value, sum_value"
-	if total.By != "" {
-		statement += " ORDER BY " + orderedField(total.By) + ", by_value, sum_value"
-	}
-	return statement, args
-}
-
-// FindBefore needs no transaction: events before a position never change.
-func (s *viewStorage) FindBefore(ctx context.Context, boundary string, before orisun.Position) rules.Find {
+// findBefore needs no transaction: events before a position never change.
+func (s *viewStorage) findBefore(ctx context.Context, boundary string, before orisun.Position) rules.Find {
 	return func(criteria []orisun.ReadCriterion) (*rules.FoundEvent, error) {
 		pools, ok := s.registry.eventPool(boundary)
 		if !ok {

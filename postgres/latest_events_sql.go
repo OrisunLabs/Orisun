@@ -19,7 +19,10 @@ const latestEventColumns = "stored.transaction_id, stored.global_id, stored.even
 // subquery. The other values stay constants, because PostgreSQL uses a partial
 // index only if constants prove its condition. An index whose condition is on
 // the field that differs is not used for a shared subquery.
-func latestEventsSQL(table string, criteria []map[string]any) (*string, error) {
+//
+// before, unless nil, holds a position for each criterion, which then finds
+// only earlier events.
+func latestEventsSQL(table string, criteria []map[string]any, before []int64) (*string, error) {
 	if len(criteria) == 0 {
 		return nil, nil
 	}
@@ -74,6 +77,9 @@ func latestEventsSQL(table string, criteria []map[string]any) (*string, error) {
 			if err != nil {
 				return nil, err
 			}
+			if before != nil {
+				condition = "(" + condition + ") AND stored.global_id < " + strconv.FormatInt(before[g.members[0]], 10)
+			}
 			query.WriteString("(SELECT " + strconv.Itoa(g.members[0]+1) + "::INT, " + latestEventColumns + " FROM " + table +
 				" stored WHERE " + condition + " ORDER BY stored.global_id DESC LIMIT 1)")
 			continue
@@ -82,14 +88,25 @@ func latestEventsSQL(table string, criteria []map[string]any) (*string, error) {
 		if err != nil {
 			return nil, err
 		}
+		columns := "id, value"
+		if before != nil {
+			columns += ", before"
+			condition = "(" + condition + ") AND stored.global_id < wanted.before"
+		}
 		query.WriteString("(SELECT wanted.id, latest.* FROM (VALUES ")
 		for m, i := range g.members {
 			if m > 0 {
 				query.WriteByte(',')
 			}
-			query.WriteString("(" + strconv.Itoa(i+1) + "," + postgresQuoteLiteral(criteria[i][g.variable].(string)) + "::TEXT)")
+			// No field differs if the criteria are the same but for before.
+			value, _ := criteria[i][g.variable].(string)
+			query.WriteString("(" + strconv.Itoa(i+1) + "," + postgresQuoteLiteral(value) + "::TEXT")
+			if before != nil {
+				query.WriteString("," + strconv.FormatInt(before[i], 10) + "::BIGINT")
+			}
+			query.WriteByte(')')
 		}
-		query.WriteString(") AS wanted(id, value) CROSS JOIN LATERAL (SELECT " + latestEventColumns + " FROM " + table +
+		query.WriteString(") AS wanted(" + columns + ") CROSS JOIN LATERAL (SELECT " + latestEventColumns + " FROM " + table +
 			" stored WHERE " + condition + " ORDER BY stored.global_id DESC LIMIT 1) AS latest)")
 	}
 	text := query.String()

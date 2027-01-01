@@ -125,6 +125,23 @@ func (r *Reader) read(ctx context.Context, boundary string, plan Plan) (*Result,
 	return result, nil
 }
 
+// serving returns the build that readers see.
+func (r *Reader) serving(ctx context.Context, boundary, view string) (Build, error) {
+	builds, err := r.storage.Builds(ctx, boundary)
+	if err != nil {
+		if ctx.Err() != nil {
+			return Build{}, statuscode.FromContextError(ctx.Err())
+		}
+		return Build{}, statuscode.Errorf(statuscode.Internal, "read view %q: %v", view, err)
+	}
+	for _, build := range builds {
+		if build.View == view && build.Serving && build.Failure == "" {
+			return build, nil
+		}
+	}
+	return Build{}, r.unreadable(ctx, boundary, view)
+}
+
 // unreadable explains why there are no rows to read. Only the latest definition
 // counts: an earlier one that failed is about to be replaced.
 func (r *Reader) unreadable(ctx context.Context, boundary, view string) error {
@@ -154,18 +171,21 @@ func (r *Reader) wait(ctx context.Context, boundary, view string, reached orisun
 	definition := ""
 	var last orisun.Position
 	for {
-		result, err := r.read(ctx, boundary, Plan{View: view, Limit: 1})
+		build, err := r.serving(ctx, boundary, view)
 		if err != nil && statuscode.CodeOf(err) != statuscode.Unavailable {
 			return err
 		}
 		if err == nil {
-			if definition != result.Build.Definition {
-				if last, err = r.lastFollowed(ctx, boundary, result.Build.Definition, reached); err != nil {
+			if orisun.ComparePositions(&reached, &build.Through.Position) != orisun.IsGreaterThan {
+				return nil
+			}
+			if definition != build.Definition {
+				if last, err = r.lastFollowed(ctx, boundary, build.Definition, reached); err != nil {
 					return err
 				}
-				definition = result.Build.Definition
+				definition = build.Definition
 			}
-			if orisun.ComparePositions(&last, &result.Build.Through.Position) != orisun.IsGreaterThan {
+			if orisun.ComparePositions(&last, &build.Through.Position) != orisun.IsGreaterThan {
 				return nil
 			}
 		}

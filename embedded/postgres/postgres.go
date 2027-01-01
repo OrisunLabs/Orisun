@@ -17,6 +17,7 @@ import (
 	"github.com/OrisunLabs/Orisun/orisun"
 	pg "github.com/OrisunLabs/Orisun/postgres"
 	"github.com/OrisunLabs/Orisun/rules"
+	"github.com/OrisunLabs/Orisun/views"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
@@ -28,6 +29,7 @@ type Store struct {
 
 	indexManager     orisun.BoundaryIndexManager
 	indexControllers *indexing.Controllers
+	viewControllers  *views.Controllers
 	dryRunRule       rules.DryRunner
 	adminBoundary    string
 	boundaryEvents   *eventstoreadapter.Adapter
@@ -120,6 +122,9 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	}
 	indexControllers := indexing.StartControllers(runCtx, saveEvents, getEvents, database.Indexes, lockProvider, store.SubscribeToEvents, logger)
 	indexControllers.StartBoundary(config.Admin.Boundary)
+	viewControllers := views.StartControllers(runCtx, database.Views, saveEvents, getEvents, lockProvider, store.SubscribeToEvents, logger)
+	viewControllers.StartBoundary(config.Admin.Boundary)
+	store.SetViewReader(views.NewReader(database.Views, getEvents).Query)
 	provisionBoundary := func(provisionCtx context.Context, definition boundarymodel.Definition) error {
 		return database.ProvisionBoundary(provisionCtx, definition)
 	}
@@ -145,6 +150,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 				return err
 			}
 			indexControllers.StartBoundary(boundary)
+			viewControllers.StartBoundary(boundary)
 			return nil
 		},
 	)
@@ -158,6 +164,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	if err != nil {
 		cancel()
 		indexControllers.Stop()
+		viewControllers.Stop()
 		notificationManager.Stop()
 		natsRuntime.Close()
 		return nil, fmt.Errorf("bootstrap admin boundary catalog: %w", err)
@@ -180,6 +187,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	if err := runtimeSubscriber.Replay(runCtx); err != nil {
 		cancel()
 		indexControllers.Stop()
+		viewControllers.Stop()
 		notificationManager.Stop()
 		natsRuntime.Close()
 		return nil, fmt.Errorf("replay boundary catalog into embedded PostgreSQL runtime: %w", err)
@@ -198,6 +206,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		OrisunServer:     store,
 		indexManager:     indexing.NewManager(saveEvents, getEvents, database.Indexes),
 		indexControllers: indexControllers,
+		viewControllers:  viewControllers,
 		dryRunRule:       database.DryRunRule,
 		adminBoundary:    config.Admin.Boundary,
 		boundaryEvents:   boundaryEvents,
@@ -306,6 +315,9 @@ func (s *Store) Close(ctx context.Context) {
 		s.cancel()
 		if s.indexControllers != nil {
 			s.indexControllers.Stop()
+		}
+		if s.viewControllers != nil {
+			s.viewControllers.Stop()
 		}
 		if s.notifications != nil {
 			s.notifications.Stop()

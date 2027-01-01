@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/OrisunLabs/Orisun/orisun"
+	"github.com/goccy/go-json"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,12 +20,13 @@ func TestLatestEventsSQLMatchesSingleLookups(t *testing.T) {
 		events = append(events, ruleTestEvent([]string{"A", "B"}[rng.Intn(2)], fmt.Sprintf(`{"x":%q,"y":%q,"n":%d}`, values[rng.Intn(5)], values[rng.Intn(5)], rng.Intn(5))))
 	}
 	events = append(events, ruleTestEvent("$RuleDefined", `{"rule":"r","on":"Z","require":{"x":{"$equal":[{"$":"event.x"},"1"]}}}`))
-	_, _, err := saver.SavePrepared(t.Context(), events, "test_boundary", nil)
+	_, last, err := saver.SavePrepared(t.Context(), events, "test_boundary", nil)
 	require.NoError(t, err)
+	first := last - int64(len(events)) + 1
 
 	table := postgresEventTable("public", "test_boundary")
 	read := func(criteria []map[string]any) map[int]int64 {
-		query, err := latestEventsSQL(table, criteria)
+		query, err := latestEventsSQL(table, criteria, nil)
 		require.NoError(t, err)
 		rows, err := db.Query(*query)
 		require.NoError(t, err)
@@ -81,6 +83,46 @@ func TestLatestEventsSQLMatchesSingleLookups(t *testing.T) {
 		}
 	}
 	require.Greater(t, matched, 100)
+
+	// Limits differ between criteria, even between equal ones.
+	var criteria []map[string]any
+	var before []int64
+	var want []int64
+	for range 200 {
+		fields := []map[string]any{{"__eventType": "A"}, {"__eventType": "A", "x": values[rng.Intn(5)]}, orisun.EncodeCriterion([]orisun.ReadTag{{Key: "n", Operator: "gt", Value: "2"}})}[rng.Intn(3)]
+		limit := int64(rng.Intn(310))
+		criteria, before = append(criteria, fields), append(before, limit)
+		found := int64(-1)
+		for i, event := range events {
+			var data struct {
+				X string
+				N int
+			}
+			require.NoError(t, json.Unmarshal([]byte(event.DataJSON), &data))
+			x, hasX := fields["x"]
+			if position := first + int64(i); position < limit && !strings.HasPrefix(event.EventType, "$") &&
+				(fields["__eventType"] == nil && data.N > 2 || event.EventType == "A" && fields["__eventType"] != nil && (!hasX || data.X == x)) {
+				found = position
+			}
+		}
+		want = append(want, found)
+	}
+	query, err := latestEventsSQL(table, criteria, before)
+	require.NoError(t, err)
+	rows, err := db.Query("SELECT id, global_id FROM (" + *query + ") AS found(id, tx, global_id, event_type, data, created)")
+	require.NoError(t, err)
+	defer rows.Close()
+	got := make([]int64, len(want))
+	for i := range got {
+		got[i] = -1
+	}
+	for rows.Next() {
+		var id int
+		var position int64
+		require.NoError(t, rows.Scan(&id, &position))
+		got[id-1] = position
+	}
+	require.Equal(t, want, got)
 }
 
 // A partial index on the event type must serve lookups that share a subquery.
@@ -95,7 +137,7 @@ func TestLatestEventsSQLUsesPartialIndex(t *testing.T) {
 	for i := range 100 {
 		criteria = append(criteria, map[string]any{"__eventType": "Opened", "account": fmt.Sprint(i)})
 	}
-	query, err := latestEventsSQL(postgresEventTable("public", "test_boundary"), criteria)
+	query, err := latestEventsSQL(postgresEventTable("public", "test_boundary"), criteria, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(*query, "FROM \"public\""))
 	rows, err := db.Query("EXPLAIN " + *query)

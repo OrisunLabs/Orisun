@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -442,18 +441,9 @@ func (c *Controllers) follow(ctx context.Context, boundary string, build Build, 
 var errFailed = errors.New("the view cannot go on")
 
 func (c *Controllers) apply(ctx context.Context, boundary string, build int64, view *rules.View, batch []coreeventstore.ReadEvent) error {
-	last := batch[len(batch)-1]
-	through := Mark{Position: orisun.Position(last.Position), Date: dateText(last.DateCreated)}
-	return c.storage.Apply(ctx, boundary, build, through, func(rows rules.Rows) error {
-		for event := range slices.Values(batch) {
-			position := orisun.Position(event.Position)
-			err := view.Apply(rules.FoundEvent{
-				Position: position, EventType: event.EventType, Data: event.Data, DateCreated: dateText(event.DateCreated),
-			}, c.storage.FindBefore(ctx, boundary, position), rows)
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	events := make([]rules.FoundEvent, len(batch))
+	for i, event := range batch {
+		events[i] = rules.FoundEvent{Position: orisun.Position(event.Position), EventType: event.EventType, Data: event.Data, DateCreated: dateText(event.DateCreated)}
+	}
+	return c.storage.Apply(ctx, boundary, build, view, events)
 }

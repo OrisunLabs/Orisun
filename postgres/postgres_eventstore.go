@@ -19,6 +19,7 @@ import (
 	"github.com/OrisunLabs/Orisun/logging"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
+	"github.com/OrisunLabs/Orisun/views"
 	"github.com/goccy/go-json"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -479,6 +480,7 @@ type DatabaseRuntime struct {
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
 	DryRunRule        rules.DryRunner
 	Indexes           indexing.Physical
+	Views             views.Storage
 }
 
 // RuntimeOption adjusts a DatabaseRuntime.
@@ -670,5 +672,6 @@ func InitializePostgresDatabaseRuntime(
 		InstallBoundary:   provisioner.InstallBoundary,
 		DryRunRule:        getEvents.DryRunRule,
 		Indexes:           physicalIndexes{db: adminDBPool, registry: boundaryRegistry, logger: logger},
+		Views:             &viewStorage{write: adminDBPool, read: readDB, registry: boundaryRegistry},
 	}
 }

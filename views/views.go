@@ -39,20 +39,25 @@ type Mark struct {
 	Date string
 }
 
+// MarkOf is where a build stands after an event.
+func MarkOf(event rules.FoundEvent) Mark {
+	return Mark{Position: event.Position, Date: event.DateCreated}
+}
+
 // Storage keeps rows apart from events, so that views never hold up saves. All
 // of it can be lost: builds start again from the log.
 type Storage interface {
 	Builds(ctx context.Context, boundary string) ([]Build, error)
 	// Create starts an empty build.
 	Create(ctx context.Context, boundary string, build Build, indexes [][]string) (Build, error)
-	// Apply changes rows and Through in one transaction.
-	Apply(ctx context.Context, boundary string, id int64, through Mark, change func(rules.Rows) error) error
+	// Apply changes the rows as the events say, in one transaction with Through,
+	// which becomes the last of them. Lookups see the log as it was before each
+	// event. It returns a *rules.ViewError if an event can never be applied.
+	Apply(ctx context.Context, boundary string, id int64, view *rules.View, events []rules.FoundEvent) error
 	// Serve lets readers see a build, and removes the others of its view.
 	Serve(ctx context.Context, boundary string, id int64) error
 	Fail(ctx context.Context, boundary string, id int64, reason string) error
 	Remove(ctx context.Context, boundary string, id int64) error
-	// FindBefore answers lookups from the events before a position.
-	FindBefore(ctx context.Context, boundary string, before orisun.Position) rules.Find
 	// Read answers a plan from one snapshot. It returns a nil build if no build of
 	// the view is being served.
 	Read(ctx context.Context, boundary string, plan Plan) (*Result, error)

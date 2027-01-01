@@ -51,6 +51,9 @@ func (v *View) Name() string { return v.name }
 // Key lists the fields that identify a row.
 func (v *View) Key() []string { return slices.Clone(v.key) }
 
+// maxIndexFields is within what every database allows.
+const maxIndexFields = 16
+
 // Indexes lists the fields of each index that the view asks for.
 func (v *View) Indexes() [][]string { return v.indexes }
 
@@ -86,6 +89,9 @@ func parseView(data string) (*View, error) {
 				fields, err := parseRowFields(string(list))
 				if err != nil {
 					return fmt.Errorf("indexes: %d: %w", i+1, err)
+				}
+				if len(fields) > maxIndexFields {
+					return fmt.Errorf("indexes: %d: an index has at most %d fields", i+1, maxIndexFields)
 				}
 				view.indexes = append(view.indexes, fields)
 			}
@@ -387,7 +393,7 @@ type Row struct {
 
 // Rows are the stored rows of a view while one transaction changes them.
 type Rows interface {
-	// Get returns nil if there is no such row.
+	// Get returns nil if there is no such row. Rows that are read have no Order.
 	Get(key string) (*Row, error)
 	// Match returns the rows in which every field has one of its texts in Order.
 	Match(fields map[string][]string) ([]Row, error)
@@ -401,12 +407,15 @@ type ViewError struct{ reason error }
 
 func (e *ViewError) Error() string { return e.reason.Error() }
 
+// CannotApply reports that an event stops a view for good.
+func CannotApply(event FoundEvent, err error) error {
+	return &ViewError{fmt.Errorf("%s at position (%d, %d): %w", event.EventType, event.Position.CommitPosition, event.Position.PreparePosition, err)}
+}
+
 // Apply changes the rows as one event says. find must observe the log as it was
 // before that event.
 func (v *View) Apply(event FoundEvent, find Find, rows Rows) error {
-	impossible := func(err error) error {
-		return &ViewError{fmt.Errorf("%s at position (%d, %d): %w", event.EventType, event.Position.CommitPosition, event.Position.PreparePosition, err)}
-	}
+	impossible := func(err error) error { return CannotApply(event, err) }
 	handlers := v.handlers[event.EventType]
 	if len(handlers) == 0 {
 		return nil
