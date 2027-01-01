@@ -1,0 +1,459 @@
+package notation
+
+import (
+	"bufio"
+	"fmt"
+	"math/rand"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/OrisunLabs/Orisun/internal/storagecontract"
+	"github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
+	"github.com/stretchr/testify/require"
+)
+
+const enroll = `rule enroll on Enroll
+  id request
+  find course = last CourseOpened or Enrolled where course == event.course
+  find enrollment = last Enrolled where course == event.course and student == event.student
+  let taken = course.taken + 1
+  require "student is not enrolled": enrollment.student != event.student
+  require "a seat is free": course.taken < course.capacity
+  record Enrolled {
+    course: event.course
+    student: event.student
+    capacity: course.capacity
+    taken: taken
+  }
+`
+
+func TestReadRule(t *testing.T) {
+	definitions, err := Read(enroll)
+	require.NoError(t, err)
+	require.Len(t, definitions, 1)
+	require.Equal(t, orisun.RuleDefinedEventType, definitions[0].EventType)
+	require.JSONEq(t, `{"rule":"enroll","on":"Enroll","id":"request",
+	  "find":{
+	    "course":[{"__eventType":["CourseOpened","Enrolled"],"course":{"$":"event.course"}}],
+	    "enrollment":[{"__eventType":"Enrolled","course":{"$":"event.course"},"student":{"$":"event.student"}}]},
+	  "let":{"taken":{"$add":[{"$":"course.taken"},1]}},
+	  "require":{
+	    "student is not enrolled":{"$not":{"$equal":[{"$":"enrollment.student"},{"$":"event.student"}]}},
+	    "a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]}},
+	  "record":[{"__eventType":"Enrolled","course":{"$":"event.course"},"student":{"$":"event.student"},
+	    "capacity":{"$":"course.capacity"},"taken":{"$":"taken"}}]}`, definitions[0].Data)
+
+	printed, err := Print(definitions[0])
+	require.NoError(t, err)
+	require.Equal(t, enroll, printed)
+}
+
+func TestReadLookups(t *testing.T) {
+	definitions, err := Read(`rule x on X
+	  each line in event.lines by account
+	  find a = last any where __eventType == event.kind and day >= "2026-01-01" and day <= event.day
+	    or last ` + "`last` or `$IndexReady` or loan-paid" + `
+	    or last B where scopes.accountId == line.account
+	  when a.x == 1
+	  record Y {}
+	  record Y { a: a.y, b: [new_id(uuid)] }`)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"rule":"x","on":"X","each":{"line":{"in":"event.lines","by":"account"}},
+	  "find":{"a":[
+	    {"__eventType":{"$":"event.kind"},"day":{"$at_least":"2026-01-01","$at_most":{"$":"event.day"}}},
+	    {"__eventType":["last","$IndexReady","loan-paid"]},
+	    {"__eventType":"B","scopes.accountId":{"$":"line.account"}}]},
+	  "when":{"$equal":[{"$":"a.x"},1]},
+	  "record":[{"__eventType":"Y"},{"__eventType":"Y","a":{"$":"a.y"},"b":[{"$new_id":"uuid"}]}]}`, definitions[0].Data)
+	requireRoundTrip(t, definitions[0])
+}
+
+// Each case is an expression in text and as JSON. The names a to f are free.
+func TestReadExpressions(t *testing.T) {
+	for source, want := range map[string]string{
+		`a + b * c - d / e`:            `{"$subtract":[{"$add":[A,{"$multiply":[B,C]}]},{"$divide":[D,E]}]}`,
+		`a - (b - c) - -1`:             `{"$subtract":[{"$subtract":[A,{"$subtract":[B,C]}]},-1]}`,
+		`a -1`:                         `{"$subtract":[A,1]}`,
+		`a or b and not c == d or e`:   `{"$any":[A,{"$all":[B,{"$not":{"$equal":[C,D]}}]},E]}`,
+		`a or (b or c)`:                `{"$any":[A,{"$any":[B,C]}]}`,
+		`any(a) and all(b, c)`:         `{"$all":[{"$any":[A]},{"$all":[B,C]}]}`,
+		`a > b`:                        `{"$less_than":[B,A]}`,
+		`a >= b`:                       `{"$at_most":[B,A]}`,
+		`a != b`:                       `{"$not":{"$equal":[A,B]}}`,
+		`if a then b else c + 1`:       `{"$if":[A,B,{"$add":[C,1]}]}`,
+		`(if a then b else c) + 1`:     `{"$add":[{"$if":[A,B,C]},1]}`,
+		`round(a, 2, half_even)`:       `{"$round":[A,2,"half_even"]}`,
+		`sum(a.lines.amount)`:          `{"$sum":"a.lines.amount"}`,
+		`day(a)`:                       `{"$day":A}`,
+		`default(a.b.c, "x\n\"y\"")`:   `{"$default":[{"$":"a.b.c"},"x\n\"y\""]}`,
+		`daily-interest(a, [1, true])`: `{"$call":["daily-interest",A,[1,true]]}`,
+		"`min`(a)":                     `{"$call":["min",A]}`,
+		"a.`odd name`.not":             `{"$":"a.odd name.not"}`,
+		"{x: a, `a.b`: {}, if: [],}":   `{"x":A,"a.b":{},"if":[]}`,
+		"{x: a # note\n y: b}":         `{"x":A,"y":B}`,
+		`fold i in a from 0 next so_far + i`: `{"$fold":{"in":A,"as":"i","start":0,
+			"next":{"$add":[{"$":"so_far"},{"$":"i"}]}}}`,
+		// Words of the notation are free wherever a name can stand.
+		`fold from in a from b next from`: `{"$fold":{"in":A,"as":"from","start":B,"next":{"$":"from"}}}`,
+		"next = a\n and = next\n `and` and next": `{"$let":{"next":A,"and":{"$":"next"}},
+			"in":{"$all":[{"$":"and"},{"$":"next"}]}}`,
+		// Parentheses after a space do not call anything.
+		"x = a\n(x + b)": `{"$let":{"x":A},"in":{"$add":[{"$":"x"},B]}}`,
+		"x =\n y = a\n y + b\nz = x\nz": `{"$let":{"x":{"$let":{"y":A},"in":{"$add":[{"$":"y"},B]}},"z":{"$":"x"}},
+			"in":{"$":"z"}}`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			all := "[a, b, c, d, e, f, "
+			definitions, err := Read("function x(a, b, c, d, e, f) = " + all + source + "]")
+			require.NoError(t, err)
+			for _, name := range "ABCDEF" {
+				want = strings.ReplaceAll(want, string(name), `{"$":"`+strings.ToLower(string(name))+`"}`)
+			}
+			require.JSONEq(t, `{"function":"x","of":["a","b","c","d","e","f"],
+			  "is":[{"$":"a"},{"$":"b"},{"$":"c"},{"$":"d"},{"$":"e"},{"$":"f"},`+want+`]}`, definitions[0].Data)
+			requireRoundTrip(t, definitions[0])
+		})
+	}
+}
+
+func TestReadRefuses(t *testing.T) {
+	for source, want := range map[string]string{
+		"\nhello":                                             `line 2: expected "rule" or "function", not "hello"`,
+		`function f(a) = a-1`:                                 `line 1: "a-1" is ambiguous: write "a - 1" with spaces to subtract, or put a name in backticks`,
+		`function f(a) = a * 0.5`:                             `line 1: decimals are text: write them in quotes, such as "0.5"`,
+		`function f(a) = a < 1 < 2`:                           `line 1: comparisons cannot be chained: join two of them with "and"`,
+		"function f(a) =\n b = a\n":                           `line 3: expected a value that uses the steps above, not the end`,
+		`function f(a) = 1 + if a`:                            `line 1: put "if" and what follows in parentheses here`,
+		`function f(a) = add(a, 1)`:                           `line 1: "add" cannot be called: it is written in a form of its own`,
+		`function f(a) = min(a)`:                              `line 1: "min" takes 2 values, not 1`,
+		`function min(a) = a`:                                 `line 1: "min" already has a meaning: choose another name, or put it in backticks here and in every call`,
+		`function f(a) = a == null`:                           `line 1: null equals nothing: use default(value, other) for a value that can be missing`,
+		`function f(a) = {x: a x: 1}`:                         `line 1: expected a comma or a new line, not "x"`,
+		"function f(a) = {x: a\n x: 1}":                       `line 2: field "x" is written twice`,
+		"function f(a) = {`$add`: [a, 1]}":                    `line 1: field "$add": names that start with $ belong to Orisun`,
+		`function f(a) = "a`:                                  `line 1: " is never closed on its line`,
+		`function f(a) = a ? 1`:                               `line 1: unexpected '?'`,
+		`function f(a) = 007 + a`:                             `line 1: 007 must be a plain 64-bit integer; put other numbers in quotes`,
+		"function f(a) =\n b = a\n -1":                        `line 3: -1 starts a line: put a space after - to subtract, or parentheses around a negative number`,
+		`function f(a) = a b`:                                 `line 1: expected "rule" or "function", not "b"`,
+		"function f(a) = a\nfunction f(b) = b":                `line 2: function "f" is defined twice`,
+		`rule r on R find a = last A where b < 1`:             `line 1: a lookup compares a field with ==, <=, or >=, not "<"`,
+		`rule r on R find a = last A where b == 1 and b == 2`: `line 1: "b" is already compared; only one <= and one >= can go together`,
+		`rule r on R id a id b`:                               `line 1: "id" is written twice`,
+		`rule r on R requires "x": true`:                      `line 1: expected a part of the rule, such as "require", not "requires"`,
+		// What only the rule language itself knows.
+		"# one\n\nfunction f(a) = a + (a == 1)":          `line 3: function "f": invalid function: is: $add: item 2: must be a number, not a condition`,
+		`rule r on R require "x": y.z == 1`:              `line 1: rule "r": invalid rule: require: "x": unknown name "y"`,
+		"function f(a) = " + strings.Repeat("(", 5000):   `line 1: expressions are nested too deep`,
+		"function f(a) = " + strings.Repeat("{a:", 5000): `line 1: expressions are nested too deep`,
+	} {
+		_, err := Read(source)
+		require.EqualError(t, err, want, source)
+	}
+}
+
+func TestPrintRefusesOtherEvents(t *testing.T) {
+	_, err := Print(Definition{EventType: orisun.RuleRetiredEventType, Data: `{"rule":"x"}`})
+	require.ErrorIs(t, err, errNotDefinition)
+	_, err = Print(Definition{EventType: orisun.RuleDefinedEventType, Data: `{"rule":"x"}`})
+	require.Error(t, err)
+}
+
+// A database may return the members of an object in another order.
+func TestPrintPutsStepsInOrder(t *testing.T) {
+	printed, err := Print(Definition{EventType: orisun.FunctionDefinedEventType, Data: `{"is":{"in":{"$":"a"},
+	  "$let":{"a":{"$add":[{"$":"c"},1]},"b":{"$":"x"},"c":{"$":"b"}}},"of":["x"],"function":"f"}`})
+	require.NoError(t, err)
+	require.Equal(t, "function f(x) =\n  b = x\n  c = b\n  a = c + 1\n  a\n", printed)
+}
+
+func TestPrintBreaksLongLines(t *testing.T) {
+	stage := "LoanRepaymentStageThatHasALongName"
+	source := "rule submit on Submit\n  find stage =\n    last " + stage + "1\n      or " + stage + "2\n      or " + stage + "3\n" +
+		"    where proposal == event.proposal\n  require \"open\": stage.open\n"
+	definitions, err := Read(source)
+	require.NoError(t, err)
+	printed, err := Print(definitions[0])
+	require.NoError(t, err)
+	require.Equal(t, source, printed)
+}
+
+func requireRoundTrip(t *testing.T, definition Definition) {
+	t.Helper()
+	printed, err := Print(definition)
+	require.NoError(t, err, definition.Data)
+	read, err := Read(printed)
+	require.NoError(t, err, "%s\n%s", definition.Data, printed)
+	require.Len(t, read, 1)
+	require.Equal(t, definition.EventType, read[0].EventType)
+	require.JSONEq(t, definition.Data, read[0].Data, printed)
+	again, err := Print(read[0])
+	require.NoError(t, err)
+	require.Equal(t, printed, again)
+}
+
+func TestRoundTripApplications(t *testing.T) {
+	for _, definitions := range [][]string{storagecontract.LedgerRules, storagecontract.LoanRules, storagecontract.DebtRules} {
+		for _, data := range definitions {
+			requireRoundTrip(t, Definition{orisun.RuleDefinedEventType, data})
+		}
+	}
+	functions := storagecontract.DebtFunctions
+	for _, name := range []string{"functions", "repayment_functions"} {
+		file, err := os.Open("../testdata/" + name + ".jsonl")
+		require.NoError(t, err)
+		defer file.Close()
+		for lines := bufio.NewScanner(file); lines.Scan(); {
+			functions = append(functions, lines.Text())
+		}
+	}
+	require.Greater(t, len(functions), 15)
+	for _, data := range functions {
+		requireRoundTrip(t, Definition{orisun.FunctionDefinedEventType, data})
+	}
+}
+
+// generator makes valid definitions with names that are hard to write.
+type generator struct {
+	*rand.Rand
+	names []string
+	steps int
+}
+
+var hardNames = []string{
+	"a", "if", "not", "fold", "true", "null", "and", "or", "then", "else", "in", "from", "next", "last", "any", "where",
+	"by", "rule", "function", "record", "find", "let", "min", "sum", "add", "a-b", "a-1", "odd name", "a`b", `a"b`, `a\b`, "1a", "ünï", "$x", "<&>", "tab\tx", "😀",
+}
+
+func (g *generator) pick(from ...string) string { return from[g.Intn(len(from))] }
+
+func (g *generator) name() string { return g.pick(hardNames...) }
+
+func quoted(s string) string { n := text(s); return n.text }
+
+// with adds a name for what is made inside.
+func (g *generator) with(names []string, inside func() string) string {
+	before := g.names
+	g.names = append(append([]string(nil), before...), names...)
+	defer func() { g.names = before }()
+	return inside()
+}
+
+func (g *generator) fresh() string {
+	g.steps++
+	return fmt.Sprintf("%s%d", g.name(), g.steps)
+}
+
+func (g *generator) reference() string {
+	path := g.pick(g.names...)
+	for g.Intn(3) == 0 {
+		path += "." + g.name()
+	}
+	return `{"$":` + quoted(path) + `}`
+}
+
+func (g *generator) op(name string, operands ...string) string {
+	return `{"` + name + `":[` + strings.Join(operands, ",") + `]}`
+}
+
+func (g *generator) some(make func() string) []string {
+	items := []string{make()}
+	for g.Intn(2) == 0 {
+		items = append(items, make())
+	}
+	return items
+}
+
+func (g *generator) number(depth int) string {
+	if depth <= 0 || g.Intn(5) == 0 {
+		return g.pick(g.reference(), "0", "-7", "9223372036854775807", "-9223372036854775808", `"1.50"`)
+	}
+	depth--
+	switch g.Intn(8) {
+	case 0:
+		return g.op("$round", g.number(depth), "2", quoted(g.pick("half_up", "half_even", "down", "up")))
+	case 1:
+		return `{"$sum":` + quoted(g.pick(g.names...)+"."+g.name()+"."+g.name()) + `}`
+	case 2:
+		return `{"$` + g.pick("year", "month", "day") + `":` + g.op("$add_days", g.reference(), g.number(depth)) + `}`
+	case 3:
+		return g.loose(depth, g.number)
+	}
+	return g.op(g.pick("$add", "$subtract", "$multiply", "$divide", "$min", "$max"), g.number(depth), g.number(depth))
+}
+
+func (g *generator) condition(depth int) string {
+	if depth <= 0 || g.Intn(6) == 0 {
+		return g.pick(g.reference(), "true", "false")
+	}
+	depth--
+	switch g.Intn(7) {
+	case 0:
+		return `{"$not":` + g.condition(depth) + `}`
+	case 1, 2:
+		return g.op(g.pick("$any", "$all"), g.some(func() string { return g.condition(depth) })...)
+	case 3:
+		return g.op("$equal", g.number(depth), g.condition(depth))
+	case 4:
+		return g.loose(depth, g.condition)
+	}
+	return g.op(g.pick("$less_than", "$at_most"), g.number(depth), g.number(depth))
+}
+
+func (g *generator) object(depth int) string {
+	var fields []string
+	used := map[string]bool{}
+	for range g.Intn(4) {
+		if name := g.name(); !used[name] && name[0] != '$' {
+			used[name] = true
+			fields = append(fields, quoted(name)+":"+g.value(depth-1))
+		}
+	}
+	return "{" + strings.Join(fields, ",") + "}"
+}
+
+func (g *generator) list(depth int) string {
+	return "[" + strings.Join(g.some(func() string { return g.value(depth - 1) }), ",") + "]"
+}
+
+func (g *generator) value(depth int) string {
+	if depth <= 0 {
+		return g.pick(g.reference(), "[]", "{}", quoted("text "+g.name()), g.number(0))
+	}
+	depth--
+	switch g.Intn(10) {
+	case 0:
+		return g.op("$call", append([]string{quoted(g.name())}, g.some(func() string { return g.value(depth) })...)...)
+	case 1:
+		return g.list(depth)
+	case 2:
+		return g.object(depth)
+	case 3:
+		return g.op("$default", g.value(depth), g.value(depth))
+	case 4:
+		return g.op("$merge", g.object(depth), g.object(depth))
+	case 5:
+		return g.op("$append", g.list(depth), g.value(depth))
+	case 6:
+		return `{"$entries":` + g.object(depth) + `}`
+	case 7:
+		return g.condition(depth)
+	case 8:
+		return g.number(depth)
+	}
+	return g.loose(depth, g.value)
+}
+
+// loose makes what reaches as far as it can, so parentheses matter most.
+func (g *generator) loose(depth int, give func(int) string) string {
+	switch g.Intn(3) {
+	case 0:
+		return g.op("$if", g.condition(depth), give(depth), give(depth))
+	case 1:
+		in, start, item := g.list(depth), give(depth), g.fresh()
+		next := g.with([]string{item, "so_far"}, func() string { return give(depth) })
+		return fmt.Sprintf(`{"$fold":{"in":%s,"as":%s,"start":%s,"next":%s}}`, in, quoted(item), start, next)
+	}
+	var steps, names []string
+	for range 1 + g.Intn(3) {
+		name := g.fresh()
+		steps = append(steps, quoted(name)+":"+g.with(names, func() string { return g.value(depth) }))
+		names = append(names, name)
+	}
+	g.Shuffle(len(steps), func(i, j int) { steps[i], steps[j] = steps[j], steps[i] })
+	return `{"$let":{` + strings.Join(steps, ",") + `},"in":` + g.with(names, func() string { return give(depth) }) + `}`
+}
+
+func (g *generator) function() Definition {
+	of := []string{"a", "if", "not", "and", "or", "else", "x-y", "so odd"}
+	var encoded, used []string
+	for _, name := range of {
+		encoded = append(encoded, quoted(name))
+		used = append(used, `{"$":`+quoted(name)+`}`)
+	}
+	body := g.with(of, func() string { return g.value(1 + g.Intn(6)) })
+	return Definition{orisun.FunctionDefinedEventType, fmt.Sprintf(`{"function":%s,"of":[%s],"is":[%s,%s]}`,
+		quoted(g.name()), strings.Join(encoded, ","), strings.Join(used, ","), body)}
+}
+
+func (g *generator) rule() Definition {
+	g.names = []string{"event", "line", "found", "if"}
+	depth := 1 + g.Intn(4)
+	eventTypes := func() string {
+		if g.Intn(3) == 0 {
+			return `["A",` + quoted("B"+g.name()) + `,"last","any"]`
+		}
+		return quoted(g.name())
+	}
+	criterion := func() string {
+		terms := []string{`"k.` + "x y" + `":` + g.number(0), `"limited":{"$at_least":"2026-01-01","$at_most":` + g.reference() + `}`}
+		if g.Intn(3) > 0 {
+			terms = append(terms, `"__eventType":`+eventTypes(), `"and":`+g.pick(g.reference(), g.op("$add", g.number(depth), "1"), g.condition(depth)))
+		}
+		return "{" + strings.Join(terms, ",") + "}"
+	}
+	g.names = []string{"event", "line"} // so that lookups do not go in circles
+	find := "[" + strings.Join(g.some(criterion), ",") + "]"
+	g.names = append(g.names, "found", "if")
+	use := `{"$equal":[{"$":"found.x"},{"$":"if"}]}`
+	data := fmt.Sprintf(`{"rule":%s,"on":%s,"id":"journal","each":{"line":{"in":"event.lines"}},"find":{"found":%s},
+	  "let":{"if":{"$new_id":"uuid"}},"when":%s,"require":{"uses \"all\"":%s,%s:%s},
+	  "record":[{"__eventType":%s,"id":{"$":"if"}},{"__eventType":"Z"},{"__eventType":"Z","then":%s,"x y":%s}]}`,
+		quoted(g.name()), quoted("On "+g.name()), find, g.condition(depth), use, quoted(g.name()), g.condition(depth),
+		quoted("R"+g.name()), g.value(depth), g.value(depth))
+	return Definition{orisun.RuleDefinedEventType, data}
+}
+
+func TestRoundTripRandomDefinitions(t *testing.T) {
+	g := &generator{Rand: rand.New(rand.NewSource(1))}
+	tried := map[string]int{}
+	for range 20000 {
+		for _, make := range []func() Definition{g.function, g.rule} {
+			definition := make()
+			if _, err := rules.ParseChange(definition.EventType, definition.Data); err != nil {
+				continue
+			}
+			tried[definition.EventType]++
+			requireRoundTrip(t, definition)
+		}
+	}
+	t.Log(tried)
+	require.Greater(t, min(tried[orisun.FunctionDefinedEventType], tried[orisun.RuleDefinedEventType]), 5000, tried)
+}
+
+// Whatever Read is given, it returns; and whatever it accepts can be printed.
+func TestReadDamagedText(t *testing.T) {
+	g := &generator{Rand: rand.New(rand.NewSource(2))}
+	source, accepted := "", 0
+	for _, data := range append(storagecontract.DebtFunctions, dataOfRepayments(t)...) {
+		printed, err := Print(Definition{orisun.FunctionDefinedEventType, data})
+		require.NoError(t, err)
+		source = printed
+		for range 1500 {
+			at, to := g.Intn(len(source)), g.Intn(len(source))
+			length := 1 + g.Intn(min(12, len(source)-at))
+			damaged := source[:at] + source[at+length:]
+			if g.Intn(2) == 0 {
+				to = min(to, len(damaged))
+				damaged = damaged[:to] + source[at:at+length] + damaged[to:]
+			}
+			definitions, err := Read(damaged)
+			if err != nil {
+				continue
+			}
+			accepted++
+			for _, definition := range definitions {
+				requireRoundTrip(t, definition)
+			}
+		}
+	}
+	require.Greater(t, accepted, 100)
+}
+
+func dataOfRepayments(t *testing.T) []string {
+	content, err := os.ReadFile("../testdata/repayment_functions.jsonl")
+	require.NoError(t, err)
+	return strings.Split(strings.TrimSpace(string(content)), "\n")
+}

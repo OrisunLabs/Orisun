@@ -189,3 +189,24 @@ func dateValue(d day, err error) (value, error) {
 	}
 	return d, nil
 }
+
+// Operands returns how many values an operator such as "$add" takes, so that
+// tools which write expressions know the same operators as this package. It is 0
+// for operators that are written in a form of their own. An operator of one value
+// takes it directly, and others take a list.
+func Operands(operator string) (count int, known bool) {
+	switch operator {
+	case reference, opLet, opFold, opCall, opNewID, opSum, opRound, opAny, opAll:
+		return 0, true
+	case opNot:
+		return 1, true
+	case opDefault, opEqual, opGet:
+		return 2, true
+	case opIf:
+		return 3, true
+	}
+	if strict := operations[operator]; strict != nil {
+		return len(strict.needs), true
+	}
+	return 0, false
+}

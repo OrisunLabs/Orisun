@@ -64,6 +64,8 @@ grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<'EOF'
 EOF
 ```
 
+You can also write rules as [short text](./rule-notation) and turn it into this JSON.
+
 - Save `$RuleDefined` with the same name to replace a rule.
 - Save `$RuleRetired` with `{"rule": "username-registered-once"}` to end it.
 - A rule judges later saves. It never judges events that already exist, or other

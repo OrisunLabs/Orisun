@@ -22,6 +22,9 @@ one day, rounded to cents:
 - Any other object or list is written as itself, and can contain expressions.
 - Strings, numbers, and booleans stand for themselves.
 
+Larger expressions are easier to write and review as [short text](./rule-notation),
+where the same one is `round(loan.principal * loan.rate / 365, 2, half_even)`.
+
 A definition is refused with `INVALID_ARGUMENT` if an operation could never work,
 such as adding a condition to a number.
 

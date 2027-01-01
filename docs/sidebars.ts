@@ -23,6 +23,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'concepts/rules',
         'concepts/rule-expressions',
+        'concepts/rule-notation',
         'concepts/command-context-consistency',
         'concepts/positions',
         'concepts/storage-backends',
