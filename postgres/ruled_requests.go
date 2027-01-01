@@ -105,7 +105,7 @@ func ruleRequests(events eventstore.PreparedEventBatch) ([]rules.Request, error)
 	requests := make([]rules.Request, len(events))
 	for i, event := range events {
 		requests[i] = rules.Request{EventType: event.EventType, Data: event.DataJSON}
-		if rules.IsRuleEvent(event.EventType) {
+		if rules.IsDefinition(event.EventType) {
 			change, err := rules.ParseChange(event.EventType, event.DataJSON)
 			if err != nil {
 				return nil, err

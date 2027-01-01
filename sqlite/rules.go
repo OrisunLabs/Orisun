@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/orisun"
@@ -12,16 +13,18 @@ import (
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
-// loadActiveRules replays the boundary's rule events. A stored rule that cannot
+var loadDefinitionsSQL = "SELECT event_type, data, global_id, transaction_id FROM orisun_es_event WHERE event_type IN ('" +
+	strings.Join(rules.DefinitionEventTypes(), "', '") + "') ORDER BY global_id"
+
+// loadActiveRules replays the boundary's definitions. A stored one that cannot
 // be read fails the load: continuing would silently drop its protection.
 func loadActiveRules(conn *sqlite.Conn) (*rules.Set, error) {
 	var changes []rules.Change
-	err := sqlitex.Execute(conn, "SELECT event_type, data, global_id, transaction_id FROM orisun_es_event WHERE event_type IN (?1, ?2) ORDER BY global_id", &sqlitex.ExecOptions{
-		Args: []any{rules.DefinedEventType, rules.RetiredEventType},
+	err := sqlitex.Execute(conn, loadDefinitionsSQL, &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			change, err := rules.ParseChange(stmt.ColumnText(0), stmt.ColumnText(1))
 			if err != nil {
-				return fmt.Errorf("rule event at position %d: %w", stmt.ColumnInt64(2), err)
+				return fmt.Errorf("definition at position %d: %w", stmt.ColumnInt64(2), err)
 			}
 			changes = append(changes, change.At(orisun.Position{CommitPosition: stmt.ColumnInt64(3), PreparePosition: stmt.ColumnInt64(2)}))
 			return nil
@@ -94,10 +97,10 @@ func requestsOf(events []preparedEventRow) ([]rules.Request, error) {
 	return requests, nil
 }
 
-// ruleChangeOf parses a rule event before writer ownership. Other events have
+// ruleChangeOf parses a definition before writer ownership. Other events have
 // no change.
 func ruleChangeOf(eventType, data string) (*rules.Change, error) {
-	if !rules.IsRuleEvent(eventType) {
+	if !rules.IsDefinition(eventType) {
 		return nil, nil
 	}
 	change, err := rules.ParseChange(eventType, data)

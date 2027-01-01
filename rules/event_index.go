@@ -24,7 +24,9 @@ func (x *eventIndex) add(event *record) { x.events = append(x.events, event) }
 func (x *eventIndex) candidates(c criterion) (byValue, uncertain []int) {
 	var keys strings.Builder
 	for _, t := range c.terms {
-		appendKey(&keys, t.key)
+		if t.operator == "" {
+			appendKey(&keys, t.key)
+		}
 	}
 	index := x.byKeys[keys.String()]
 	if index == nil {
@@ -44,18 +46,23 @@ func (x *eventIndex) candidates(c criterion) (byValue, uncertain []int) {
 		}
 	}
 	var key strings.Builder
-	for _, value := range c.values {
-		appendKey(&key, value)
+	for i, value := range c.values {
+		if c.terms[i].operator == "" {
+			appendKey(&key, value)
+		}
 	}
 	return index.byValue[key.String()], index.uncertain
 }
 
-// key joins the values that a pattern compares. The event is not comparable if
+// key joins the values that a pattern compares for equality. The event is not comparable if
 // one is missing, and the key is not certain if one is not plain text.
 func (r *record) key(terms pattern) (key string, comparable, certain bool) {
 	var joined strings.Builder
 	certain = true
 	for _, t := range terms {
+		if t.operator != "" {
+			continue
+		}
 		text := r.eventType
 		if t.key != eventTypeKey {
 			raw, ok := r.members[t.key]

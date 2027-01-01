@@ -26,7 +26,7 @@ func SystemEvents(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 
 	for _, eventType := range orisun.SystemEventTypes() {
 		if eventType != orisun.RuleDefinedEventType && eventType != orisun.RuleRetiredEventType {
-			require.NoError(t, save(nil, eventType, `{"rule":"r","on":"Other"}`))
+			require.NoError(t, save(nil, eventType, systemEventData(eventType, `"rule":"r","on":"Other"`)))
 		}
 	}
 
@@ -86,6 +86,17 @@ func SystemEvents(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 	}
 }
 
+// systemEventData adds what an event of this type cannot do without.
+func systemEventData(eventType, fields string) string {
+	switch eventType {
+	case orisun.FunctionDefinedEventType: // which has no room for other fields
+		return `{"function":"f","of":[],"is":1}`
+	case orisun.FunctionRetiredEventType:
+		return `{"function":"f",` + fields + `}`
+	}
+	return `{` + fields + `}`
+}
+
 // SystemEventsWithinSave verifies that rules, too, see a rule event only when
 // they name its type, even one that precedes the judged event in the same save.
 // The boundary must have no rules.
@@ -108,7 +119,7 @@ func SystemEventsWithinSave(t *testing.T, saver orisun.EventsSaver, boundary str
 	require.NoError(t, save(event("Unnamed", `{}`)))
 	for _, eventType := range orisun.SystemEventTypes() {
 		if eventType != orisun.RuleDefinedEventType && eventType != orisun.RuleRetiredEventType {
-			require.NoError(t, save(event(eventType, `{"on":"Idle"}`), event("Unnamed", `{}`)), eventType)
+			require.NoError(t, save(event(eventType, systemEventData(eventType, `"on":"Idle"`)), event("Unnamed", `{}`)), eventType)
 		}
 	}
 	require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(save(idle, event("Named", `{}`))))

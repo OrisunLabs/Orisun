@@ -142,18 +142,18 @@ func TestEnrollment(t *testing.T) {
 	)}
 	l.refuse("Enroll", `{"course":"go","student":"a"}`, `"a seat is free" cannot be checked: no earlier event matches "course"`)
 	l.accept("CourseOpened", `{"course":"go","capacity":2,"taken":0}`)
-	l.accept("Enroll", ` { "course":"go", "student":"a" } `, event{"Enrolled", `{"course":"go","student":"a","capacity":2,"taken":1}`})
+	l.accept("Enroll", ` { "course":"go", "student":"a" } `, event{"Enrolled", `{"capacity":2,"course":"go","student":"a","taken":1}`})
 	l.refuse("Enroll", `{"course":"go","student":"a"}`, "not enrolled yet")
-	l.accept("Enroll", `{"course":"go","student":"b"}`, event{"Enrolled", `{"course":"go","student":"b","capacity":2,"taken":2}`})
+	l.accept("Enroll", `{"course":"go","student":"b"}`, event{"Enrolled", `{"capacity":2,"course":"go","student":"b","taken":2}`})
 	l.refuse("Enroll", `{"course":"go","student":"c"}`, "a seat is free")
 	l.refuse("Unenroll", `{"course":"go","student":"c"}`, `"enrolled"`)
-	l.accept("Unenroll", `{"course":"go","student":"a"}`, event{"Unenrolled", `{"course":"go","student":"a","capacity":2,"taken":1}`})
+	l.accept("Unenroll", `{"course":"go","student":"a"}`, event{"Unenrolled", `{"capacity":2,"course":"go","student":"a","taken":1}`})
 
 	// Requests of one save see each other's facts, and stand or fall together.
 	require.NoError(t, l.save(event{"Unenroll", `{"course":"go","student":"b"}`}, event{"Enroll", `{"course":"go","student":"b"}`}))
 	require.Contains(t, l.events[len(l.events)-1].data, `"taken":1`)
 	requireViolation(t, l.save(event{"Enroll", `{"course":"go","student":"c"}`}, event{"Enroll", `{"course":"go","student":"c"}`}),
-		`"not enrolled yet" does not hold; the latest "course" event is earlier in this save; the latest "student" event is earlier in this save`)
+		`"a seat is free" does not hold; the latest "course" event is earlier in this save; the latest "student" event is earlier in this save`)
 	l.refuse("Enrolled", `{"course":"go","student":"z","capacity":9,"taken":0}`, `callers cannot save this type`)
 }
 
@@ -180,10 +180,12 @@ func TestChainedLookups(t *testing.T) {
 		{"Shop", `{"shop":"s1","region":"r1"}`}, {"Shop", `{"shop":"s2","region":"r2"}`}, {"Shop", `{"shop":"s3"}`},
 		{"Order", `{"order":"o","shop":"s1"}`},
 	}}
-	const rest = `"at":"2026-01-02T03:04:05Z","now":"` + now + `","type":"Region"}`
-	l.accept("E", `{"order":"o","fallback":"none"}`, event{"F", `{"tax":5,` + rest})
+	fact := func(tax int) string {
+		return fmt.Sprintf(`{"at":"2026-01-02T03:04:05Z","now":%q,"tax":%d,"type":"Region"}`, now, tax)
+	}
+	l.accept("E", `{"order":"o","fallback":"none"}`, event{"F", fact(5)})
 	// A criterion that depends on a missing event matches nothing. The others remain.
-	l.accept("E", `{"order":"gone","fallback":"s2"}`, event{"F", `{"tax":7,` + rest})
+	l.accept("E", `{"order":"gone","fallback":"s2"}`, event{"F", fact(7)})
 	l.refuse("E", `{"order":"gone","fallback":"s3"}`, `no earlier event matches "region"`)
 	l.refuse("E", `{"order":"gone"}`, `"event.fallback" is missing`)
 }
@@ -209,7 +211,7 @@ func TestEach(t *testing.T) {
 		`{"items":[{"a.b":{},"n":1}]}`:                     `must be a string, boolean, or integer`,
 		`{"items":[{"a.b":"p","a.b":"q","n":1}]}`:          `field "a.b" is repeated`,
 		`{"items":[{"a.b":"p","n":1.5}]}`:                  `plain 64-bit integer`,
-		`{"items":[{"a.b":"p","n":"01"}]}`:                 `whole number`,
+		`{"items":[{"a.b":"p","n":"01"}]}`:                 `must be a number`,
 		`{"items":[{"a.b":"p","n":1},{"a.b":null,"n":1}]}`: `field "a.b" is missing`,
 	} {
 		l.refuse("E", data, reason)
@@ -217,7 +219,7 @@ func TestEach(t *testing.T) {
 }
 
 func TestExpressions(t *testing.T) {
-	const missing, repeated, whole = "is missing", "is repeated", "whole number"
+	const missing, repeated, order = "is missing", "is repeated", "must be a number"
 	big := "1" + strings.Repeat("0", 60)
 	found := `{"n":5,"text":"5","t":true,"null":null,"o":{"a":1},"f":1.50,"d":1,"d":2,"max":9223372036854775807,"min":-9223372036854775808,"a.b":7,"word":"x","zero":"007","minus":"-0","plus":"+5","big":"` + big + `","cents":"-250","long":"` + strings.Repeat("9", 1000) + `","longer":"` + strings.Repeat("9", 1001) + `"}`
 	h := history{{"L", found}}
@@ -230,7 +232,11 @@ func TestExpressions(t *testing.T) {
 		`{"$equal":[` + l("t") + `,"true"]}`:                                 "",
 		`{"$equal":["\u0061","a"]}`:                                          "",
 		`{"$equal":["a","A"]}`:                                               "no",
-		`{"$equal":[` + l("a.b") + `,7]}`:                                    "",
+		`{"$equal":[` + l("o.a") + `,1]}`:                                    "",
+		`{"$equal":[` + l("o.b") + `,1]}`:                                    "no",
+		`{"$equal":[` + l("n.a") + `,1]}`:                                    "no", // a number has no fields
+		`{"$equal":[` + l("a.b") + `,7]}`:                                    "",   // the whole name is tried first
+		`{"$equal":[{"$get":[{"$":"l"},"a.b"]},7]}`:                          "",
 		`{"$equal":[` + l("__eventType") + `,"L"]}`:                          "",
 		`{"$equal":[` + e("__eventType") + `,"E"]}`:                          "",
 		`{"$equal":[` + l("gone") + `,` + l("gone") + `]}`:                   "no", // missing equals nothing
@@ -251,11 +257,11 @@ func TestExpressions(t *testing.T) {
 		`{"$equal":[{"$subtract":[` + l("big") + `,` + l("big") + `]},0]}`:   "",
 		`{"$equal":[{"$min":[` + l("big") + `,` + l("n") + `]},5]}`:          "",
 		`{"$equal":[{"$min":[` + l("cents") + `,` + l("n") + `]},-250]}`:     "",
-		`{"$less_than":[` + l("t") + `,6]}`:                                  whole,
-		`{"$less_than":[` + l("word") + `,6]}`:                               whole,
-		`{"$less_than":[` + l("zero") + `,6]}`:                               whole,
-		`{"$less_than":[` + l("minus") + `,6]}`:                              whole,
-		`{"$less_than":[` + l("plus") + `,6]}`:                               whole,
+		`{"$less_than":[` + l("t") + `,6]}`:                                  order,
+		`{"$less_than":[` + l("word") + `,6]}`:                               order,
+		`{"$less_than":[` + l("zero") + `,6]}`:                               order,
+		`{"$less_than":[` + l("minus") + `,6]}`:                              order,
+		`{"$less_than":[` + l("plus") + `,6]}`:                               order,
 		`{"$less_than":[` + l("longer") + `,6]}`:                             "more than 1000 digits",
 		`{"$equal":[{"$add":[` + l("long") + `,1]},6]}`:                      "more than 1000 digits",
 		`{"$less_than":[` + l("f") + `,6]}`:                                  "plain 64-bit integer",
@@ -266,9 +272,9 @@ func TestExpressions(t *testing.T) {
 		`{"$equal":[{"$subtract":[1,` + l("n") + `]},-4]}`:                   "",
 		`{"$equal":[{"$add":[` + l("max") + `,0]},` + l("max") + `]}`:        "",
 		`{"$equal":[{"$subtract":[` + l("min") + `,0]},` + l("min") + `]}`:   "",
-		`{"$equal":[{"$add":[` + l("max") + `,1]},0]}`:                       "does not fit",
+		`{"$equal":[{"$add":[` + l("max") + `,1]},"9223372036854775808"]}`:   "",
 		`{"$equal":[{"$add":[` + l("max") + `,"1"]},"9223372036854775808"]}`: "",
-		`{"$equal":[{"$subtract":[` + l("min") + `,1]},0]}`:                  "does not fit",
+		`{"$equal":[{"$subtract":[` + l("min") + `,1]},0]}`:                  "no",
 		`{"$equal":[{"$subtract":[-1,` + l("min") + `]},` + l("max") + `]}`:  "",
 		`{"$any":[{"$equal":[1,2]},{"$equal":[1,1]}]}`:                       "",
 		`{"$any":[{"$equal":[1,2]},{"$equal":[1,3]}]}`:                       "no",
@@ -560,6 +566,8 @@ func TestParseRejectsUnreadableRules(t *testing.T) {
 		records(`[{"__eventType":"F","a":1}]`),
 		requires(`{"$less_than":[0,{"$":"event.amount"}]}`),
 		requires(`{"$at_most":["1",2]}`),
+		requires(`{"$":"event.a"}`), requires(`{"$not":{"$":"event.a"}}`), records(`[{"__eventType":"F","a":{"$equal":[1,1]}}]`),
+		finds(`{"l":[{"a":{"$sum":"event.l.a"}}]}`),
 		each(items, `{"$":"x.a.b"}`), each(groups, `{"$":"x.k"}`), each(groups, `{"$sum":"x.a.b"}`), each(groups, `{"$sum":"event.l.a.b"}`),
 	} {
 		_, err := Parse(definition)
@@ -582,7 +590,6 @@ func TestParseRejectsUnreadableRules(t *testing.T) {
 		"id not text":           `{` + names + `,"id":1}`,
 		"empty id":              `{` + names + `,"id":""}`,
 		"reserved id":           `{` + names + `,"id":"__eventType"}`,
-		"when is a value":       `{` + names + `,"when":true,"require":{"c":{"$equal":[1,1]}}}`,
 		"when unknown name":     `{` + names + `,"when":{"$equal":[{"$":"l.a"},1]},"require":{"c":{"$equal":[1,1]}}}`,
 		"empty find":            finds(`{}`),
 		"find not an object":    finds(`[{"a":"1"}]`),
@@ -600,7 +607,6 @@ func TestParseRejectsUnreadableRules(t *testing.T) {
 		"null in criterion":     finds(`{"l":[{"a":null}]}`),
 		"inexact number":        finds(`{"l":[{"a":1.5}]}`),
 		"operator in criterion": finds(`{"l":[{"a":[{"operator":"gt","value":"1"}]}]}`),
-		"sum in criterion":      finds(`{"l":[{"a":{"$sum":"event.l.a"}}]}`),
 		"empty reference":       finds(`{"l":[{"a":{}}]}`),
 		"reserved reference":    finds(`{"l":[{"a":{"$":"event.__writeId"}}]}`),
 		"reference not a field": finds(`{"l":[{"a":{"$":1}}]}`),
@@ -620,7 +626,6 @@ func TestParseRejectsUnreadableRules(t *testing.T) {
 		"sum of one item":       each(items, `{"$sum":"x.a"}`),
 		"field of a group":      each(groups, `{"$":"x.a"}`),
 		"sum without field":     each(groups, `{"$sum":"event.l"}`),
-		"sum of a lookup":       `{` + names + `,` + find + `,"require":{"c":{"$equal":[{"$sum":"l.b.c"},"2"]}}}`,
 		"record nothing":        records(`[]`),
 		"record not an array":   records(`{"__eventType":"F"}`),
 		"record without type":   records(`[{"a":1}]`),
@@ -630,7 +635,6 @@ func TestParseRejectsUnreadableRules(t *testing.T) {
 		"record the request":    records(`[{"__eventType":"E"}]`),
 		"record reserved field": records(`[{"__eventType":"F","__writeId":1}]`),
 		"record empty field":    records(`[{"__eventType":"F","":1}]`),
-		"record condition":      records(`[{"__eventType":"F","a":{"$equal":[1,1]}}]`),
 		"record null":           records(`[{"__eventType":"F","a":null}]`),
 		"record unknown lookup": records(`[{"__eventType":"F","a":{"$":"l.a"}}]`),
 		"record repeated field": records(`[{"__eventType":"F","a":1,"a":2}]`),
@@ -638,28 +642,26 @@ func TestParseRejectsUnreadableRules(t *testing.T) {
 		"require a list":        `{` + names + `,"require":[{"$equal":[1,1]}]}`,
 		"require without name":  `{` + names + `,"require":{"":{"$equal":[1,1]}}}`,
 		"require name twice":    `{` + names + `,"require":{"c":{"$equal":[1,1]},"c":{"$equal":[1,1]}}}`,
-		"require value":         requires(`{"$":"event.a"}`),
-		"require constant":      requires(`true`),
-		"no operator":           requires(`{}`),
+		"an object":             requires(`{}`),
+		"text":                  requires(`"yes"`),
+		"when is a number":      `{` + names + `,"when":1,"require":{"c":{"$equal":[1,1]}}}`,
 		"two operators":         requires(`{"$equal":[1,1],"$at_most":[1,1]}`),
 		"unknown operator":      requires(`{"$greater":[1,1]}`),
 		"earlier reference":     requires(`{"$equal":[{"$event":"a"},1]}`),
 		"one operand":           requires(`{"$equal":[1]}`),
 		"three operands":        requires(`{"$equal":[1,1,1]}`),
 		"operands not an array": requires(`{"$equal":1}`),
-		"equal conditions":      requires(`{"$equal":[{"$equal":[1,1]},true]}`),
 		"order words":           requires(`{"$at_most":["a",2]}`),
 		"order true":            requires(`{"$at_most":[true,2]}`),
 		"add condition":         requires(`{"$equal":[{"$add":[{"$equal":[1,1]},1]},1]}`),
 		"decimal constant":      requires(`{"$less_than":[1.5,2]}`),
-		"not a value":           requires(`{"$not":{"$":"event.a"}}`),
 		"not an array":          requires(`{"$not":[{"$equal":[1,1]}]}`),
 		"any of nothing":        requires(`{"$any":[]}`),
 		"any value":             requires(`{"$any":[1]}`),
 		"reference no field":    requires(`{"$equal":[{"$":"event"},1]}`),
 		"reference empty field": requires(`{"$equal":[{"$":"event."},1]}`),
 		"found reserved":        `{` + names + `,` + find + `,"require":{"c":{"$equal":[{"$":"l.__writeId"},1]}}}`,
-		"nested too deep":       requires(strings.Repeat(`{"$not":`, 20) + `{"$equal":[1,1]}` + strings.Repeat(`}`, 20)),
+		"nested too deep":       requires(strings.Repeat(`{"$not":`, 70) + `{"$equal":[1,1]}` + strings.Repeat(`}`, 70)),
 	} {
 		_, err := Parse(definition)
 		require.Error(t, err, name)
@@ -684,7 +686,7 @@ func observe(t *testing.T, run *DryRun, events history) DryRunResult {
 	for i, e := range events {
 		values := make([]DryRunValue, len(run.Keys()))
 		for j, key := range run.Keys() {
-			require.Equal(t, eventTypeKey, key)
+			require.Equal(t, DryRunKey{Field: eventTypeKey}, key)
 			values[j] = DryRunValue{Text: e.eventType, Found: true}
 		}
 		require.NoError(t, run.Observe(DryRunEvent{Position: orisun.Position{PreparePosition: int64(i)}, EventType: e.eventType, Data: e.data, DateCreated: now, Values: values}))
@@ -693,7 +695,7 @@ func observe(t *testing.T, run *DryRun, events history) DryRunResult {
 }
 
 func TestDryRunNamesUnseenFields(t *testing.T) {
-	run, err := NewDryRun(`{"rule":"r","on":"E","each":{"x":{"in":"event.items"}},"find":{"l":[{"__eventType":"L"}],"never":[{"__eventType":"Never"}]},
+	run, err := NewDryRun(nil, `{"rule":"r","on":"E","each":{"x":{"in":"event.items"}},"find":{"l":[{"__eventType":"L"}],"never":[{"__eventType":"Never"}]},
 		"require":{"a":{"$not":{"$equal":[{"$":"l.typo"},{"$":"event.typo"}]}},"b":{"$not":{"$equal":[{"$":"never.x"},{"$":"x.typo"}]}},
 		           "c":{"$not":{"$equal":[{"$":"event.a"},{"$":"l.__eventType"}]}},"d":{"$less_than":[{"$":"x.n"},{"$":"l.n"}]}}}`, 1)
 	require.NoError(t, err)
@@ -705,7 +707,7 @@ func TestDryRunNamesUnseenFields(t *testing.T) {
 }
 
 func TestDryRunFindsRepeatedIDs(t *testing.T) {
-	run, err := NewDryRun(`{"rule":"r","on":"E","id":"id"}`, 5)
+	run, err := NewDryRun(nil, `{"rule":"r","on":"E","id":"id"}`, 5)
 	require.NoError(t, err)
 	result := observe(t, run, history{{"E", `{"id":"a"}`}, {"E", `{"id":1}`}, {"E", `{"id":"1"}`}, {"E", `{}`}, {"E", `{"id":"b"}`}})
 	require.Equal(t, 5, result.Evaluated)

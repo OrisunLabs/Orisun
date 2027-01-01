@@ -352,7 +352,7 @@ The server rejects the entire request with `INVALID_ARGUMENT` before touching
 storage when any of these rules fail:
 
 - `boundary` is empty, `events` is empty, or event JSON is invalid;
-- a `$RuleDefined` event is not a valid rule, or metadata contains `$recorded_by`;
+- a `$RuleDefined` or `$FunctionDefined` event is not valid, or metadata contains `$recorded_by`;
 - an observation has no query or position;
 - a query has no criteria, a criterion has no tags, or a tag has no key;
 - a position is neither exactly `{-1, -1}` nor a pair of non-negative values;

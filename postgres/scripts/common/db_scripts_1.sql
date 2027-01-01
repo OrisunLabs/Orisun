@@ -59,7 +59,7 @@ $$;
 -- type matches them. This list must equal orisun.SystemEventTypes in Go.
 CREATE OR REPLACE FUNCTION orisun_system_event_types()
 RETURNS TEXT LANGUAGE SQL IMMUTABLE AS $$
- SELECT '''$RuleDefined'', ''$RuleRetired'', ''$IndexDefined'', ''$IndexReady'', ''$IndexFailed'', ''$IndexDropRequested'', ''$IndexDropped'''
+ SELECT '''$RuleDefined'', ''$RuleRetired'', ''$FunctionDefined'', ''$FunctionRetired'', ''$IndexDefined'', ''$IndexReady'', ''$IndexFailed'', ''$IndexDropRequested'', ''$IndexDropped'''
 $$;
 
 -- The predicate for every query that names no type. The Go compiler renders it
@@ -611,10 +611,11 @@ BEGIN
     definition := replace(definition, '{{tail_query}}', quote_literal(format(
         'SELECT GREATEST((SELECT MAX(global_id) FROM %1$I.%2$I), (SELECT MAX(write_id) FROM %1$I.%3$I), -1)',
         schema_name, boundary_name || '_orisun_es_event', boundary_name || '_orisun_es_write')));
-    definition := replace(definition, '{{rule_tail_query}}', quote_literal(format(
-        'SELECT GREATEST((SELECT MAX(global_id) FROM %1$I.%2$I WHERE event_type = %3$L),
-                         (SELECT MAX(global_id) FROM %1$I.%2$I WHERE event_type = %4$L), -1)',
-        schema_name, boundary_name || '_orisun_es_event', '$RuleDefined', '$RuleRetired')));
+    definition := replace(definition, '{{rule_tail_query}}', quote_literal((
+        -- These must equal rules.DefinitionEventTypes in Go.
+        SELECT format('SELECT GREATEST(%s, -1)', string_agg(format('(SELECT MAX(global_id) FROM %I.%I WHERE event_type = %L)',
+            schema_name, boundary_name || '_orisun_es_event', definition_type), ', '))
+        FROM unnest(ARRAY['$RuleDefined', '$RuleRetired', '$FunctionDefined', '$FunctionRetired']) AS definition_type)));
     definition := replace(definition, '{{system_event_types}}', orisun_system_event_types());
     definition := replace(definition, '{{lock_name}}', quote_literal(schema_name || '.' || boundary_name || '::position_draw'));
     EXECUTE definition;

@@ -8,7 +8,7 @@ Orisun is a log with two operations:
 - **Save** appends events if every check holds.
 - **Query** reads matching events, once or continuously.
 
-Rules and indexes are events in the same log. A boundary's history therefore
+Rules, functions, and indexes are events in the same log. A boundary's history therefore
 shows what it enforces as well as what happened.
 
 ## Two kinds of check
@@ -66,8 +66,8 @@ EOF
 
 - Save `$RuleDefined` with the same name to replace a rule.
 - Save `$RuleRetired` with `{"rule": "username-registered-once"}` to end it.
-- A rule judges the events saved after it, including later ones in the same save.
-  It never judges events that already exist.
+- A rule judges later saves. It never judges events that already exist, or other
+  events in the save that defines it.
 - An unreadable `$RuleDefined` is refused with `INVALID_ARGUMENT`. Storing it
   would leave a rule that protects nothing.
 
@@ -137,6 +137,7 @@ As soon as a rule that records `Enrolled` is saved, every caller that still save
 | `id` | Which field makes a repeated request the same request? See [Safe retries](#safe-retries). |
 | `each` | Does it run once per item of a list? See [Lists](#lists). |
 | `find` | Which earlier events matter? |
+| `let` | Which values does the rule work out? See [Named steps](#named-steps). |
 | `when` | Does the rule apply? If this condition is false, the rule is skipped and nothing is refused. |
 | `require` | What must be true? Each condition has a name, which the error reports. |
 | `record` | Which facts follow? |
@@ -151,6 +152,11 @@ As soon as a rule that records `Enrolled` is saved, every caller that still save
 - `event` is the event being saved.
 - Each name in `find` is the event which that lookup found.
 - The name in `each` is the current item.
+- Each name in `let` is a value that the rule works out.
+
+More names lead into objects: `event.customer.address.city`. If a field's own name
+contains dots, such as `scopes.accountId`, the longest name that exists wins.
+Without a field, `{"$": "event"}` is the whole event.
 
 `__eventType` and `__dateCreated` can be read from any event. All events of one
 save share a `__dateCreated`, which Orisun sets. An embedding application can
@@ -159,38 +165,69 @@ save share a `__dateCreated`, which Orisun sets. An embedding application can
 ### Lookups
 
 Each entry of `find` returns the latest event that matches any of its criteria.
-All fields in one criterion must be equal. A list of event types matches any of
+Every field in one criterion must match. A list of event types matches any of
 them.
+
+A field can have limits instead of one value. This finds the rate that was set
+last among those that start on or before the day:
+
+```json
+{
+  "rate": [{
+    "__eventType": "RateSet",
+    "from": {"$at_most": {"$": "event.day"}}
+  }]
+}
+```
+
+`$at_most` and `$at_least` can be combined. Limits must be dates, such as
+`"2026-12-31"`, or JSON numbers, because databases cannot order numbers in text.
+"Latest" always means saved last, not closest to the limit.
 
 A lookup can use what another lookup found, for example to go from a proposal to
 its loan. If the first one found nothing, neither does the second.
 
+### Named steps
+
+`let` names values that the rule works out itself. They can be used in every other
+part, and a step can use other steps in any order:
+
+```json
+{
+  "rule": "pay",
+  "on": "PayDebt",
+  "find": {
+    "debt": [{"__eventType": "DebtChanged", "debt": {"$": "event.debt"}}]
+  },
+  "let": {
+    "journal": {"$new_id": "uuid"},
+    "to_interest": {"$min": [{"$": "event.amount"}, {"$": "debt.interest"}]}
+  },
+  "record": [
+    {
+      "__eventType": "DebtPaid",
+      "debt": {"$": "event.debt"},
+      "journal": {"$": "journal"},
+      "interest": {"$": "to_interest"}
+    },
+    {
+      "__eventType": "JournalPosted",
+      "journal": {"$": "journal"},
+      "amount": {"$": "event.amount"}
+    }
+  ]
+}
+```
+
+A step has one value wherever it is used, so both facts above hold the same
+journal id. `{"$new_id": "uuid"}` can be used only in `let` and `record`, and no
+lookup can depend on it.
+
 ### Expressions
 
-| Expression | Result |
-| --- | --- |
-| `{"$equal": [a, b]}` | True if both values are equal |
-| `{"$less_than": [a, b]}`, `{"$at_most": [a, b]}` | True if `a < b`, or `a <= b` |
-| `{"$not": condition}` | True if the condition is false |
-| `{"$any": [condition, ...]}` | True if at least one condition is true |
-| `{"$add": [a, b]}`, `{"$subtract": [a, b]}` | Sum, or difference |
-| `{"$min": [a, b]}` | The smaller number |
-| `{"$sum": "event.lines.amount"}` | Total of a field over a list or group |
-
-All conditions in `require` must hold, so there is no "and" operator.
-
-**Missing values.** A missing field, a `null`, and a field of a lookup that found
-nothing all equal nothing. `$equal` is then false, and `$not` around it is true.
-Comparing numbers, calculating with, or recording a missing value refuses the
-save, because the event cannot be shown to obey the rule.
-
-**Numbers.** Calculations use whole numbers and are exact. A number can be JSON,
-such as `1050`, or text, such as `"1050"`. If any input is text, the result is
-text. Results stored as JSON numbers must fit 64 bits; text can hold up to 1,000
-digits. Express money in its smallest unit, such as cents.
-
-Decimals can be compared for equality only, and must be sent as text, such as
-`"10.50"`.
+Conditions and values are [expressions](./rule-expressions): they compare,
+calculate, work with dates and lists, and call functions that the application
+defines.
 
 ## Lists
 
@@ -296,7 +333,8 @@ condition did not hold. Repeating the save does not help unless the state change
 
 ## What a rule costs
 
-An event type with no rules costs one lookup in memory. Rules look up earlier
+An event type with no rules costs one lookup in memory. Calculations have a
+[limit](./rule-expressions#limits). Rules look up earlier
 events while the boundary's write lock is held.
 
 :::warning Index the fields in `find` and `id` first
@@ -319,14 +357,15 @@ lacks with [`DryRunRule`](../embedding/go#dry-run-a-rule).
 - See more than one boundary.
 - Count or add up earlier events. Record a running total in each fact instead, as
   `taken` and `balance` do above.
-- Compare times, or calculate with fractions or percentages.
+- Leave a field out of a fact when its value is missing. Give it another value
+  with [`$default`](./rule-expressions#choices-and-missing-values).
 - Start work by itself. Rules run only when a caller saves an event.
 - Control access. Anyone who can save to a boundary can define and retire its
-  rules. See [Security](../operations/security).
+  rules and functions. See [Security](../operations/security).
 
 ## System events
 
-Rule and index events share the log with application events, but queries do not
+Rule, function, and index events share the log with application events, but queries do not
 return them by accident. A criterion matches one only when it requires that type
 by name:
 
@@ -336,7 +375,7 @@ by name:
 
 This applies to reads, subscriptions, and consistency checks alike, and event
 counts leave them out. The hidden types are `$RuleDefined`, `$RuleRetired`,
-`$IndexDefined`, `$IndexReady`, `$IndexFailed`, `$IndexDropRequested`, and
+`$FunctionDefined`, `$FunctionRetired`, `$IndexDefined`, `$IndexReady`, `$IndexFailed`, `$IndexDropRequested`, and
 `$IndexDropped`.
 
 System events do take positions. Every boundary starts with five rules about its

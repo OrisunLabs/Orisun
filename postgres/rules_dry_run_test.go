@@ -116,6 +116,13 @@ func TestPostgresDryRunMatchesCommitPath(t *testing.T) {
 		// Rule events carry an "on" field, but only the second rule names their type.
 		`{"rule":"r","on":"A","find":{"found":[{"on":"A"},{"x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.on"},"A"]},{"$equal":[{"$":"found.x"},"1"]}]}}}}`,
 		`{"rule":"r","on":"A","find":{"found":[{"__eventType":"$RuleDefined","on":"A"},{"x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.on"},"A"]},{"$equal":[{"$":"found.x"},"1"]}]}}}}`,
+		// Limits, whose latest match is not found by its values alone.
+		`{"rule":"r","on":"A","find":{"found":[{"__eventType":"B","x":{"$at_most":{"$default":[{"$":"event.n"},50]}}},{"__eventType":"C","y":{"$":"event.y"},"n":{"$at_least":7,"$at_most":{"$":"event.n"}}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.x"},{"$":"event.x"}]},{"$equal":[{"$":"found.n"},9]}]}}}}`,
+		// Named steps, some of which lookups need, and a whole event as a value.
+		`{"rule":"r","on":"A","let":{"wanted":{"$if":[{"$equal":[{"$":"event.y"},true]},"11",{"$default":[{"$":"event.x"},1]}]},"text":{"$default":[{"$get":[{"$":"found"},"y"]},"none"]}},
+		  "find":{"found":[{"x":{"$":"wanted"}}]},"when":{"$not":{"$equal":[{"$":"text"},"none"]}},"require":{"allowed":{"$not":{"$equal":[{"$":"text"},{"$":"event.y"}]}}}}`,
+		// A function, which must be defined first.
+		`{"rule":"r","on":"A","find":{"found":[{"__eventType":"B","n":{"$":"event.n"}}]},"require":{"allowed":{"$less_than":[{"$call":["gap",{"$":"found.n"},{"$":"event.n"}]},5]}}}`,
 		// Literals only.
 		`{"rule":"r","on":"C","find":{"found":[{"x":1},{"y":true}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"A"]}}}}`,
 	} {
@@ -126,17 +133,22 @@ func TestPostgresDryRunMatchesCommitPath(t *testing.T) {
 			require.NoError(t, err)
 			saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{"test_boundary": {Boundary: "test_boundary", Schema: "public"}})
 			defer saver.close()
+			require.NoError(t, saver.saveRuleTest(t, ruleTestEvent(orisun.FunctionDefinedEventType,
+				`{"function":"gap","of":["a","b"],"is":{"$let":{"by":{"$subtract":[{"$":"a"},{"$default":[{"$":"b"},0]}]}},"in":{"$max":[{"$":"by"},{"$subtract":[0,{"$":"by"}]}]}}}`)))
 			define := ruleTestEvent(rules.DefinedEventType, definition)
 			require.NoError(t, saver.saveRuleTest(t, define))
 			rng := rand.New(rand.NewSource(int64(i)))
 			var want rules.DryRunResult
-			on := []string{"A", "A", "A", "B", "A", "A", "A", "C"}[i]
+			on := []string{"A", "A", "A", "B", "A", "A", "A", "A", "A", "A", "C"}[i]
 			for range 200 {
 				var fields []string
 				for _, field := range []string{"x", "y"} {
 					if rng.Intn(11) < 10 {
 						fields = append(fields, fmt.Sprintf(`%q:%s`, field, values[rng.Intn(len(values))]))
 					}
+				}
+				if rng.Intn(4) > 0 {
+					fields = append(fields, `"n":`+[]string{"3", "7", "9", "11", "100", `"9"`}[rng.Intn(6)])
 				}
 				event := ruleTestEvent([]string{"A", "B", "C"}[rng.Intn(3)], "{"+strings.Join(fields, ",")+"}")
 				if event.EventType == on {

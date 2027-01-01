@@ -98,7 +98,7 @@ func (l memoryLog) latest(criteria []orisun.ReadCriterion) (orisun.Position, err
 				value, ok := l[i].fields[tag.Key]
 				matches = matches && ok && orisun.MatchTagValue(value, tag.Value, tag.Operator)
 			}
-			system := l[i].fields["__eventType"] == rules.DefinedEventType || l[i].fields["__eventType"] == rules.RetiredEventType
+			system := orisun.IsSystemEventType(l[i].fields["__eventType"].(string))
 			if matches && (named || !system) {
 				return l[i].position, nil
 			}
@@ -127,8 +127,17 @@ func TestPostgresRulesMatchSerialModel(t *testing.T) {
 		// Rule events carry an "on" field, but only the second rule names their type.
 		`{"rule":"unnamed","on":"A","find":{"found":[{"on":"B"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.on"},"B"]}}}}`,
 		`{"rule":"named","on":"D","find":{"found":[{"__eventType":"$RuleDefined","on":"B"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.on"},"B"]}}}}`,
+		// Limits, and a function that can be missing or change.
+		`{"rule":"limits","on":"D","find":{"found":[{"__eventType":"A","n":{"$at_most":{"$default":[{"$":"event.n"},8]}}},{"__eventType":"C","y":{"$":"event.y"},"n":{"$at_least":5}}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.n"},9]}}}}`,
+		`{"rule":"calls","on":"B","let":{"limit":{"$call":["limit",{"$default":[{"$":"event.n"},1]}]}},"find":{"found":[{"__eventType":"D","n":{"$at_most":{"$":"limit"}}}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.n"},{"$":"event.n"}]}}}}`,
+		// Reads within a field, whose repeated fields JSONB drops as well.
+		`{"rule":"nested","on":"D","find":{"found":[{"__eventType":"D","x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$equal":[{"$default":[{"$":"found.o.a"},{"$":"event.n"}]},{"$sum":"event.o.b.c"}]}}}}`,
 		// Replaces an earlier rule of the same name.
 		`{"rule":"once","on":"B","find":{"found":[{"y":{"$":"event.y"}}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"C"]}}}}`,
+	}
+	functions := []string{
+		`{"function":"limit","of":["n"],"is":{"$add":[{"$":"n"},1]}}`, `{"function":"limit","of":["n"],"is":{"$multiply":[{"$":"n"},2]}}`,
+		`{"function":"limit","of":["n"],"is":{"$call":["other",{"$":"n"}]}}`, `{"function":"other","of":["n"],"is":{"$":"n"}}`,
 	}
 	values := []string{`1`, `"1"`, `11`, `true`, `"true"`, `1.0`, `null`, `"é"`, `"\u00e9"`, `"1:1"`}
 	rng := rand.New(rand.NewSource(20261231))
@@ -154,12 +163,22 @@ func TestPostgresRulesMatchSerialModel(t *testing.T) {
 						data += fmt.Sprintf(`%q:%s`, field, values[rng.Intn(len(values))])
 					}
 				}
+				if rng.Intn(3) > 0 {
+					data = strings.TrimPrefix(data+`,"n":`+[]string{"1", "3", "5", "9", "10", `"9"`}[max(rng.Intn(30)-24, rng.Intn(5))], ",")
+				}
+				if rng.Intn(3) > 0 {
+					data = strings.TrimPrefix(data+`,"o":`+[]string{`{"a":3,"b":[{"c":3},{"c":0}]}`, `{"a":1,"a":3,"b":[{"c":3}]}`, `{"a":3e0,"b":[{"c":1}]}`, `{"b":[{"c":1,"c":3}]}`, `{"a":5,"b":[]}`}[rng.Intn(5)], ",")
+				}
 				event := ruleTestEvent([]string{"A", "B", "C", "D"}[rng.Intn(4)], "{"+data+"}")
 				switch pick := rng.Intn(60); {
 				case pick < 3:
 					event = ruleTestEvent(rules.DefinedEventType, definitions[rng.Intn(len(definitions))])
 				case pick == 3:
-					event = ruleTestEvent(rules.RetiredEventType, fmt.Sprintf(`{"rule":%q}`, []string{"once", "after", "any", "cross", "named", "unnamed"}[rng.Intn(6)]))
+					event = ruleTestEvent(rules.RetiredEventType, fmt.Sprintf(`{"rule":%q}`, []string{"once", "after", "any", "cross", "named", "unnamed", "limits", "calls", "nested"}[rng.Intn(9)]))
+				case pick < 6:
+					event = ruleTestEvent(orisun.FunctionDefinedEventType, functions[rng.Intn(len(functions))])
+				case pick == 6 && rng.Intn(3) == 0:
+					event = ruleTestEvent(orisun.FunctionRetiredEventType, fmt.Sprintf(`{"function":%q}`, []string{"limit", "other"}[rng.Intn(2)]))
 				}
 				request.events = append(request.events, event)
 			}
@@ -183,7 +202,7 @@ func TestPostgresRulesMatchSerialModel(t *testing.T) {
 			var sent []rules.Request
 			for i, event := range request.events {
 				judged := rules.Request{EventType: event.EventType, Data: event.DataJSON}
-				if rules.IsRuleEvent(event.EventType) {
+				if rules.IsDefinition(event.EventType) {
 					change, err := rules.ParseChange(event.EventType, event.DataJSON)
 					require.NoError(t, err)
 					changes = append(changes, change)
@@ -194,12 +213,15 @@ func TestPostgresRulesMatchSerialModel(t *testing.T) {
 				decoder.UseNumber()
 				fields := map[string]any{}
 				require.NoError(t, decoder.Decode(&fields))
+				// JSONB keeps the last of repeated fields, and respells 3e0.
+				stored, err := json.Marshal(fields)
+				require.NoError(t, err)
 				fields["__eventType"] = event.EventType
 				candidate = append(candidate, struct {
 					position orisun.Position
 					fields   map[string]any
 					data     string
-				}{orisun.Position{CommitPosition: commit, PreparePosition: next + int64(i)}, fields, event.DataJSON})
+				}{orisun.Position{CommitPosition: commit, PreparePosition: next + int64(i)}, fields, strings.ReplaceAll(string(stored), "3e0", "3")})
 			}
 			if failure == nil {
 				_, failure = active.Answer(sent, "", log.find)
@@ -354,7 +376,7 @@ func TestPostgresUnreadableStoredRuleStopsSaves(t *testing.T) {
 	_, err := db.Exec(`UPDATE public.test_boundary_orisun_es_event SET event_type = '$RuleDefined'`)
 	require.NoError(t, err)
 	saver.rules = nil // the view of a node that has just started
-	require.ErrorContains(t, saver.saveRuleTest(t, registered("bob")), "rule event at position 0")
+	require.ErrorContains(t, saver.saveRuleTest(t, registered("bob")), "definition at position 0")
 }
 
 // The function of the preceding release ignores rules, so initialization must
@@ -410,4 +432,30 @@ func TestPostgresSystemEventsWithinSave(t *testing.T) {
 func TestPostgresIndexEvents(t *testing.T) {
 	_, saver, _ := newExecutionTest(t)
 	storagecontract.IndexEvents(t, saver, "test_boundary")
+}
+
+// JSONB drops all but the last of repeated fields and respells numbers, also
+// within a field. A rule must not see the difference between an event that is
+// stored and one that is accepted in the same flush.
+func TestPostgresRulesReadPendingEventsAsStored(t *testing.T) {
+	_, saver, _ := newExecutionTest(t)
+	require.NoError(t, saver.saveRuleTest(t, ruleTestEvent(rules.DefinedEventType, `{"rule":"r","on":"Ask",
+		"find":{"state":[{"__eventType":"State","key":{"$":"event.key"}}]},
+		"require":{"field":{"$equal":[{"$":"state.n.a"},3]},"items":{"$equal":[{"$sum":"state.list.b"},4]}}}`)))
+	for i, fields := range []string{
+		`"n":{"a":1,"a":3},"list":[{"b":4}]`, `"n":{"a":3e0},"list":[{"b":4}]`,
+		`"n":{"a":3},"list":[{"b":1},{"b":1,"b":3}]`, `"n":{"a":3},"list":[{"b":4e0}]`,
+	} {
+		state := func(key string) orisun.PreparedEventBatch {
+			return orisun.PreparedEventBatch{ruleTestEvent("State", fmt.Sprintf(`{"key":"%s-%d",%s}`, key, i, fields))}
+		}
+		ask := func(key string) orisun.PreparedEventBatch {
+			return orisun.PreparedEventBatch{ruleTestEvent("Ask", fmt.Sprintf(`{"key":"%s-%d"}`, key, i))}
+		}
+		require.NoError(t, saver.saveRuleTest(t, state("alone")...))
+		require.NoError(t, saver.saveRuleTest(t, ask("alone")...))
+		for _, err := range flushSaves(t, saver, state("grouped"), ask("grouped")) {
+			require.NoError(t, err, fields)
+		}
+	}
 }

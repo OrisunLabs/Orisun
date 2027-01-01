@@ -46,7 +46,7 @@ func (s *PostgresSaveEvents) prepareSave(events eventstore.PreparedEventBatch, c
 		checks:       compiled,
 		eventCount:   len(events),
 		events:       slices.Clone(events),
-		changesRules: slices.ContainsFunc(events, func(event eventstore.PreparedEvent) bool { return rules.IsRuleEvent(event.EventType) }),
+		changesRules: slices.ContainsFunc(events, func(event eventstore.PreparedEvent) bool { return rules.IsDefinition(event.EventType) }),
 	}, nil
 }
 
@@ -69,7 +69,7 @@ func validatePostgresSaveInput(events eventstore.PreparedEventBatch, consistency
 				return err
 			}
 		}
-		if rules.IsRuleEvent(event.EventType) {
+		if rules.IsDefinition(event.EventType) {
 			if _, err := rules.ParseChange(event.EventType, event.DataJSON); err != nil {
 				return statuscode.New(statuscode.InvalidArgument, err.Error())
 			}

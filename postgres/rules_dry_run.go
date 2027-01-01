@@ -21,13 +21,20 @@ import (
 // writes 1e2 as 100, so an event that a rule would refuse in its original form
 // can pass here.
 func (s *PostgresGetEvents) DryRunRule(ctx context.Context, boundary, definition string, limit int) (rules.DryRunResult, error) {
-	run, err := rules.NewDryRun(definition, limit)
-	if err != nil {
-		return rules.DryRunResult{}, err
-	}
 	entry, ok := s.registry.lookup(boundary)
 	if !ok {
 		return rules.DryRunResult{}, statuscode.Errorf(statuscode.InvalidArgument, "unknown boundary: %s", boundary)
+	}
+	active, err := loadActiveRules(ctx, s.db, postgresEventTable(entry.mapping.Schema, boundary))
+	if err != nil {
+		if ctx.Err() != nil {
+			return rules.DryRunResult{}, statuscode.FromContextError(ctx.Err())
+		}
+		return rules.DryRunResult{}, statuscode.New(statuscode.Internal, err.Error())
+	}
+	run, err := rules.NewDryRun(active.set, definition, limit)
+	if err != nil {
+		return rules.DryRunResult{}, err
 	}
 	result, err := s.dryRun(ctx, entry.mapping.Schema, boundary, run)
 	if err != nil {
@@ -83,8 +90,8 @@ func (s *PostgresGetEvents) dryRun(ctx context.Context, schema, boundary string,
 	return result, err
 }
 
-// dryRunQuery renders fields with the expression that criteria compare, so a
-// dry run and a commit cannot disagree about equality.
+// dryRunQuery renders fields with the expressions that criteria compare, so a
+// dry run and a commit cannot disagree about a match.
 func dryRunQuery(table string, run *rules.DryRun) (string, error) {
 	row := storedRow("")
 	where := "TRUE"
@@ -102,8 +109,11 @@ func dryRunQuery(table string, run *rules.DryRun) (string, error) {
 	var query strings.Builder
 	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN $2 OR event_type = $1 THEN data::TEXT END, date_created")
 	for _, key := range run.Keys() {
-		scalar, _, _ := row.field(key)
-		query.WriteString(", " + scalar)
+		expression, _, document := row.field(key.Field)
+		if key.JSON {
+			expression = "(" + document + ")::TEXT"
+		}
+		query.WriteString(", " + expression)
 	}
 	query.WriteString(" FROM " + table + " WHERE " + where + " ORDER BY global_id")
 	return query.String(), nil

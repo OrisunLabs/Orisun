@@ -2,10 +2,12 @@ package storagecontract
 
 import (
 	"fmt"
+	"math/big"
 	"math/rand"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/orisun"
@@ -103,6 +105,43 @@ var LoanRules = []string{
 	    {"__eventType":"PortfolioCounted","portfolio":{"$":"start.portfolio"},"loans":{"$subtract":[{"$":"book.loans"},1]}}]}`,
 }
 
+// DebtFunctions are what the rules of a debt calculate with. Both the interest of
+// a day and the split of a payment are the application's own.
+var DebtFunctions = []string{
+	dailyInterest(365),
+	`{"function":"pay-oldest","of":["amount","parts"],"is":{"$fold":{"in":{"$":"parts"},"as":"part",
+	  "start":{"left":{"$":"amount"},"parts":[]},
+	  "next":{"$let":{"paid":{"$min":[{"$":"so_far.left"},{"$":"part.owed"}]}},"in":{
+	    "left":{"$subtract":[{"$":"so_far.left"},{"$":"paid"}]},
+	    "parts":{"$append":[{"$":"so_far.parts"},{"$set":[{"$":"part"},"owed",{"$subtract":[{"$":"part.owed"},{"$":"paid"}]}]}]}}}}}}`,
+}
+
+func dailyInterest(daysInYear int) string {
+	return fmt.Sprintf(`{"function":"daily-interest","of":["principal","rate"],
+	  "is":{"$round":[{"$divide":[{"$multiply":[{"$":"principal"},{"$":"rate"}]},%d]},2,"half_even"]}}`, daysInYear)
+}
+
+// DebtRules earn interest day by day at the rate that is known for the day, and
+// split payments: interest first, then the oldest part of the principal.
+var DebtRules = []string{
+	`{"rule":"open-debt","on":"OpenDebt","id":"debt",
+	  "record":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"},"interest":"0.00","parts":{"$":"event.parts"},"next":{"$":"event.from"}}]}`,
+	`{"rule":"earn","on":"EarnInterest",
+	  "find":{"now":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"}}],
+	    "rate":[{"__eventType":"RateSet","from":{"$at_most":{"$":"event.day"}}}]},
+	  "require":{"days follow each other":{"$equal":[{"$":"now.next"},{"$":"event.day"}]}},
+	  "record":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"},"parts":{"$":"now.parts"},"next":{"$add_days":[{"$":"event.day"},1]},
+	    "interest":{"$add":[{"$":"now.interest"},{"$call":["daily-interest",{"$sum":"now.parts.owed"},{"$":"rate.rate"}]}]}}]}`,
+	`{"rule":"pay","on":"PayDebt","id":"payment",
+	  "find":{"now":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"}}]},
+	  "let":{"journal":{"$new_id":"uuid"},"to_interest":{"$min":[{"$":"event.amount"},{"$":"now.interest"}]},
+	    "split":{"$call":["pay-oldest",{"$subtract":[{"$":"event.amount"},{"$":"to_interest"}]},{"$":"now.parts"}]}},
+	  "require":{"something is paid":{"$less_than":[0,{"$":"event.amount"}]},"not more than owed":{"$equal":[{"$":"split.left"},0]}},
+	  "record":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"},"parts":{"$":"split.parts"},"next":{"$":"now.next"},"journal":{"$":"journal"},
+	      "interest":{"$subtract":[{"$":"now.interest"},{"$":"to_interest"}]}},
+	    {"__eventType":"JournalPosted","journal":{"$":"journal"},"payment":{"$":"event.payment"},"interest":{"$":"to_interest"},"principal":{"$subtract":[{"$":"event.amount"},{"$":"to_interest"}]}}]}`,
+}
+
 // application drives one application in an empty boundary.
 type application struct {
 	*testing.T
@@ -116,8 +155,12 @@ type application struct {
 
 // start defines the rules under random names, because the order of names must
 // not affect any outcome.
-func (a *application) start(definitions []string) {
+func (a *application) start(definitions []string, functions ...string) {
 	a.Helper()
+	for _, function := range functions {
+		_, _, err := a.save(orisun.FunctionDefinedEventType, function)
+		require.NoError(a, err)
+	}
 	for i, order := range a.rng.Perm(len(definitions)) {
 		_, rest, _ := strings.Cut(definitions[order], ",")
 		_, _, err := a.save(orisun.RuleDefinedEventType, fmt.Sprintf(`{"rule":"%03d-%d",%s`, a.rng.Intn(1000), i, rest))
@@ -340,4 +383,126 @@ func LoanRepayments(t *testing.T, saver orisun.EventsSaver, reader orisun.Events
 	}
 	require.Greater(t, min(a.accepted, a.refused), 60)
 	require.Positive(t, settled)
+}
+
+// Debts earns interest and takes payments at random, and compares every outcome
+// with plain calculations. The boundary must be empty.
+func Debts(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetriever, boundary string, seed int64) {
+	t.Helper()
+	a := &application{T: t, saver: saver, reader: reader, boundary: boundary, rng: rand.New(rand.NewSource(seed))}
+	a.start(DebtRules, DebtFunctions...)
+	cents := func(n int64) string { return fmt.Sprintf("%d.%02d", n/100, n%100) }
+	day := func(n int) string {
+		return time.Date(2024, 2, 20, 0, 0, 0, 0, time.UTC).AddDate(0, 0, n).Format(time.DateOnly)
+	}
+	type debt struct {
+		next     int
+		interest int64
+		parts    []int64
+	}
+	debts := map[string]*debt{}
+	for i := range 3 {
+		name, next := fmt.Sprintf("debt-%d", i), &debt{next: i}
+		var parts []any
+		for part := range 2 + a.rng.Intn(4) {
+			next.parts = append(next.parts, int64(a.rng.Intn(50_000_00)))
+			parts = append(parts, map[string]any{"number": part + 1, "owed": cents(next.parts[part])})
+		}
+		debts[name] = next
+		a.send(true, true, "OpenDebt", map[string]any{"debt": name, "from": day(i), "parts": parts})
+	}
+	type rate struct {
+		from       int
+		thousandth int64
+	}
+	var rates []rate
+	daysInYear, payments := int64(365), 0
+	for range 400 {
+		name := fmt.Sprintf("debt-%d", a.rng.Intn(3))
+		now := debts[name]
+		switch pick := a.rng.Intn(20); {
+		case pick == 0:
+			// Not always in the order of their days: the latest that applies counts.
+			next := rate{now.next + a.rng.Intn(20) - 5, int64(a.rng.Intn(400))}
+			rates = append(rates, next)
+			a.send(true, false, "RateSet", map[string]any{"from": day(next.from), "rate": fmt.Sprintf("0.%03d", next.thousandth)})
+			continue
+		case pick == 1:
+			daysInYear = 725 - daysInYear
+			a.send(true, false, orisun.FunctionDefinedEventType, functionFields(a, dailyInterest(int(daysInYear))))
+			continue
+		case pick < 14:
+			on := now.next
+			if a.rng.Intn(5) == 0 {
+				on += a.rng.Intn(5) - 2
+			}
+			var applies *rate
+			for i := range rates {
+				if rates[i].from <= on {
+					applies = &rates[i]
+				}
+			}
+			want := on == now.next && applies != nil
+			a.send(want, false, "EarnInterest", map[string]any{"debt": name, "day": day(on)})
+			if !want {
+				continue
+			}
+			principal := int64(0)
+			for _, owed := range now.parts {
+				principal += owed
+			}
+			now.interest += halfEven(principal*applies.thousandth, 1000*daysInYear)
+			now.next++
+		default:
+			owed := now.interest
+			for _, part := range now.parts {
+				owed += part
+			}
+			amount := a.rng.Int63n(min(owed, 9_000_00) + 1)
+			if a.rng.Intn(6) == 0 {
+				amount = owed + a.rng.Int63n(3) - 1
+			}
+			want := amount > 0 && amount <= owed
+			payments++
+			payment := fmt.Sprint("payment-", payments)
+			a.send(want, true, "PayDebt", map[string]any{"debt": name, "payment": payment, "amount": cents(max(amount, 0))})
+			if !want {
+				continue
+			}
+			toInterest := min(amount, now.interest)
+			left := amount - toInterest
+			now.interest -= toInterest
+			for i := range now.parts {
+				paid := min(left, now.parts[i])
+				now.parts[i], left = now.parts[i]-paid, left-paid
+			}
+			journal := a.latest("journal", "debt", name, "DebtChanged")
+			require.Len(t, journal, 36)
+			require.Equal(t, payment, a.latest("payment", "journal", journal, "JournalPosted"))
+			require.Equal(t, cents(toInterest), a.latest("interest", "journal", journal, "JournalPosted"))
+			require.Equal(t, cents(amount-toInterest), a.latest("principal", "journal", journal, "JournalPosted"))
+		}
+		var parts []any
+		for i, owed := range now.parts {
+			parts = append(parts, map[string]any{"number": i + 1, "owed": cents(owed)})
+		}
+		require.Equal(t, fmt.Sprint(parts), a.latest("parts", "debt", name, "DebtChanged"))
+		require.Equal(t, cents(now.interest), a.latest("interest", "debt", name, "DebtChanged"))
+		require.Equal(t, day(now.next), a.latest("next", "debt", name, "DebtChanged"))
+	}
+	require.Greater(t, min(a.accepted, a.refused), 40)
+}
+
+func functionFields(a *application, definition string) (fields map[string]any) {
+	require.NoError(a, json.Unmarshal([]byte(definition), &fields))
+	return fields
+}
+
+// halfEven divides positive numbers.
+func halfEven(n, by int64) int64 {
+	whole, rest := new(big.Int).QuoRem(big.NewInt(n), big.NewInt(by), new(big.Int))
+	if twice := 2 * rest.Int64(); twice > by || (twice == by && whole.Bit(0) == 1) {
+		whole.Add(whole, big.NewInt(1))
+	}
+	return whole.Int64()
 }

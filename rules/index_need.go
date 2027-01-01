@@ -62,8 +62,11 @@ func (p pattern) indexNeed() (IndexNeed, bool) {
 	var need IndexNeed
 	var references, literals []string
 	for _, t := range p {
-		value := t.value
-		if t.source != "" {
+		if t.operator != "" {
+			continue // the lookup filters what the other fields narrow
+		}
+		value := t.literal
+		if t.value != nil {
 			value = unmatchable
 			references = append(references, t.key)
 		} else {

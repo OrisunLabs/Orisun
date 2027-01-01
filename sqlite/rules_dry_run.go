@@ -16,17 +16,9 @@ import (
 // them, and lists the indexes the rule would lack. One read statement supplies a
 // single snapshot of history and never blocks saves on a file-backed boundary.
 func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition string, limit int) (rules.DryRunResult, error) {
-	run, err := rules.NewDryRun(definition, limit)
-	if err != nil {
-		return rules.DryRunResult{}, err
-	}
 	pool, ok := s.registry.eventPool(boundary)
 	if !ok {
 		return rules.DryRunResult{}, statuscode.Errorf(statuscode.InvalidArgument, "unknown boundary: %s", boundary)
-	}
-	query, err := dryRunQuery(run)
-	if err != nil {
-		return rules.DryRunResult{}, statuscode.New(statuscode.InvalidArgument, err.Error())
 	}
 	conn, err := pool.Read.Take(ctx)
 	if err != nil {
@@ -36,6 +28,18 @@ func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition s
 		return rules.DryRunResult{}, err
 	}
 	defer pool.Read.Put(conn)
+	active, err := loadActiveRules(conn)
+	if err != nil {
+		return rules.DryRunResult{}, statuscode.New(statuscode.Internal, err.Error())
+	}
+	run, err := rules.NewDryRun(active, definition, limit)
+	if err != nil {
+		return rules.DryRunResult{}, err
+	}
+	query, err := dryRunQuery(run)
+	if err != nil {
+		return rules.DryRunResult{}, statuscode.New(statuscode.InvalidArgument, err.Error())
+	}
 
 	values := make([]rules.DryRunValue, len(run.Keys()))
 	err = sqlitex.ExecuteTransient(conn, query, &sqlitex.ExecOptions{
@@ -69,8 +73,8 @@ func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition s
 
 const dryRunFixedColumns = 5
 
-// dryRunQuery renders fields with the expression that criteria compare, so a
-// dry run and a commit cannot disagree about equality.
+// dryRunQuery renders fields with the expressions that criteria compare, so a
+// dry run and a commit cannot disagree about a match.
 func dryRunQuery(run *rules.DryRun) (string, error) {
 	where := "1"
 	if selected := run.Criteria(); selected != nil {
@@ -82,7 +86,12 @@ func dryRunQuery(run *rules.DryRun) (string, error) {
 	var query strings.Builder
 	query.WriteString("SELECT transaction_id, global_id, event_type, CASE WHEN ?2 OR event_type = ?1 THEN data END, date_created")
 	for _, key := range run.Keys() {
-		query.WriteString(", " + sqliteJSONScalarTextExpr(key))
+		expression := sqliteJSONScalarTextExpr(key.Field)
+		if key.JSON {
+			document, path := jsonFieldSource(key.Field)
+			expression = document + " -> " + path
+		}
+		query.WriteString(", " + expression)
 	}
 	query.WriteString(" FROM orisun_es_event WHERE " + where + " ORDER BY global_id")
 	return query.String(), nil

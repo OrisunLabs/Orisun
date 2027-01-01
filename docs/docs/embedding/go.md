@@ -484,6 +484,8 @@ if err != nil {
 
 A dry run judges each event against the log as it stood when that event was saved.
 It does not add the facts that the rule would have recorded.
+If the rule calls [functions](../concepts/rule-expressions#functions), they must
+already be saved.
 
 A dry run reads every event that can affect the result, so run it on demand and
 not on a request path. On PostgreSQL it judges events as JSONB stores them: only

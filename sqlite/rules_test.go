@@ -191,7 +191,7 @@ func TestUnreadableRuleIsRejected(t *testing.T) {
 	h.accept(registered("ada"))
 	h.exec(`UPDATE orisun_es_event SET event_type = '$RuleDefined'`)
 	h.pool.activeRules = nil
-	require.ErrorContains(t, h.save(registered("bob")), "rule event at position 1")
+	require.ErrorContains(t, h.save(registered("bob")), "definition at position 1")
 }
 
 func TestStaleObservationPrecedesRule(t *testing.T) {
@@ -374,7 +374,7 @@ func TestSystemEventsWithinSave(t *testing.T) {
 func TestApplications(t *testing.T) {
 	for seed := range int64(4) {
 		for name, application := range map[string]func(*testing.T, eventstore.EventsSaver, eventstore.EventsRetriever, string, int64){
-			"ledger": storagecontract.Ledger, "loans": storagecontract.LoanRepayments,
+			"ledger": storagecontract.Ledger, "loans": storagecontract.LoanRepayments, "debts": storagecontract.Debts,
 		} {
 			t.Run(fmt.Sprintf("%s/%d", name, seed), func(t *testing.T) {
 				h := newRuleHarness(t)

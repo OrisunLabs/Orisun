@@ -83,12 +83,12 @@ func sharesID(rules []*Rule, id string) bool {
 
 // identity is the criterion that finds an earlier request with the same id.
 func (r *Rule) identity(request *record) (criterion, error) {
-	raw, err := request.value(r.id)
+	id, err := request.field(r.id)
 	var text string
-	if err == nil && raw == "" {
+	if err == nil && id == nil {
 		err = errors.New("is missing")
 	} else if err == nil {
-		text, err = scalarText(raw)
+		text, err = textOf(id)
 	}
 	if err != nil {
 		return criterion{}, r.violation("", fmt.Sprintf("its id, field %q: %v", r.id, err))

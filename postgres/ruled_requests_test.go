@@ -17,10 +17,13 @@ import (
 
 func TestPostgresApplications(t *testing.T) {
 	db, saver, getter := newExecutionTest(t)
-	t.Run("ledger", func(t *testing.T) { storagecontract.Ledger(t, saver, getter, "test_boundary", 1) })
-	clearTestEvents(t, db)
-	saver.rules = nil // truncation is outside its view of the active rules
-	t.Run("loans", func(t *testing.T) { storagecontract.LoanRepayments(t, saver, getter, "test_boundary", 2) })
+	for name, application := range map[string]func(*testing.T, orisun.EventsSaver, orisun.EventsRetriever, string, int64){
+		"ledger": storagecontract.Ledger, "loans": storagecontract.LoanRepayments, "debts": storagecontract.Debts,
+	} {
+		clearTestEvents(t, db)
+		saver.rules = nil // truncation is outside its view of the active rules
+		t.Run(name, func(t *testing.T) { application(t, saver, getter, "test_boundary", 1) })
+	}
 }
 
 func openAccount(name string) orisun.PreparedEvent {

@@ -13,6 +13,10 @@ const (
 	RuleDefinedEventType = "$RuleDefined"
 	RuleRetiredEventType = "$RuleRetired"
 
+	// Function events change the calculations that rules can call.
+	FunctionDefinedEventType = "$FunctionDefined"
+	FunctionRetiredEventType = "$FunctionRetired"
+
 	// Index events describe a boundary's indexes. See package indexing.
 	IndexDefinedEventType       = "$IndexDefined"
 	IndexReadyEventType         = "$IndexReady"
@@ -27,7 +31,7 @@ const (
 // lookups, consistency checks, and rules must all apply this in the same way:
 // otherwise a caller could observe one context and be judged against another.
 var systemEventTypes = []string{
-	RuleDefinedEventType, RuleRetiredEventType,
+	RuleDefinedEventType, RuleRetiredEventType, FunctionDefinedEventType, FunctionRetiredEventType,
 	IndexDefinedEventType, IndexReadyEventType, IndexFailedEventType, IndexDropRequestedEventType, IndexDroppedEventType,
 }
 

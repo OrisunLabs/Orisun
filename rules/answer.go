@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/OrisunLabs/Orisun/internal/eventdata"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
@@ -28,7 +29,7 @@ type Find func(criteria []orisun.ReadCriterion) (*FoundEvent, error)
 type Request struct {
 	EventType string
 	Data      string
-	// Change is set for rule events.
+	// Change is set for definitions.
 	Change *Change
 }
 
@@ -48,6 +49,7 @@ type Fact struct {
 func (s *Set) Answer(requests []Request, dateCreated string, find Find) ([][]Fact, error) {
 	answers := make([][]Fact, len(requests))
 	save := &pendingSave{dateCreated: dateCreated, find: find}
+	work := s.newWork(dateCreated)
 	var changes []Change
 	for i, request := range requests {
 		if err := s.CheckSender(request.EventType); err != nil {
@@ -55,9 +57,6 @@ func (s *Set) Answer(requests []Request, dateCreated string, find Find) ([][]Fac
 		}
 		if request.Change != nil {
 			changes = append(changes, *request.Change)
-			if err := s.With(changes...).checkTypes(); err != nil {
-				return nil, err
-			}
 		}
 		if active := s.For(request.EventType); len(active) > 0 {
 			judged, err := newRecord(request.EventType, dateCreated, request.Data)
@@ -67,11 +66,16 @@ func (s *Set) Answer(requests []Request, dateCreated string, find Find) ([][]Fac
 			if err := save.checkIdentity(active, judged); err != nil {
 				return nil, err
 			}
-			if answers[i], err = answer(active, judged, save.lookup); err != nil {
+			if answers[i], err = answer(active, judged, save.lookup, work); err != nil {
 				return nil, err
 			}
 		}
 		save.add(request, answers[i])
+	}
+	if len(changes) > 0 {
+		if err := s.With(changes...).check(); err != nil {
+			return nil, err
+		}
 	}
 	return answers, nil
 }
@@ -84,17 +88,6 @@ func (s *Set) CheckSender(eventType string) error {
 	}
 	if rule, ok := s.recorded[eventType]; ok {
 		return violation(rule, eventType, "", "callers cannot save this type, because rules record it")
-	}
-	return nil
-}
-
-// checkTypes keeps requests and facts apart: a type is saved by callers or
-// recorded by rules, never both.
-func (s *Set) checkTypes() error {
-	for _, rule := range s.byName {
-		if by, ok := s.recorded[rule.on]; ok {
-			return statuscode.Errorf(statuscode.FailedPrecondition, "rule %q cannot answer %s, because rule %q records it", rule.name, rule.on, by)
-		}
 	}
 	return nil
 }
@@ -135,10 +128,15 @@ func (p *pendingSave) lookup(rule *Rule, l *lookup, criteria []criterion) (*reco
 	if err != nil {
 		return nil, rule.violation("", fmt.Sprintf("lookup %q cannot be answered: %v", l.name, err))
 	}
-	if event != nil {
-		return event, nil
+	if event == nil {
+		if event, err = p.find.record(criteria); err != nil {
+			return nil, err
+		}
 	}
-	return p.find.record(criteria)
+	if err := checkLimits(criteria, event); err != nil {
+		return nil, rule.violation("", fmt.Sprintf("lookup %q: %v", l.name, err))
+	}
+	return event, nil
 }
 
 // record returns what a lookup found as expressions see it.
@@ -168,7 +166,7 @@ type run struct {
 	facts   []Fact
 }
 
-func answer(active []*Rule, request *record, find finder) ([]Fact, error) {
+func answer(active []*Rule, request *record, find finder, work *work) ([]Fact, error) {
 	var runs []run
 	recording := 0
 	for _, rule := range active {
@@ -177,7 +175,7 @@ func answer(active []*Rule, request *record, find finder) ([]Fact, error) {
 			return nil, rule.violation("", err.Error())
 		}
 		for _, item := range groups {
-			next, err := rule.run(scope{request: request, item: item, found: make(map[string]*record, len(rule.find))}, find)
+			next, err := rule.run(rule.scope(request, item, work), find)
 			if err != nil {
 				return nil, err
 			}
@@ -207,7 +205,7 @@ func (r *Rule) groups(request *record) ([]*group, error) {
 	if r.each == nil {
 		return []*group{nil}, nil
 	}
-	items, err := request.list(r.each.list)
+	items, err := request.objects(r.each.list)
 	if err != nil {
 		return nil, err
 	}
@@ -220,41 +218,53 @@ func (r *Rule) groups(request *record) ([]*group, error) {
 	}
 	byKey := make(map[string]*group)
 	for i, item := range items {
-		raw, err := item.value(r.each.by)
+		key, err := item.field(r.each.by)
 		var text string
-		if err == nil && raw == "" {
+		if err == nil && key == nil {
 			err = fmt.Errorf("field %q is missing", r.each.by)
 		}
 		if err == nil {
-			text, err = scalarText(raw)
+			text, err = textOf(key)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%q item %d: %w", r.each.list, i+1, err)
 		}
 		of := byKey[text]
 		if of == nil {
-			of = &group{name: r.each.name, by: r.each.by, key: raw}
+			of = &group{name: r.each.name, by: r.each.by, key: key}
 			byKey[text], groups = of, append(groups, of)
-		} else if (of.key[0] == '"') != (raw[0] == '"') {
+		} else if isText(of.key) != isText(key) {
 			// Choosing one would make the result depend on the order of items.
 			return nil, fmt.Errorf("%q item %d: field %q is text in some items and not in others", r.each.list, i+1, r.each.by)
 		}
 		of.items = append(of.items, item)
 	}
 	for text, of := range byKey {
-		if of.key[0] == '"' {
+		if isText(of.key) {
 			// One spelling, whichever item came first.
 			encoded, err := json.Marshal(text)
 			if err != nil {
 				return nil, err
 			}
-			of.key = string(encoded)
+			of.key = scalar(encoded)
 		}
 	}
 	return groups, nil
 }
 
-func (r *Rule) run(s scope, find finder) (run, error) {
+func isText(v value) bool {
+	raw, ok := v.(scalar)
+	return ok && raw[0] == '"'
+}
+
+func (r *Rule) scope(request *record, item *group, work *work) *scope {
+	return &scope{
+		work: work, rule: r, request: request, item: item,
+		found: make(map[string]*record, len(r.find)), steps: make(map[string]step, len(r.let)),
+	}
+}
+
+func (r *Rule) run(s *scope, find finder) (run, error) {
 	result := run{rule: r, lookups: make([][]criterion, len(r.find))}
 	for i := range r.find {
 		l := &r.find[i]
@@ -292,24 +302,21 @@ func (r *Rule) run(s scope, find finder) (run, error) {
 	for _, fact := range r.record {
 		var data strings.Builder
 		data.WriteByte('{')
-		for i, a := range fact.fields {
-			value, err := a.value.value(s)
-			if err == nil && value == "" {
-				err = a.value.missing(s)
+		for i := range fact.fields {
+			a := &fact.fields[i]
+			if i > 0 {
+				data.WriteByte(',')
+			}
+			if err := writeName(&data, a.field); err != nil {
+				return run{}, err
+			}
+			value, err := a.value.present(s)
+			if err == nil {
+				err = write(&data, value, s.work, 0)
 			}
 			if err != nil {
 				return run{}, r.violation("", fmt.Sprintf("cannot record %s: field %q: %v", fact.eventType, a.field, err))
 			}
-			name, err := json.Marshal(a.field)
-			if err != nil {
-				return run{}, err
-			}
-			if i > 0 {
-				data.WriteByte(',')
-			}
-			data.Write(name)
-			data.WriteByte(':')
-			data.WriteString(value)
 		}
 		data.WriteByte('}')
 		result.facts = append(result.facts, Fact{EventType: fact.eventType, Data: data.String(), rule: r})
@@ -375,41 +382,110 @@ type criterion struct {
 	values []string
 }
 
-// bind leaves out patterns that compare with something an earlier lookup did not
-// find, because a missing value equals nothing. The request and its items must
-// have the fields that a lookup uses.
-func (l *lookup) bind(s scope) ([]criterion, error) {
+// bind leaves out patterns that need something an earlier lookup did not find,
+// because a missing value equals nothing. The request and its items must have the
+// fields that a lookup uses.
+func (l *lookup) bind(s *scope) ([]criterion, error) {
 	criteria := make([]criterion, 0, len(l.patterns))
-patterns:
 	for i, p := range l.patterns {
-		values := make([]string, len(p))
-		for j, t := range p {
-			if t.source == "" {
-				values[j] = t.value
-				continue
-			}
-			raw, err := s.read(t.source, t.value)
-			if err == nil && raw == "" {
-				if _, isLookup := s.found[t.source]; isLookup {
-					continue patterns
-				}
-				err = errors.New("is missing")
-			} else if err == nil {
-				values[j], err = scalarText(raw)
-			}
-			if err != nil {
-				return nil, fmt.Errorf("%q %w", t.source+"."+t.value, err)
-			}
+		values, err := p.values(s)
+		if errors.Is(err, errFoundNothing) {
+			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		criteria = append(criteria, criterion{index: i, terms: p, values: values})
 	}
 	return criteria, nil
 }
 
+var errFoundNothing = errors.New("an earlier lookup found nothing")
+
+// values works out what each term compares with.
+func (p pattern) values(s *scope) ([]string, error) {
+	values := make([]string, len(p))
+	for i, t := range p {
+		if t.value == nil {
+			values[i] = t.literal
+			continue
+		}
+		v, err := t.value.present(s)
+		if why := (*absent)(nil); errors.As(err, &why) && t.fromLookup && why.cause != absentField {
+			return nil, errFoundNothing
+		}
+		if err != nil {
+			return nil, err
+		}
+		if t.operator != "" {
+			err = checkLimit(v)
+		}
+		if err == nil {
+			values[i], err = textOf(v)
+		}
+		if err != nil {
+			return nil, t.value.describe(err)
+		}
+	}
+	return values, nil
+}
+
+// checkLimit accepts what every database can put in order. Queries compare text
+// by its characters, which suits dates but not numbers: "9" would follow "10".
+func checkLimit(v value) error {
+	switch limit := v.(type) {
+	case day:
+		return nil
+	case *number:
+		if !limit.text && limit.places == 0 {
+			return nil
+		}
+	case scalar:
+		if limit[0] != '"' {
+			_, err := numberOf(v)
+			return err
+		}
+		if _, err := dateOf(v); err == nil {
+			return nil
+		}
+	}
+	return errors.New("must be a date or a JSON number to limit a lookup; numbers in text cannot be put in order")
+}
+
+// checkLimits refuses an event whose field cannot be put in order, instead of
+// trusting the order in which a database put it.
+func checkLimits(criteria []criterion, event *record) error {
+	if event == nil {
+		return nil
+	}
+	for _, c := range criteria {
+		for i, t := range c.terms {
+			if t.operator == "" {
+				continue
+			}
+			found, err := event.field(t.key)
+			if err != nil {
+				return err
+			}
+			if found == nil {
+				continue // found by another criterion
+			}
+			err = checkLimit(found)
+			if err == nil && isText(found) != isDate(c.values[i]) {
+				err = fmt.Errorf("cannot be compared with %s", c.values[i])
+			}
+			if err != nil {
+				return fmt.Errorf("field %q of the event it finds: %w", t.key, err)
+			}
+		}
+	}
+	return nil
+}
+
 func (c criterion) query() orisun.ReadCriterion {
 	query := orisun.ReadCriterion{Tags: make([]orisun.ReadTag, len(c.terms))}
 	for i, t := range c.terms {
-		query.Tags[i] = orisun.ReadTag{Key: t.key, Value: c.values[i]}
+		query.Tags[i] = orisun.ReadTag{Key: t.key, Value: c.values[i], Operator: t.operator}
 	}
 	return query
 }
@@ -422,9 +498,11 @@ func (c criterion) matches(r *record) (bool, error) {
 	var uncertain error
 	for i, t := range c.terms {
 		if t.key == eventTypeKey {
-			if namesType = true; r.eventType != c.values[i] {
-				return false, nil
+			matched, err := textMatches(r.members[eventTypeKey], c.values[i], t.operator)
+			if !matched || err != nil {
+				return false, err
 			}
+			namesType = namesType || t.operator == ""
 			continue
 		}
 		raw, ok := r.members[t.key]
@@ -433,7 +511,7 @@ func (c criterion) matches(r *record) (bool, error) {
 		}
 		matched, err := false, errors.New("is repeated")
 		if raw != "" {
-			matched, err = textMatches(raw, c.values[i])
+			matched, err = textMatches(raw, c.values[i], t.operator)
 		}
 		if err != nil {
 			uncertain = fmt.Errorf("field %q of %s in the same save %w", t.key, r.eventType, err)
@@ -447,7 +525,37 @@ func (c criterion) matches(r *record) (bool, error) {
 	return uncertain == nil, uncertain
 }
 
-func textMatches(raw, text string) (bool, error) {
+// textMatches applies the operator of a query tag to a field as written.
+func textMatches(raw, text, operator string) (bool, error) {
+	if operator == "" {
+		return textEquals(raw, text)
+	}
+	order := 0
+	switch {
+	case raw[0] == '"':
+		var written string
+		if err := json.Unmarshal([]byte(raw), &written); err != nil {
+			return false, err
+		}
+		order = strings.Compare(written, text)
+	case raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9'):
+		var comparable bool
+		if order, comparable = eventdata.CompareJSONNumbers(raw, text); !comparable {
+			return false, nil
+		}
+	default:
+		return false, nil
+	}
+	switch operator {
+	case "lte":
+		return order <= 0, nil
+	case "gte":
+		return order >= 0, nil
+	}
+	return false, fmt.Errorf("cannot be compared by %q", operator)
+}
+
+func textEquals(raw, text string) (bool, error) {
 	if value, err := scalarText(raw); err == nil {
 		return value == text, nil
 	}
@@ -503,7 +611,7 @@ func ValidateMetadata(metadata string) error {
 }
 
 // evidence names the events that a decision was based on.
-func (r *Rule) evidence(s scope) string {
+func (r *Rule) evidence(s *scope) string {
 	var text strings.Builder
 	for _, l := range r.find {
 		switch found := s.found[l.name]; {

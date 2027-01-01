@@ -7,6 +7,7 @@
 //	id       the field that makes a repeated request the same request
 //	each     run once per item of a list in the request, or per group of items
 //	find     the earlier events that matter
+//	let      named steps of a calculation
 //	when     whether the rule applies at all
 //	require  what must be true
 //	record   the facts that follow
@@ -17,8 +18,10 @@
 package rules
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,9 +41,6 @@ const (
 	eventTypeKey   = orisun.EventTypeKey
 	dateCreatedKey = "__dateCreated"
 
-	// reference marks a value taken from something the rule has a name for, as
-	// in {"$": "account.balance"}.
-	reference = "$"
 	// requestName is what every rule calls the request.
 	requestName = "event"
 )
@@ -56,6 +56,7 @@ type Rule struct {
 	each          *iteration
 	// find is ordered so that each lookup follows those it refers to.
 	find    []lookup
+	let     map[string]*expression
 	when    *expression
 	require []requirement
 	record  []recording
@@ -92,14 +93,18 @@ type assignment struct {
 	value expression
 }
 
-// pattern is a conjunction of equalities with at most one term per key.
+// pattern is a conjunction of comparisons.
 type pattern []term
 
-// term compares key with a literal, or with a field of a named source.
+// term compares a field with a literal, or with what an expression gives.
 type term struct {
-	key    string
-	value  string
-	source string // if set, value names one of its fields
+	key string
+	// operator is that of a query tag. Empty means equal.
+	operator string
+	literal  string
+	value    *expression // nil for a literal
+	// fromLookup is set if the value depends on what another lookup finds.
+	fromLookup bool
 }
 
 // Name identifies the rule within its boundary.
@@ -132,6 +137,8 @@ func Parse(data string) (*Rule, error) {
 			rule.each, err = parseEach(value)
 		case "find":
 			rule.find, err = parseLookups(value)
+		case "let":
+			rule.let, err = parseSteps(value)
 		case "when":
 			var condition expression
 			condition, err = parseCondition(value)
@@ -152,7 +159,8 @@ func Parse(data string) (*Rule, error) {
 		err = rule.validate()
 	}
 	if rule.id != "" {
-		rule.identityTerms = pattern{{key: eventTypeKey, value: rule.on}, {key: rule.id, value: rule.id, source: requestName}}
+		rule.identityTerms = pattern{{key: eventTypeKey, literal: rule.on},
+			{key: rule.id, value: &expression{operator: reference, gives: kindSingle, source: requestName, path: []string{rule.id}}}}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("invalid rule: %w", err)
@@ -169,107 +177,179 @@ func (r *Rule) validate() error {
 	case len(r.require) == 0 && len(r.record) == 0 && (r.id == "" || r.when != nil || r.each != nil):
 		return errors.New("require or record is required")
 	}
-	if r.each != nil && slices.ContainsFunc(r.find, func(l lookup) bool { return l.name == r.each.name }) {
-		return fmt.Errorf("find: %q already names an item of the list", r.each.name)
-	}
 	for _, fact := range r.record {
 		if fact.eventType == r.on {
 			return fmt.Errorf("record: %s is the request itself; callers send it, and rules record other types", r.on)
 		}
 	}
-	used := make(map[string]bool)
-	if err := r.orderLookups(used); err != nil {
-		return fmt.Errorf("find: %w", err)
-	}
-	check := func(e expression) error {
-		if e.source == "" {
-			return nil
-		}
-		used[e.source] = true
-		return r.checkSource(e.source, e.field, e.operator == opSum)
-	}
-	if r.when != nil {
-		if err := r.when.visit(check); err != nil {
-			return fmt.Errorf("when: %w", err)
-		}
-	}
-	for _, requirement := range r.require {
-		if err := requirement.condition.visit(check); err != nil {
-			return fmt.Errorf("require: %q: %w", requirement.name, err)
-		}
-	}
-	for _, fact := range r.record {
-		for _, a := range fact.fields {
-			if err := a.value.visit(check); err != nil {
-				return fmt.Errorf("record: %s: %w", fact.eventType, err)
+	return r.checkNames()
+}
+
+// visitExpressions visits everything that the rule evaluates. Errors say where.
+func (r *Rule) visitExpressions(visit func(*expression) error) error {
+	for _, l := range r.find {
+		for _, p := range l.patterns {
+			for _, t := range p {
+				if t.value == nil {
+					continue
+				}
+				if err := t.value.visit(visit); err != nil {
+					return fmt.Errorf("find: %q: %w", l.name, err)
+				}
 			}
 		}
 	}
-	for _, l := range r.find {
-		if !used[l.name] {
-			return fmt.Errorf("find: %q is never used", l.name)
+	for _, name := range slices.Sorted(maps.Keys(r.let)) {
+		if err := r.let[name].visit(visit); err != nil {
+			return fmt.Errorf("let: %q: %w", name, err)
+		}
+	}
+	if r.when != nil {
+		if err := r.when.visit(visit); err != nil {
+			return fmt.Errorf("when: %w", err)
+		}
+	}
+	for i := range r.require {
+		if err := r.require[i].condition.visit(visit); err != nil {
+			return fmt.Errorf("require: %q: %w", r.require[i].name, err)
+		}
+	}
+	for _, fact := range r.record {
+		for i := range fact.fields {
+			if err := fact.fields[i].value.visit(visit); err != nil {
+				return fmt.Errorf("record: %s: %w", fact.eventType, err)
+			}
 		}
 	}
 	return nil
 }
 
-// orderLookups puts each lookup after those it refers to, and otherwise keeps
-// the written order.
-func (r *Rule) orderLookups(used map[string]bool) error {
-	remaining := r.find
-	ordered := make([]lookup, 0, len(r.find))
-	for len(remaining) > 0 {
-		next := slices.IndexFunc(remaining, func(l lookup) bool {
-			return !l.refersTo(func(source string) bool {
-				return slices.ContainsFunc(remaining, func(other lookup) bool { return other.name == source })
-			})
-		})
-		if next < 0 {
-			return fmt.Errorf("%q depends on itself", remaining[0].name)
+// checkNames checks every use of a name, then puts lookups in an order in which
+// they can run.
+func (r *Rule) checkNames() error {
+	names := make([]string, 0, len(r.find)+len(r.let))
+	for _, l := range r.find {
+		names = append(names, l.name)
+	}
+	names = append(names, slices.Sorted(maps.Keys(r.let))...)
+	taken := map[string]bool{requestName: true}
+	if r.each != nil {
+		taken[r.each.name] = true
+	}
+	for _, name := range names {
+		if taken[name] {
+			return fmt.Errorf("%q names two things", name)
 		}
-		for _, p := range remaining[next].patterns {
-			for _, t := range p {
-				if t.source == "" {
-					continue
-				}
-				used[t.source] = true
-				if err := r.checkSource(t.source, t.value, false); err != nil {
-					return fmt.Errorf("%q: %w", remaining[next].name, err)
+		taken[name] = true
+	}
+	used := make(map[string]bool)
+	err := r.visitExpressions(func(e *expression) error {
+		if e.operator == opLet || e.operator == opFold {
+			for _, name := range e.names {
+				if taken[name] {
+					return fmt.Errorf("%q names two things", name)
 				}
 			}
 		}
-		ordered = append(ordered, remaining[next])
-		remaining = slices.Concat(remaining[:next], remaining[next+1:])
+		if e.source == "" || e.local {
+			return nil
+		}
+		used[e.source] = true
+		return r.checkReference(e)
+	})
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if !used[name] {
+			return fmt.Errorf("%q is never used", name)
+		}
+	}
+
+	uses := make([][]int, len(names))
+	newIDs := make([]bool, len(names))
+	usesOf := func(e *expression) (used []int, newID bool) {
+		_ = e.visit(func(e *expression) error {
+			newID = newID || e.operator == opNewID
+			if i := slices.Index(names, e.source); i >= 0 && !e.local {
+				used = append(used, i)
+			}
+			return nil
+		})
+		return used, newID
+	}
+	for i, l := range r.find {
+		for _, p := range l.patterns {
+			for _, t := range p {
+				if t.value != nil {
+					used, _ := usesOf(t.value)
+					uses[i] = append(uses[i], used...)
+				}
+			}
+		}
+	}
+	for i := len(r.find); i < len(names); i++ {
+		uses[i], newIDs[i] = usesOf(r.let[names[i]])
+	}
+	order, err := dependencyOrder(names, uses)
+	if err != nil {
+		return err
+	}
+	fromLookup := make([]bool, len(names))
+	ordered := make([]lookup, 0, len(r.find))
+	for _, i := range order {
+		for _, other := range uses[i] {
+			newIDs[i] = newIDs[i] || newIDs[other]
+			fromLookup[i] = fromLookup[i] || fromLookup[other]
+		}
+		if i >= len(r.find) {
+			continue
+		}
+		fromLookup[i] = true
+		if newIDs[i] {
+			return fmt.Errorf("find: %q looks for a new id, which no event can have", names[i])
+		}
+		for _, p := range r.find[i].patterns {
+			for j := range p {
+				if p[j].value != nil {
+					used, _ := usesOf(p[j].value)
+					p[j].fromLookup = slices.ContainsFunc(used, func(other int) bool { return fromLookup[other] })
+				}
+			}
+		}
+		ordered = append(ordered, r.find[i])
 	}
 	r.find = ordered
 	return nil
 }
 
-func (l lookup) refersTo(any func(source string) bool) bool {
-	return slices.ContainsFunc(l.patterns, func(p pattern) bool {
-		return slices.ContainsFunc(p, func(t term) bool { return t.source != "" && any(t.source) })
-	})
-}
-
-// checkSource reports whether the rule can read a field of a named source.
-func (r *Rule) checkSource(source, field string, sum bool) error {
-	switch {
-	case r.each != nil && source == r.each.name:
+// checkReference reports whether the rule can read what an expression names.
+func (r *Rule) checkReference(e *expression) error {
+	sum := e.operator == opSum
+	if r.each != nil && e.source == r.each.name {
 		switch {
-		case sum && r.each.by == "":
-			return fmt.Errorf("%s: %q is a single item; add \"by\" to group items", opSum, source)
-		case !sum && r.each.by != "" && field != r.each.by:
-			return fmt.Errorf("%q is a group, whose items can differ in %q; use %s or its %q field", source, field, opSum, r.each.by)
-		case eventdata.IsReservedKey(field):
-			return fmt.Errorf("items have no field %q", field)
+		case sum && r.each.by == "" && len(e.path) == 1:
+			return fmt.Errorf("%s: %q is a single item; add \"by\" to group items", opSum, e.source)
+		case !sum && r.each.by != "" && strings.Join(e.path, ".") != r.each.by:
+			return fmt.Errorf("%q is a group, whose items can differ; use %s or its %q field", e.source, opSum, r.each.by)
+		case len(e.path) > 0 && eventdata.IsReservedKey(e.path[0]):
+			return fmt.Errorf("items have no field %q", e.path[0])
 		}
 		return nil
-	case sum && source != requestName:
-		return fmt.Errorf("%s adds up a list in the request or a group, not %q", opSum, source)
-	case source == requestName || slices.ContainsFunc(r.find, func(l lookup) bool { return l.name == source }):
+	}
+	if sum && len(e.path) < 2 && r.let[e.source] == nil {
+		return fmt.Errorf("%s: %q must name a list and a field of its items", opSum, e.name())
+	}
+	if r.let[e.source] != nil {
 		return nil
 	}
-	return fmt.Errorf("unknown name %q", source)
+	if e.source == requestName || slices.ContainsFunc(r.find, func(l lookup) bool { return l.name == e.source }) {
+		if len(e.path) > 0 && e.path[0] != eventTypeKey && e.path[0] != dateCreatedKey {
+			return validateField(e.path[0])
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown name %q", e.source)
 }
 
 // validateName checks a name that a rule gives to something it can refer to.
@@ -296,14 +376,23 @@ func splitPath(raw string) (source, field string, err error) {
 	return source, field, nil
 }
 
-func parseReference(raw string) (source, field string, err error) {
-	if source, field, err = splitPath(raw); err != nil {
-		return "", "", err
+func parseSteps(raw string) (map[string]*expression, error) {
+	steps := make(map[string]*expression)
+	err := visitObject(raw, func(name, value string) error {
+		if err := validateName(name); err != nil {
+			return err
+		}
+		parsed, err := parser{newIDs: true}.parse(value)
+		if err != nil {
+			return fmt.Errorf("%q: %w", name, err)
+		}
+		steps[name] = &parsed
+		return nil
+	})
+	if err == nil && len(steps) == 0 {
+		err = errors.New("must name at least one step")
 	}
-	if field == eventTypeKey || field == dateCreatedKey {
-		return source, field, nil
-	}
-	return source, field, validateField(field)
+	return steps, err
 }
 
 func parseEach(raw string) (*iteration, error) {
@@ -321,7 +410,6 @@ func parseEach(raw string) (*iteration, error) {
 			case "in":
 				var source string
 				source, each.list, err = splitPath(value)
-				// $sum names a list and a field of its items in one path.
 				if err == nil && (source != requestName || strings.ContainsRune(each.list, '.')) {
 					err = fmt.Errorf("must be a list in the request, such as %q", requestName+".lines")
 				}
@@ -363,14 +451,6 @@ func parseLookups(raw string) ([]lookup, error) {
 	return lookups, err
 }
 
-func parseCondition(raw string) (expression, error) {
-	condition, err := parseExpression(raw, 0)
-	if err == nil && !condition.isCondition() {
-		err = errors.New("must be a condition")
-	}
-	return condition, err
-}
-
 func parseRequire(raw string) ([]requirement, error) {
 	var requirements []requirement
 	err := visitObject(raw, func(name, value string) error {
@@ -409,10 +489,7 @@ func parseRecord(raw string) ([]recording, error) {
 			if err := validateField(field); err != nil {
 				return err
 			}
-			parsed, err := parseExpression(value, 0)
-			if err == nil && parsed.isCondition() {
-				err = errors.New("must be a value, not a condition")
-			}
+			parsed, err := parser{newIDs: true}.parse(value)
 			if err != nil {
 				return fmt.Errorf("field %q: %w", field, err)
 			}
@@ -438,17 +515,18 @@ func validateField(field string) error {
 }
 
 func parseArray(raw string) ([]json.RawMessage, error) {
-	var items []json.RawMessage
+	items, err := parseRawArray(raw)
+	if err == nil && len(items) == 0 {
+		err = errors.New("must not be empty")
+	}
+	return items, err
+}
+
+func parseRawArray(raw string) (items []json.RawMessage, err error) {
 	if !strings.HasPrefix(raw, "[") {
 		return nil, errors.New("must be an array")
 	}
-	if err := json.Unmarshal([]byte(raw), &items); err != nil {
-		return nil, err
-	}
-	if len(items) == 0 {
-		return nil, errors.New("must not be empty")
-	}
-	return items, nil
+	return items, json.Unmarshal([]byte(raw), &items)
 }
 
 func parsePatterns(raw string) ([]pattern, error) {
@@ -467,8 +545,8 @@ func parsePatterns(raw string) ([]pattern, error) {
 				}
 				return err
 			}
-			parsed, err := parseTerm(key, value)
-			terms = append(terms, parsed)
+			parsed, err := parseTerms(key, value)
+			terms = append(terms, parsed...)
 			return err
 		})
 		if err != nil {
@@ -476,7 +554,7 @@ func parsePatterns(raw string) ([]pattern, error) {
 		}
 		// A list of types stands for one criterion per type.
 		for _, eventType := range eventTypes {
-			patterns = append(patterns, append(pattern{{key: eventTypeKey, value: eventType}}, terms...))
+			patterns = append(patterns, append(pattern{{key: eventTypeKey, literal: eventType}}, terms...))
 		}
 		if len(eventTypes) > 0 {
 			continue
@@ -506,32 +584,68 @@ func parseNames(raw string) ([]string, error) {
 	return names, nil
 }
 
-func parseTerm(key, raw string) (term, error) {
-	parsed := term{key: key}
+// comparisons are the operators that a criterion can use besides equality, with
+// the operator of a query tag that does the same.
+var comparisons = map[string]string{"$at_most": "lte", "$at_least": "gte"}
+
+// parseTerms reads what a criterion says about one field: a value it must equal,
+// or its limits.
+func parseTerms(key, raw string) ([]term, error) {
+	var terms []term
 	var err error
-	if key != eventTypeKey && eventdata.IsReservedKey(key) {
+	limits, isObject := strings.CutPrefix(raw, "{")
+	limited := isObject && isComparison(limits)
+	if eventdata.IsReservedKey(key) && (key != eventTypeKey || limited) {
 		err = errors.New("is reserved")
-	} else if strings.HasPrefix(raw, "{") {
-		err = visitObject(raw, func(operator, path string) (err error) {
-			if operator != reference {
-				return fmt.Errorf("unknown operator %q; a lookup compares with a value or {%q: \"name.field\"}", operator, reference)
+	} else if limited {
+		err = visitObject(raw, func(operator, value string) error {
+			if comparisons[operator] == "" {
+				return fmt.Errorf("unknown comparison %q", operator)
 			}
-			parsed.source, parsed.value, err = parseReference(path)
-			return err
+			limit, err := parser{}.parse(value)
+			if err == nil {
+				err = limit.needs(kindNumber | kindDate)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", operator, err)
+			}
+			terms = append(terms, term{key: key, operator: comparisons[operator], value: &limit})
+			return nil
 		})
-		if err == nil && parsed.source == "" {
-			err = fmt.Errorf("%q is required", reference)
-		}
 	} else {
-		parsed.value, err = scalarText(raw)
+		var value expression
+		if value, err = (parser{}).parse(raw); err == nil {
+			err = value.needs(kindSingle)
+		}
+		terms = []term{{key: key, value: &value}}
+	}
+	for i := range terms {
+		if t := &terms[i]; err == nil && t.value.operator == "" {
+			var values []string
+			if values, err = (pattern{*t}).values(&scope{work: &work{}}); err == nil {
+				t.literal, t.value = values[0], nil
+				err = orisun.ValidateTag(key, t.literal, t.operator)
+			}
+		}
 	}
 	if err == nil {
-		err = orisun.ValidateTag(key, parsed.value, "")
+		err = orisun.ValidateTag(key, "", "")
 	}
 	if err != nil {
-		return term{}, fmt.Errorf("field %q: %w", key, err)
+		return nil, fmt.Errorf("field %q: %w", key, err)
 	}
-	return parsed, nil
+	return terms, nil
+}
+
+// isComparison looks at the first member of an object.
+func isComparison(members string) bool {
+	members = strings.TrimLeft(members, " \t\r\n")
+	for operator := range comparisons {
+		if strings.HasPrefix(members, `"`+operator+`"`) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseName(raw string) (string, error) {
@@ -545,27 +659,32 @@ func parseName(raw string) (string, error) {
 	return name, err
 }
 
-// visitObject visits an object's members and refuses repeated keys, on which
-// JSON readers disagree.
+// visitObject visits the members of an object by name, not in the order they
+// were written, which PostgreSQL does not keep. A definition therefore behaves
+// the same, down to the reason it gives first, wherever it is read from.
 func visitObject(raw string, visit func(key, value string) error) error {
 	if !strings.HasPrefix(strings.TrimLeft(raw, " \t\r\n"), "{") {
 		return errors.New("must be an object")
 	}
-	seen := make(map[string]struct{})
-	var visitErr error
+	members := make(map[string]string)
+	var repeated error
 	err := eventdata.VisitRootMembers(raw, func(key, value string) bool {
-		if _, repeated := seen[key]; repeated {
-			visitErr = fmt.Errorf("field %q is repeated", key)
+		if _, seen := members[key]; seen {
+			repeated = fmt.Errorf("field %q is repeated", key)
 			return false
 		}
-		seen[key] = struct{}{}
-		visitErr = visit(key, value)
-		return visitErr == nil
+		members[key] = value
+		return true
 	})
-	if err != nil {
+	if err = cmp.Or(err, repeated); err != nil {
 		return err
 	}
-	return visitErr
+	for _, key := range slices.Sorted(maps.Keys(members)) {
+		if err := visit(key, members[key]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // scalarText renders a JSON scalar as the text that content queries compare. It
