@@ -8,8 +8,8 @@ Orisun is a log with two operations:
 - **Save** appends events if every check holds.
 - **Query** reads matching events, once or continuously.
 
-Rules, functions, [event types](./event-types), and indexes are events in the same log. A boundary's history therefore
-shows what it enforces as well as what happened.
+Rules, functions, [event types](./event-types), [views](./views), and indexes are events in the
+same log. A boundary's history therefore shows what it enforces as well as what happened.
 
 ## Two kinds of check
 
@@ -367,11 +367,11 @@ lacks with [`DryRunRule`](../embedding/go#dry-run-a-rule).
   value with [`$default`](./rule-expressions#choices-and-missing-values).
 - Start work by itself. Rules run only when a caller saves an event.
 - Control access. Anyone who can save to a boundary can define and retire its
-  rules, functions, and types. See [Security](../operations/security).
+  rules, functions, types, and views. See [Security](../operations/security).
 
 ## System events
 
-Rule, function, type, and index events share the log with application events, but
+Rule, function, type, view, and index events share the log with application events, but
 queries do not return them by accident. A criterion matches one only when it requires that type
 by name:
 
@@ -381,7 +381,8 @@ by name:
 
 This applies to reads, subscriptions, and consistency checks alike, and event
 counts leave them out. The hidden types are `$RuleDefined`, `$RuleRetired`,
-`$FunctionDefined`, `$FunctionRetired`, `$TypeDefined`, `$TypeRetired`, `$IndexDefined`,
+`$FunctionDefined`, `$FunctionRetired`, `$TypeDefined`, `$TypeRetired`, `$ViewDefined`,
+`$ViewRetired`, `$ViewReady`, `$ViewFailed`, `$IndexDefined`,
 `$IndexReady`, `$IndexFailed`, `$IndexDropRequested`, and `$IndexDropped`.
 
 System events do take positions. Every boundary starts with five rules about its

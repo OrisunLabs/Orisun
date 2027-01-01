@@ -50,8 +50,12 @@ func Read(source string) (definitions []Definition, err error) {
 			definition.EventType = orisun.TypeDefinedEventType
 			data = r.typed()
 			name = "type " + data.member("type").text
+		case r.takeWord("view"):
+			definition.EventType = orisun.ViewDefinedEventType
+			data = r.view()
+			name = "view " + data.member("view").text
 		default:
-			r.fail(`expected "rule", "function", or "type", not %s`, r.peek())
+			r.fail(`expected "rule", "function", "type", or "view", not %s`, r.peek())
 		}
 		if seen[name] {
 			return nil, lineError(line, "%s is defined twice", name)
@@ -67,6 +71,9 @@ func Read(source string) (definitions []Definition, err error) {
 	}
 	return definitions, nil
 }
+
+// definitionWords start a definition.
+var definitionWords = []string{"rule", "function", "type", "view"}
 
 // syntaxError unwinds the reader, which stops at the first mistake.
 type syntaxError struct{ error }
@@ -184,77 +191,111 @@ func (r *reader) function() (data node) {
 	return data
 }
 
+// parts are what a definition says, by the name that each has in JSON.
+type parts map[string]*node
+
+// once refuses to overwrite a part, and add collects one that repeats.
+func (p parts) once(r *reader, part string, value node) {
+	if p[part] != nil {
+		r.fail("%q is written twice", part)
+	}
+	p[part] = &value
+}
+
+func (p parts) add(r *reader, part, name string, value node) {
+	if p[part] == nil {
+		p[part] = &node{kind: '{'}
+	}
+	if p[part].member(name) != nil {
+		r.fail("%s %q is written twice", part, name)
+	}
+	p[part].set(name, value)
+}
+
+// appendTo collects values in a list.
+func (p parts) appendTo(part string, value node) {
+	if p[part] == nil {
+		p[part] = &node{kind: '['}
+	}
+	p[part].items = append(p[part].items, value)
+}
+
+// moveTo writes the parts in an order.
+func (p parts) moveTo(data *node, order []string) {
+	for _, part := range order {
+		if p[part] != nil {
+			data.set(part, *p[part])
+		}
+	}
+}
+
+// decision reads a part that rules and views share.
+func (r *reader) decision(p parts) bool {
+	switch {
+	case r.takeWord("each"):
+		name := r.name()
+		r.expectWord("in")
+		var from node
+		from.set("in", text(r.path()))
+		if r.takeWord("by") {
+			from.set("by", text(r.path()))
+		}
+		p.once(r, "each", operation(name, from))
+	case r.takeWord("find"):
+		name := r.name()
+		r.expect("=")
+		p.add(r, "find", name, r.lookup())
+	case r.takeWord("let"):
+		name := r.name()
+		r.expect("=")
+		p.add(r, "let", name, r.expression())
+	case r.takeWord("when"):
+		p.once(r, "when", r.expression())
+	default:
+		return false
+	}
+	return true
+}
+
+// endDefinition is called where no part of a definition follows.
+func (r *reader) endDefinition(kind, example string) {
+	if t := r.peek(); t.kind != endToken && !slices.ContainsFunc(definitionWords, r.isWord) {
+		r.fail("expected a part of the %s, such as %q, not %s", kind, example, t)
+	}
+}
+
 func (r *reader) rule() (data node) {
 	data.set("rule", text(r.title()))
 	r.expectWord("on")
 	data.set("on", text(r.title()))
-	parts := make(map[string]*node)
-	// once refuses to overwrite a part, and add collects one that repeats.
-	once := func(part string, value node) {
-		if parts[part] != nil {
-			r.fail("%q is written twice", part)
-		}
-		parts[part] = &value
-	}
-	add := func(part, name string, value node) {
-		if parts[part] == nil {
-			parts[part] = &node{kind: '{'}
-		}
-		if parts[part].member(name) != nil {
-			r.fail("%s %q is written twice", part, name)
-		}
-		parts[part].set(name, value)
-	}
+	parts := make(parts)
 	for {
 		switch {
+		case r.decision(parts):
 		case r.takeWord("id"):
-			once("id", text(r.path()))
-		case r.takeWord("each"):
-			name := r.name()
-			r.expectWord("in")
-			var from node
-			from.set("in", text(r.path()))
-			if r.takeWord("by") {
-				from.set("by", text(r.path()))
-			}
-			once("each", operation(name, from))
-		case r.takeWord("find"):
-			name := r.name()
-			r.expect("=")
-			add("find", name, r.lookup())
-		case r.takeWord("let"):
-			name := r.name()
-			r.expect("=")
-			add("let", name, r.expression())
-		case r.takeWord("when"):
-			once("when", r.expression())
+			parts.once(r, "id", text(r.path()))
 		case r.takeWord("require"):
 			name, condition := r.requirement()
-			add("require", name, condition)
+			parts.add(r, "require", name, condition)
 		case r.takeWord("record"):
 			var fact node
 			fact.set(eventTypeKey, text(r.title()))
-			if !r.peek().is("{") {
-				r.fail("expected the fields in braces, not %s", r.peek())
-			}
-			fields := r.object()
+			fields := r.braced()
 			fact.names, fact.items = append(fact.names, fields.names...), append(fact.items, fields.items...)
-			if parts["record"] == nil {
-				parts["record"] = &node{kind: '['}
-			}
-			parts["record"].items = append(parts["record"].items, fact)
+			parts.appendTo("record", fact)
 		default:
-			for _, part := range ruleParts {
-				if parts[part] != nil {
-					data.set(part, *parts[part])
-				}
-			}
-			if t := r.peek(); t.kind != endToken && !r.isWord("rule") && !r.isWord("function") && !r.isWord("type") {
-				r.fail("expected a part of the rule, such as %q, not %s", "require", t)
-			}
+			r.endDefinition("rule", "require")
+			parts.moveTo(&data, ruleParts)
 			return data
 		}
 	}
+}
+
+func (r *reader) braced() node {
+	if !r.peek().is("{") {
+		r.fail("expected the fields in braces, not %s", r.peek())
+	}
+	return r.object()
 }
 
 func (r *reader) requirement() (name string, condition node) {
@@ -588,4 +629,4 @@ func (r *reader) call() node {
 	return operation(operator, list(operands...))
 }
 
-var errNotDefinition = errors.New("only $RuleDefined, $FunctionDefined, and $TypeDefined can be written as text")
+var errNotDefinition = errors.New("only $RuleDefined, $FunctionDefined, $TypeDefined, and $ViewDefined can be written as text")

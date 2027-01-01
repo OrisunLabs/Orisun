@@ -1,10 +1,10 @@
 ---
 title: Writing Rules as Text
-description: A short notation for rules, functions, and event types, and the tool that turns it into events.
+description: A short notation for rules, functions, event types, and views, and the tool that turns it into events.
 ---
 
-Rules, functions, and event types are stored as JSON, which gets long. You can write them as text
-instead, and turn the text into the events to save:
+Rules, functions, event types, and views are stored as JSON, which gets long. You can write
+them as text instead, and turn the text into the events to save:
 
 ```text title="courses.rules"
 # One seat for each student.
@@ -24,7 +24,8 @@ function daily-interest(principal, rate) = round(principal * rate / 365, 2, half
 ```
 
 Orisun itself reads only the JSON. Text is never stored, and adds nothing that
-[rules](./rules), [expressions](./rule-expressions), and [types](./event-types) cannot do.
+[rules](./rules), [expressions](./rule-expressions), [types](./event-types), and
+[views](./views) cannot do.
 
 ## Convert
 
@@ -41,7 +42,7 @@ but comments and your own layout are gone, so keep the text file under version
 control.
 
 Each definition is checked as it would be when saved, and mistakes are reported with
-their line. Whether a called function exists, and whether rules fit their types, is only checked
+their line. Whether a called function exists, and whether rules and views fit the types, is only checked
 when you save.
 
 Go applications can call `notation.Read` and `notation.Print` from
@@ -97,6 +98,39 @@ type JournalPosted {
 Details follow the form they belong to. In `list of text at most 20`, each text has at
 most 20 characters. With parentheses, as for `tags`, what follows them is about the list.
 
+## Views
+
+A [view](./views) starts with its name and its key. `index` and `derive` can be repeated:
+
+```text
+view open-orders by order
+  index customer, placed_at
+  on OrderPlaced
+    set where order == event.order {
+      customer: event.customer
+      placed_at: event.at
+      lines: 0
+    }
+  on LineAdded
+    each line in event.lines
+    when row.order == event.order
+    set where order == event.order { lines: row.lines + 1 }
+  on OrderShipped or OrderCancelled
+    remove where order == event.order
+  derive size = if row.lines < 10 then "small" else "large"
+```
+
+Each `on` is one handler. It can have `each`, `find`, `let`, and `when`, written as in a
+rule, and ends with what it does:
+
+| Text | Parts |
+| --- | --- |
+| `set where field == value and ... { field: expression }` | `rows` and `set` |
+| `remove where field == value and ...` | `rows` and `remove` |
+
+`on A or B` gives both types the same handler. If one event must do two things, write
+two `on` parts for its type. They run in that order.
+
 ## Expressions
 
 | Text | JSON |
@@ -139,5 +173,5 @@ function late-fee(owed, days) =
   it could be taken for something else. For example, `` `min`(a, b) `` calls your own
   function `min`.
 - The `(` of a call follows its name directly.
-- Retiring a rule, function, or type has no text. Save the
+- Retiring a rule, function, type, or view has no text. Save the
   [retirement event](./rules#define-a-rule).

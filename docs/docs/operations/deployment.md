@@ -78,7 +78,7 @@ Operational notes:
 
 - Persist `/var/lib/orisun` or the configured `ORISUN_SQLITE_DIR`.
 - Run exactly one active Orisun writer node.
-- Back up every `{boundary}.db` file, every `{boundary}_metadata.db` file using a consistent backup of both databases for each boundary. Persist the configured NATS store separately; notifications have no retained event history.
+- Back up every `{boundary}.db` file, every `{boundary}_metadata.db` file using a consistent backup of both databases for each boundary. `{boundary}.views.db` needs no backup, because Orisun builds it again from the log. Persist the configured NATS store separately; notifications have no retained event history.
 - Treat the admin boundary files as mandatory: its event log contains the
   boundary catalog. Restoring application files without the matching admin
   boundary requires an explicit `CreateBoundary` call before those files are usable.

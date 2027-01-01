@@ -303,6 +303,65 @@ Exactly one field of each response is set:
 then new events. Delivery is at least once across restarts: store the position of
 the last event you handled, and pass it as `AfterPosition`.
 
+## Reading a view
+
+`Query` also reads the rows of a [view](../concepts/views). This reads the 20 newest
+accounts of a customer, and how many accounts there are:
+
+```go
+byOpening := []coreeventstore.ViewOrder{{Field: "opened_on", Descending: true}}
+err := store.Query(ctx, coreeventstore.QueryRequest{
+	Boundary: "bank",
+	Query: coreeventstore.Query{Criteria: []coreeventstore.Criterion{{
+		Tags: []coreeventstore.Tag{{Key: "customer", Value: "c-1"}},
+	}}},
+	Limit: 20,
+	View: &coreeventstore.ViewRead{
+		Name:    "accounts",
+		OrderBy: byOpening,
+		Reached: &saved,
+		Totals:  []coreeventstore.ViewTotal{{Sum: "balance"}},
+	},
+}, func(ctx context.Context, response coreeventstore.QueryResponse) error {
+	switch {
+	case response.Row != nil:
+		return show(response.Row.Data)
+	case response.Total != nil:
+		return showTotal(response.Total.Count, response.Total.Sum)
+	}
+	return nil
+})
+```
+
+`Query` selects rows by their fields, as it selects events, and `Limit` bounds them. The
+other fields of `QueryRequest` cannot be used with `View`.
+
+| Field of `View` | Meaning |
+| --- | --- |
+| `Name` | The view to read. |
+| `OrderBy` | The order of the rows. Equal rows follow the key. |
+| `AfterRow` | Continue after the row with this `Cursor`. `OrderBy` must have the same fields. |
+| `Reached` | Wait until the rows include every event up to this position, such as the one that a save returned. |
+| `Totals` | Counts and sums over every row that `Query` selects, whatever `Limit` is. |
+
+- For the page before a row, pass its cursor as `AfterRow` and turn every direction in
+  `OrderBy` around. The rows then arrive in the opposite order.
+- Each total can select among the rows with its own `Query`. `Sum` adds up a field
+  exactly, and `By` gives one total for each value of a field.
+- Rows come first, then totals, then a `ContextPosition`, which is the last event that
+  the rows include. All are from one snapshot.
+- Numbers order by value, and text by its characters. Decimals in text are text: they
+  can be added up, but `"10"` comes before `"9"`.
+- An [index of the view](../concepts/views#parts-of-a-view) makes selecting and ordering
+  fast. Without one, a read goes through every row.
+
+| Status | Meaning |
+| --- | --- |
+| `NOT_FOUND` | No such view is defined. |
+| `UNAVAILABLE` | The view is being built for the first time. |
+| `FAILED_PRECONDITION` | The view [has stopped](../concepts/views#when-a-view-stops), or a field to add up holds something other than numbers. |
+| `INVALID_ARGUMENT` | The request combines fields that do not fit together. |
+
 ## Reading events in-process
 
 Embedded reads skip protobuf materialization. `GetEvents` returns a packed `ReadEventBatch` whose events carry scalar `CommitPosition` and `PreparePosition` fields and a `time.Time` `DateCreated`:
@@ -508,6 +567,7 @@ Embedded stores expose the same high-level behavior as the server:
 
 - save events
 - query events, once or continuously
+- read views
 - create and import boundaries
 - list and inspect boundary lifecycle state
 - create and drop boundary indexes

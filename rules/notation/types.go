@@ -115,7 +115,7 @@ func printType(out *strings.Builder, data *node) {
 	out.WriteString("type " + quoteTitle(data.member("type").string()) + " " + printForms(data.member("fields"), 1))
 	if required := data.member("require"); required != nil {
 		for i := range required.items {
-			printPart(out, "require "+text(required.names[i]).text+":", &required.items[i])
+			printPart(out, 1, "require "+text(required.names[i]).text+":", &required.items[i])
 		}
 	}
 	out.WriteByte('\n')

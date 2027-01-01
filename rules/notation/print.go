@@ -25,6 +25,8 @@ func Print(definition Definition) (string, error) {
 		print = printFunction
 	case orisun.TypeDefinedEventType:
 		print = printType
+	case orisun.ViewDefinedEventType:
+		print = printView
 	default:
 		return "", errNotDefinition
 	}
@@ -55,9 +57,31 @@ func printFunction(out *strings.Builder, data *node) {
 }
 
 // printPart writes a part of a definition that is an expression.
-func printPart(out *strings.Builder, head string, value *node) {
-	out.WriteString(newLine(1) + head)
-	out.WriteString(after(value.print(looseLevel, 2, 2+width(head)+1)))
+func printPart(out *strings.Builder, indent int, head string, value *node) {
+	out.WriteString(newLine(indent) + head)
+	out.WriteString(after(value.print(looseLevel, indent+1, 2*indent+width(head)+1)))
+}
+
+// printDecision writes a part that rules and views share.
+func printDecision(out *strings.Builder, indent int, name string, value *node) {
+	switch name {
+	case "each":
+		from := value.items[0]
+		out.WriteString(newLine(indent) + "each " + quoteName(value.names[0]) + " in " + quotePath(from.member("in").string()))
+		if by := from.member("by"); by != nil {
+			out.WriteString(" by " + quotePath(by.string()))
+		}
+	case "find":
+		for _, i := range value.stepOrder() {
+			printLookup(out, indent, "find "+quoteName(value.names[i])+" =", &value.items[i])
+		}
+	case "let":
+		for _, i := range value.stepOrder() {
+			printPart(out, indent, "let "+quoteName(value.names[i])+" =", &value.items[i])
+		}
+	case "when":
+		printPart(out, indent, "when", value)
+	}
 }
 
 func printRule(out *strings.Builder, data *node) {
@@ -70,30 +94,16 @@ func printRule(out *strings.Builder, data *node) {
 		switch name {
 		case "id":
 			out.WriteString(newLine(1) + "id " + quotePath(value.string()))
-		case "each":
-			from := value.items[0]
-			out.WriteString(newLine(1) + "each " + quoteName(value.names[0]) + " in " + quotePath(from.member("in").string()))
-			if by := from.member("by"); by != nil {
-				out.WriteString(" by " + quotePath(by.string()))
-			}
-		case "find":
-			for _, i := range value.stepOrder() {
-				printLookup(out, "find "+quoteName(value.names[i])+" =", &value.items[i])
-			}
-		case "let":
-			for _, i := range value.stepOrder() {
-				printPart(out, "let "+quoteName(value.names[i])+" =", &value.items[i])
-			}
-		case "when":
-			printPart(out, "when", value)
 		case "require":
 			for i := range value.items {
-				printPart(out, "require "+text(value.names[i]).text+":", &value.items[i])
+				printPart(out, 1, "require "+text(value.names[i]).text+":", &value.items[i])
 			}
 		case "record":
 			for _, fact := range value.items {
 				printFact(out, fact)
 			}
+		default:
+			printDecision(out, 1, name, value)
 		}
 	}
 	out.WriteByte('\n')
@@ -114,7 +124,7 @@ func printFact(out *strings.Builder, fact node) {
 	out.WriteString(fields.printFields(2))
 }
 
-func printLookup(out *strings.Builder, head string, lookup *node) {
+func printLookup(out *strings.Builder, indent int, head string, lookup *node) {
 	var criteria [][]string // each as its event types, then its terms
 	for i := range lookup.items {
 		criterion := &lookup.items[i]
@@ -131,13 +141,13 @@ func printLookup(out *strings.Builder, head string, lookup *node) {
 				for _, name := range names {
 					quoted = append(quoted, quoteEventType(name.string()))
 				}
-				if types = strings.Join(quoted, " or "); 2*2+len("or last ")+width(types) > lineWidth {
-					types = strings.Join(quoted, newLine(3)+"or ")
+				if types = strings.Join(quoted, " or "); 2*(indent+1)+len("or last ")+width(types) > lineWidth {
+					types = strings.Join(quoted, newLine(indent+2)+"or ")
 				}
 				continue
 			}
 			compare := func(symbol string, with *node) {
-				terms = append(terms, quotePath(key)+" "+symbol+" "+with.print(addLevel, 4, 4+width(key)+4))
+				terms = append(terms, quotePath(key)+" "+symbol+" "+with.print(addLevel, indent+3, 2*indent+2+width(key)+4))
 			}
 			lowest, highest := value.member(atLeast), value.member(atMost)
 			if lowest == nil && highest == nil || !isLimits(value) {
@@ -164,13 +174,13 @@ func printLookup(out *strings.Builder, head string, lookup *node) {
 		}
 		return strings.Join(all, between+"or ")
 	}
-	out.WriteString(newLine(1) + head)
-	if line := join(" ", " and "); !strings.Contains(line, "\n") && 2+width(head)+1+width(line) <= lineWidth {
+	out.WriteString(newLine(indent) + head)
+	if line := join(" ", " and "); !strings.Contains(line, "\n") && 2*indent+width(head)+1+width(line) <= lineWidth {
 		out.WriteString(" " + line)
-	} else if line := join(newLine(2), " and "); width(line) <= lineWidth {
-		out.WriteString(newLine(2) + line)
+	} else if line := join(newLine(indent+1), " and "); width(line) <= lineWidth {
+		out.WriteString(newLine(indent+1) + line)
 	} else {
-		out.WriteString(newLine(2) + join(newLine(2), newLine(3)+"and "))
+		out.WriteString(newLine(indent+1) + join(newLine(indent+1), newLine(indent+2)+"and "))
 	}
 }
 

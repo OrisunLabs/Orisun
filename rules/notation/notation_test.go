@@ -120,38 +120,48 @@ func TestReadExpressions(t *testing.T) {
 
 func TestReadRefuses(t *testing.T) {
 	for source, want := range map[string]string{
-		"\nhello":                                             `line 2: expected "rule", "function", or "type", not "hello"`,
-		`function f(a) = a-1`:                                 `line 1: "a-1" is ambiguous: write "a - 1" with spaces to subtract, or put a name in backticks`,
-		`function f(a) = a * 0.5`:                             `line 1: decimals are text: write them in quotes, such as "0.5"`,
-		`function f(a) = a < 1 < 2`:                           `line 1: comparisons cannot be chained: join two of them with "and"`,
-		"function f(a) =\n b = a\n":                           `line 3: expected a value that uses the steps above, not the end`,
-		`function f(a) = 1 + if a`:                            `line 1: put "if" and what follows in parentheses here`,
-		`function f(a) = add(a, 1)`:                           `line 1: "add" cannot be called: it is written in a form of its own`,
-		`function f(a) = min(a)`:                              `line 1: "min" takes 2 values, not 1`,
-		`function min(a) = a`:                                 `line 1: "min" already has a meaning: choose another name, or put it in backticks here and in every call`,
-		`function f(a) = a == null`:                           `line 1: null equals nothing: use default(value, other) for a value that can be missing`,
-		`function f(a) = {x: a x: 1}`:                         `line 1: expected a comma or a new line, not "x"`,
-		"function f(a) = {x: a\n x: 1}":                       `line 2: field "x" is written twice`,
-		"function f(a) = {`$add`: [a, 1]}":                    `line 1: field "$add": names that start with $ belong to Orisun`,
-		`function f(a) = "a`:                                  `line 1: " is never closed on its line`,
-		`function f(a) = a ? 1`:                               `line 1: unexpected '?'`,
-		`function f(a) = 007 + a`:                             `line 1: 007 must be a plain 64-bit integer; put other numbers in quotes`,
-		"function f(a) =\n b = a\n -1":                        `line 3: -1 starts a line: put a space after - to subtract, or parentheses around a negative number`,
-		`function f(a) = a b`:                                 `line 1: expected "rule", "function", or "type", not "b"`,
-		"function f(a) = a\nfunction f(b) = b":                `line 2: function "f" is defined twice`,
-		`rule r on R find a = last A where b < 1`:             `line 1: a lookup compares a field with ==, <=, or >=, not "<"`,
-		`rule r on R find a = last A where b == 1 and b == 2`: `line 1: "b" is already compared; only one <= and one >= can go together`,
-		`rule r on R id a id b`:                               `line 1: "id" is written twice`,
-		`rule r on R requires "x": true`:                      `line 1: expected a part of the rule, such as "require", not "requires"`,
-		`type T { a: text at leest 1 }`:                       `line 1: expected "least" or "most", not "leest"`,
-		`type T { a: text at least b }`:                       `line 1: expected a number, not "b"`,
-		`type T { a: text trimmed trimmed }`:                  `line 1: "trimmed" is written twice`,
-		`type T { a: list text }`:                             `line 1: expected "of", not "text"`,
-		`type T { a: [text] }`:                                `line 1: expected a form, such as text, not "["`,
-		`type T { a: "x" or y }`:                              `line 1: expected another value in quotes, not "y"`,
-		`type T { a: string }`:                                `line 1: type "T": invalid type: fields: field "a": is: unknown form "string"`,
-		`type T {} when true`:                                 `line 1: expected "rule", "function", or "type", not "when"`,
-		"type T { a: " + strings.Repeat("list of ", 5000):     `line 1: fields are nested too deep`,
+		"\nhello":                                                      `line 2: expected "rule", "function", "type", or "view", not "hello"`,
+		`function f(a) = a-1`:                                          `line 1: "a-1" is ambiguous: write "a - 1" with spaces to subtract, or put a name in backticks`,
+		`function f(a) = a * 0.5`:                                      `line 1: decimals are text: write them in quotes, such as "0.5"`,
+		`function f(a) = a < 1 < 2`:                                    `line 1: comparisons cannot be chained: join two of them with "and"`,
+		"function f(a) =\n b = a\n":                                    `line 3: expected a value that uses the steps above, not the end`,
+		`function f(a) = 1 + if a`:                                     `line 1: put "if" and what follows in parentheses here`,
+		`function f(a) = add(a, 1)`:                                    `line 1: "add" cannot be called: it is written in a form of its own`,
+		`function f(a) = min(a)`:                                       `line 1: "min" takes 2 values, not 1`,
+		`function min(a) = a`:                                          `line 1: "min" already has a meaning: choose another name, or put it in backticks here and in every call`,
+		`function f(a) = a == null`:                                    `line 1: null equals nothing: use default(value, other) for a value that can be missing`,
+		`function f(a) = {x: a x: 1}`:                                  `line 1: expected a comma or a new line, not "x"`,
+		"function f(a) = {x: a\n x: 1}":                                `line 2: field "x" is written twice`,
+		"function f(a) = {`$add`: [a, 1]}":                             `line 1: field "$add": names that start with $ belong to Orisun`,
+		`function f(a) = "a`:                                           `line 1: " is never closed on its line`,
+		`function f(a) = a ? 1`:                                        `line 1: unexpected '?'`,
+		`function f(a) = 007 + a`:                                      `line 1: 007 must be a plain 64-bit integer; put other numbers in quotes`,
+		"function f(a) =\n b = a\n -1":                                 `line 3: -1 starts a line: put a space after - to subtract, or parentheses around a negative number`,
+		`function f(a) = a b`:                                          `line 1: expected "rule", "function", "type", or "view", not "b"`,
+		"function f(a) = a\nfunction f(b) = b":                         `line 2: function "f" is defined twice`,
+		`rule r on R find a = last A where b < 1`:                      `line 1: a lookup compares a field with ==, <=, or >=, not "<"`,
+		`rule r on R find a = last A where b == 1 and b == 2`:          `line 1: "b" is already compared; only one <= and one >= can go together`,
+		`rule r on R id a id b`:                                        `line 1: "id" is written twice`,
+		`rule r on R requires "x": true`:                               `line 1: expected a part of the rule, such as "require", not "requires"`,
+		`type T { a: text at leest 1 }`:                                `line 1: expected "least" or "most", not "leest"`,
+		`type T { a: text at least b }`:                                `line 1: expected a number, not "b"`,
+		`type T { a: text trimmed trimmed }`:                           `line 1: "trimmed" is written twice`,
+		`type T { a: list text }`:                                      `line 1: expected "of", not "text"`,
+		`type T { a: [text] }`:                                         `line 1: expected a form, such as text, not "["`,
+		`type T { a: "x" or y }`:                                       `line 1: expected another value in quotes, not "y"`,
+		`type T { a: string }`:                                         `line 1: type "T": invalid type: fields: field "a": is: unknown form "string"`,
+		`type T {} when true`:                                          `line 1: expected "rule", "function", "type", or "view", not "when"`,
+		"type T { a: " + strings.Repeat("list of ", 5000):              `line 1: fields are nested too deep`,
+		`view v on A`:                                                  `line 1: expected "by", not "on"`,
+		`view v by a on A or A`:                                        `line 1: expected what the event does, "set where" or "remove where", not the end`,
+		`view v by a on A or A remove where a == event.a`:              `line 1: on "A" is written twice`,
+		`view v by a on A set a == event.a {}`:                         `line 1: expected "where", not "a"`,
+		`view v by a on A set where a <= event.a {}`:                   `line 1: rows are chosen with ==, not "<="`,
+		`view v by a on A set where a == event.a and a == 1 {}`:        `line 1: "a" is already compared`,
+		`view v by a on A set where a == event.a`:                      `line 1: expected the fields in braces, not the end`,
+		`view v by a on A set where a == 1 {} remove where a == 2`:     `line 1: one "on" changes rows in one way: write another for "remove"`,
+		`view v by a on A remove where a == event.a require "x": true`: `line 1: expected a part of the view, such as "on", not "require"`,
+		"view v by a\n on A set where b == event.b {}":                 `line 1: view "v": invalid view: on: A: rows: an index that starts with "b" is required, unless rows gives the whole key`,
 		// What only the rule language itself knows.
 		"# one\n\nfunction f(a) = a + (a == 1)":          `line 3: function "f": invalid function: is: $add: item 2: must be a number, not a condition`,
 		`rule r on R require "x": y.z == 1`:              `line 1: rule "r": invalid rule: require: "x": unknown name "y"`,
@@ -199,6 +209,48 @@ func TestReadType(t *testing.T) {
 	printed, err := Print(definitions[0])
 	require.NoError(t, err)
 	require.Equal(t, source, printed)
+}
+
+func TestReadView(t *testing.T) {
+	const source = `view accounts by account
+  index customer, opened_on
+  index balance
+  on AccountOpened
+    find customer = last CustomerRegistered or CustomerRenamed where customer == event.customer
+    set where account == event.account {
+      customer: event.customer
+      name: customer.name
+      balance: 0
+    }
+  on CustomerRenamed or CustomerMerged
+    set where customer == event.customer {name: event.name}
+  on AccountPosted
+    each line in event.lines by account
+    let change = sum(line.amount)
+    when row.account == line.account
+    set where account == line.account {balance: row.balance + change}
+  on AccountClosed
+    remove where account == event.account
+  on AccountPosted
+    set where customer == event.customer and opened_on == event.day {}
+  derive size = if row.balance < 100 then "small" else "large"
+`
+	definitions, err := Read(source)
+	require.NoError(t, err)
+	require.Equal(t, orisun.ViewDefinedEventType, definitions[0].EventType)
+	require.JSONEq(t, `{"view":"accounts","key":["account"],"indexes":[["customer","opened_on"],["balance"]],"on":{
+	  "AccountOpened":{"find":{"customer":[{"__eventType":["CustomerRegistered","CustomerRenamed"],"customer":{"$":"event.customer"}}]},
+	    "rows":{"account":{"$":"event.account"}},"set":{"customer":{"$":"event.customer"},"name":{"$":"customer.name"},"balance":0}},
+	  "CustomerRenamed":{"rows":{"customer":{"$":"event.customer"}},"set":{"name":{"$":"event.name"}}},
+	  "CustomerMerged":{"rows":{"customer":{"$":"event.customer"}},"set":{"name":{"$":"event.name"}}},
+	  "AccountPosted":[
+	    {"each":{"line":{"in":"event.lines","by":"account"}},"let":{"change":{"$sum":"line.amount"}},
+	      "when":{"$equal":[{"$":"row.account"},{"$":"line.account"}]},"rows":{"account":{"$":"line.account"}},
+	      "set":{"balance":{"$add":[{"$":"row.balance"},{"$":"change"}]}}},
+	    {"rows":{"customer":{"$":"event.customer"},"opened_on":{"$":"event.day"}},"set":{}}],
+	  "AccountClosed":{"rows":{"account":{"$":"event.account"}},"remove":true}},
+	  "derive":{"size":{"$if":[{"$less_than":[{"$":"row.balance"},100]},"small","large"]}}}`, definitions[0].Data)
+	requireRoundTrip(t, definitions[0])
 }
 
 func TestPrintRefusesOtherEvents(t *testing.T) {
@@ -520,12 +572,47 @@ func (g *generator) typed() Definition {
 	return Definition{orisun.TypeDefinedEventType, `{"type":` + quoted("T"+g.name()) + `,` + g.fields(3) + required + `}`}
 }
 
+func (g *generator) view() Definition {
+	find := func() string {
+		g.names = []string{"event"} // rows are not known yet
+		return `"find":{"found":[{"__eventType":` + quoted(g.name()) + `,"k.x y":` + g.number(1) + `}]}`
+	}
+	handler := func() string {
+		parts := []string{find(), `"let":{"if":` + g.number(1) + `}`}
+		single := g.pick("-7", quoted(g.name()), `{"$":"event.`+g.pick("id", "x y")+`"}`, g.op("$add", `{"$":"event.n"}`, "1"))
+		rows := g.pick(`{"id":`+single+`,"a.b":"x"}`, `{"or":{"$":"found.x"}}`, `{"or":"y","set z":`+single+`}`)
+		g.names = []string{"event", "found", "if", "row"}
+		use := `{"$equal":[{"$":"found.x"},{"$":"if"}]}`
+		if parts = append(parts, `"when":`+g.pick(use, `{"$all":[`+use+`,`+g.condition(2)+`]}`), `"rows":`+rows); g.Intn(4) == 0 {
+			return "{" + strings.Join(append(parts, `"remove":true`), ",") + "}"
+		}
+		var set []string
+		for _, field := range []string{"n", "set", "in.side", "odd`name"}[g.Intn(4):] {
+			set = append(set, quoted(field)+":"+g.value(g.Intn(3)))
+		}
+		return "{" + strings.Join(append(parts, `"set":{`+strings.Join(set, ",")+"}"), ",") + "}"
+	}
+	var on []string
+	used := map[string]bool{}
+	for _, shared := range []string{handler(), "[" + handler() + "," + handler() + "]"} {
+		for range 1 + g.Intn(3) {
+			if name := g.name(); !used[name] {
+				used[name] = true
+				on = append(on, quoted(name)+":"+shared)
+			}
+		}
+	}
+	g.names = []string{"row.n"}
+	return Definition{orisun.ViewDefinedEventType, `{"view":` + quoted(g.name()) + `,"key":["id","a.b"],"indexes":[["or","set z"],["index"]],"on":{` +
+		strings.Join(on, ",") + `},"derive":{"worked out.1":` + g.value(2) + `,"on":` + g.value(1) + `}}`}
+}
+
 func TestRoundTripRandomDefinitions(t *testing.T) {
 	t.Parallel()
 	g := &generator{Rand: rand.New(rand.NewSource(1))}
 	tried := map[string]int{}
 	for range 20000 {
-		for _, make := range []func() Definition{g.function, g.rule, g.typed} {
+		for _, make := range []func() Definition{g.function, g.rule, g.typed, g.view} {
 			definition := make()
 			if _, err := rules.ParseChange(definition.EventType, definition.Data); err != nil {
 				continue
@@ -535,7 +622,7 @@ func TestRoundTripRandomDefinitions(t *testing.T) {
 		}
 	}
 	t.Log(tried)
-	require.Len(t, tried, 3)
+	require.Len(t, tried, 4)
 	for eventType, count := range tried {
 		require.Greater(t, count, 5000, eventType)
 	}
@@ -546,8 +633,18 @@ func TestReadDamagedText(t *testing.T) {
 	t.Parallel()
 	g := &generator{Rand: rand.New(rand.NewSource(2))}
 	source, accepted := "", 0
+	var definitions []Definition
 	for _, data := range append(storagecontract.DebtFunctions, dataOfRepayments(t)...) {
-		printed, err := Print(Definition{orisun.FunctionDefinedEventType, data})
+		definitions = append(definitions, Definition{orisun.FunctionDefinedEventType, data})
+	}
+	for len(definitions) < 40 {
+		view := g.view()
+		if _, err := rules.ParseChange(view.EventType, view.Data); err == nil {
+			definitions = append(definitions, view)
+		}
+	}
+	for _, definition := range definitions {
+		printed, err := Print(definition)
 		require.NoError(t, err)
 		source = printed
 		for range 1500 {

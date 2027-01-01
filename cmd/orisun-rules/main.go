@@ -1,4 +1,4 @@
-// Command orisun-rules converts rules and functions between text, which people
+// Command orisun-rules converts rules, functions, types, and views between text, which people
 // write, and the events that define them.
 package main
 
