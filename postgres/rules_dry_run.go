@@ -80,14 +80,18 @@ func (s *PostgresGetEvents) dryRun(ctx context.Context, schema, boundary string,
 		return rules.DryRunResult{}, err
 	}
 	result := run.Result()
+	result.MissingIndexes, err = s.missingIndexes(ctx, boundary, run.Rule().IndexNeeds())
+	return result, err
+}
+
+func (s *PostgresGetEvents) missingIndexes(ctx context.Context, boundary string, needs []rules.IndexNeed) ([][]eventstore.BoundaryIndexField, error) {
 	indexes, err := s.readyIndexes(ctx, boundary)
 	if err != nil {
-		return rules.DryRunResult{}, err
+		return nil, err
 	}
-	result.MissingIndexes, err = run.Rule().MissingIndexes(func(criterion eventstore.ReadCriterion) ([]string, error) {
+	return rules.MissingIndexes(needs, func(criterion eventstore.ReadCriterion) ([]string, error) {
 		return fieldsNarrowedByIndex(indexes, criterion), nil
 	})
-	return result, err
 }
 
 // dryRunQuery renders fields with the expressions that criteria compare, so a

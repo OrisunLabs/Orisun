@@ -561,6 +561,51 @@ _, err = store.SaveEventsV2(ctx, []orisun.EventWithMapTags{
 }, "users", nil)
 ```
 
+## Preview views and reactions
+
+`PreviewView` builds a proposed [view](../concepts/views) from the whole log, without
+saving it or serving it to readers:
+
+```go
+preview, err := store.PreviewView(ctx, "bank", viewDefinition, 10)
+if err != nil {
+	return err
+}
+```
+
+- `Rows` holds the first rows in order of their key, and `Count` the number of all rows.
+- `Failure` names the event that would stop the view, and why.
+- `MissingIndexes` lists the fields of each event index that its lookups need. Create them
+  with `CreateBoundaryIndex` first. Without them, building the view can take very long.
+  The list is filled even if `ctx` ends before the rows are built.
+
+`PreviewReaction` shows what a proposed [reaction](../concepts/reactions) would save now.
+It saves nothing. The view that the reaction follows must be defined:
+
+```go
+preview, err := store.PreviewReaction(ctx, "bank", reactionDefinition, 10)
+if err != nil {
+	return err
+}
+```
+
+- `Requests` holds the first requests. `Problem` is set if a row does not give one. Rules
+  have not judged these requests, so some may still be refused.
+- `Due` is the number of rows that are due now, and `Later` that of the others.
+
+Both return `Definitions`, an observation of every definition in the boundary. Save with it
+to adopt exactly what you previewed. If a definition has changed meanwhile, the save is
+refused with `ALREADY_EXISTS`, and you can preview again:
+
+```go
+_, err = store.SaveEventsV2(ctx, []orisun.EventWithMapTags{
+	{EventType: "$ReactionDefined", Data: reaction},
+}, "bank", []*orisun.ConsistencyObservation{preview.Definitions})
+```
+
+The observation does not cover other events, so the rows can have changed since the
+preview.
+
 ## Capabilities
 
 Embedded stores expose the same high-level behavior as the server:
@@ -572,6 +617,7 @@ Embedded stores expose the same high-level behavior as the server:
 - list and inspect boundary lifecycle state
 - create and drop boundary indexes
 - dry-run rules against existing events
+- preview views and reactions
 - deliver ordered events from durable backend reads
 
 ## Shutdown

@@ -25,6 +25,7 @@ const sidebars: SidebarsConfig = {
         'concepts/rule-expressions',
         'concepts/event-types',
         'concepts/views',
+        'concepts/reactions',
         'concepts/rule-notation',
         'concepts/command-context-consistency',
         'concepts/positions',

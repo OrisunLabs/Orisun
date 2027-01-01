@@ -27,6 +27,8 @@ func Print(definition Definition) (string, error) {
 		print = printType
 	case orisun.ViewDefinedEventType:
 		print = printView
+	case orisun.ReactionDefinedEventType:
+		print = printReaction
 	default:
 		return "", errNotDefinition
 	}
@@ -100,7 +102,7 @@ func printRule(out *strings.Builder, data *node) {
 			}
 		case "record":
 			for _, fact := range value.items {
-				printFact(out, fact)
+				printEvent(out, "record", fact)
 			}
 		default:
 			printDecision(out, 1, name, value)
@@ -109,14 +111,14 @@ func printRule(out *strings.Builder, data *node) {
 	out.WriteByte('\n')
 }
 
-func printFact(out *strings.Builder, fact node) {
+func printEvent(out *strings.Builder, word string, fact node) {
 	fields := node{kind: '{'}
 	for i, name := range fact.names {
 		if name != eventTypeKey {
 			fields.set(name, fact.items[i])
 		}
 	}
-	out.WriteString(newLine(1) + "record " + quoteTitle(fact.member(eventTypeKey).string()) + " ")
+	out.WriteString(newLine(1) + word + " " + quoteTitle(fact.member(eventTypeKey).string()) + " ")
 	if len(fields.items) == 0 {
 		out.WriteString("{}")
 		return

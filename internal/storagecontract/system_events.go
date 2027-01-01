@@ -1,6 +1,7 @@
 package storagecontract
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
@@ -20,15 +21,12 @@ func SystemEvents(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 	}
 	// Application events share the fields of rule events on purpose.
 	require.NoError(t, save(nil, "Note", `{"rule":"r","n":1}`))
-	require.NoError(t, save(nil, orisun.RuleDefinedEventType, `{"rule":"r","on":"Other","find":{"found":[{"a":"1"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.b"},"2"]}}}}`))
+	require.NoError(t, save(nil, orisun.RuleDefinedEventType, `{"rule":"r","on":"Other","id":"key","find":{"found":[{"a":"1"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.b"},"2"]}}}}`))
+	for _, eventType := range otherSystemEventTypes() {
+		require.NoError(t, save(nil, eventType, systemEventData(eventType, `"rule":"r","on":"Other"`, "Other")), eventType)
+	}
 	require.NoError(t, save(nil, "Note", `{"rule":"r","n":2}`))
 	require.NoError(t, save(nil, orisun.RuleRetiredEventType, `{"rule":"r"}`))
-
-	for _, eventType := range orisun.SystemEventTypes() {
-		if eventType != orisun.RuleDefinedEventType && eventType != orisun.RuleRetiredEventType {
-			require.NoError(t, save(nil, eventType, systemEventData(eventType, `"rule":"r","on":"Other"`)))
-		}
-	}
 
 	const note, defined, retired = "Note", orisun.RuleDefinedEventType, orisun.RuleRetiredEventType
 	tag := func(key, operator, value string) orisun.ReadTag {
@@ -86,8 +84,25 @@ func SystemEvents(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 	}
 }
 
-// systemEventData adds what an event of this type cannot do without.
-func systemEventData(eventType, fields string) string {
+// otherSystemEventTypes lists all but those of rules, in an order in which they
+// can be saved: what depends on another is defined after it, and retired before.
+func otherSystemEventTypes() []string {
+	var defining, retiring []string
+	for _, eventType := range orisun.SystemEventTypes() {
+		switch {
+		case eventType == orisun.RuleDefinedEventType || eventType == orisun.RuleRetiredEventType:
+		case strings.HasSuffix(eventType, "Retired"):
+			retiring = append([]string{eventType}, retiring...)
+		default:
+			defining = append(defining, eventType)
+		}
+	}
+	return append(defining, retiring...)
+}
+
+// systemEventData adds what an event of this type cannot do without. A rule
+// with the id "key" must answer events of the type request.
+func systemEventData(eventType, fields, request string) string {
 	switch eventType {
 	case orisun.FunctionDefinedEventType: // which has no room for other fields
 		return `{"function":"f","of":[],"is":1}`
@@ -97,6 +112,10 @@ func systemEventData(eventType, fields string) string {
 		return `{"type":"T","fields":{}}`
 	case orisun.ViewDefinedEventType: // nor this
 		return `{"view":"v","key":["k"],"on":{"E":{"rows":{"k":{"$":"event.k"}},"set":{}}}}`
+	case orisun.ReactionDefinedEventType: // nor this, which needs the view above
+		return `{"reaction":"r","for":"v","save":{"__eventType":"` + request + `","key":{"$":"row.k"}}}`
+	case orisun.ReactionRetiredEventType:
+		return `{"reaction":"r",` + fields + `}`
 	case orisun.ViewRetiredEventType:
 		return `{"view":"v",` + fields + `}`
 	case orisun.TypeRetiredEventType:
@@ -117,7 +136,7 @@ func SystemEventsWithinSave(t *testing.T, saver orisun.EventsSaver, boundary str
 	event := func(eventType, data string) orisun.PreparedEvent {
 		return orisun.PreparedEvent{EventType: eventType, DataJSON: data, MetadataJSON: `{}`}
 	}
-	idle := event(orisun.RuleDefinedEventType, `{"rule":"idle","on":"Idle","find":{"found":[{"a":"1"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.b"},"2"]}}}}`)
+	idle := event(orisun.RuleDefinedEventType, `{"rule":"idle","on":"Idle","id":"key","find":{"found":[{"a":"1"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.b"},"2"]}}}}`)
 	require.NoError(t, save(
 		event(orisun.RuleDefinedEventType, `{"rule":"unnamed","on":"Unnamed","find":{"found":[{"on":"Idle"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.on"},"Idle"]}}}}`),
 		event(orisun.RuleDefinedEventType, `{"rule":"named","on":"Named","find":{"found":[{"__eventType":"$RuleDefined","on":"Idle"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.on"},"Idle"]}}}}`),
@@ -125,12 +144,10 @@ func SystemEventsWithinSave(t *testing.T, saver orisun.EventsSaver, boundary str
 	require.NoError(t, save(event("Named", `{}`)))
 	require.NoError(t, save(idle, event("Unnamed", `{}`)))
 	require.NoError(t, save(event("Unnamed", `{}`)))
-	for _, eventType := range orisun.SystemEventTypes() {
-		if eventType != orisun.RuleDefinedEventType && eventType != orisun.RuleRetiredEventType {
-			require.NoError(t, save(event(eventType, systemEventData(eventType, `"on":"Idle"`)), event("Unnamed", `{}`)), eventType)
-		}
+	for _, eventType := range otherSystemEventTypes() {
+		require.NoError(t, save(event(eventType, systemEventData(eventType, `"on":"Idle"`, "Idle")), event("Unnamed", `{}`)), eventType)
 	}
 	require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(save(idle, event("Named", `{}`))))
-	require.NoError(t, save(event("Idle", `{"on":"Idle"}`)))
+	require.NoError(t, save(event("Idle", `{"on":"Idle","key":"1"}`)))
 	require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(save(event("Unnamed", `{}`))))
 }

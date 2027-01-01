@@ -30,6 +30,7 @@ type Store struct {
 	indexManager     orisun.BoundaryIndexManager
 	indexControllers *indexing.Controllers
 	viewControllers  *views.Controllers
+	previewer        *views.Previewer
 	dryRunRule       rules.DryRunner
 	adminBoundary    string
 	boundaryEvents   *eventstoreadapter.Adapter
@@ -207,6 +208,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		indexManager:     indexing.NewManager(saveEvents, getEvents, database.Indexes),
 		indexControllers: indexControllers,
 		viewControllers:  viewControllers,
+		previewer:        views.NewPreviewer(database.Views, getEvents),
 		dryRunRule:       database.DryRunRule,
 		adminBoundary:    config.Admin.Boundary,
 		boundaryEvents:   boundaryEvents,
@@ -291,6 +293,25 @@ func (s *Store) DryRunRule(ctx context.Context, boundary, definition string, lim
 		return rules.DryRunResult{}, err
 	}
 	return s.dryRunRule(ctx, boundary, definition, limit)
+}
+
+// PreviewView builds a proposed view from the whole log without saving it, and
+// shows its first rows. definition is the JSON payload of a $ViewDefined event.
+func (s *Store) PreviewView(ctx context.Context, boundary, definition string, limit int) (views.ViewPreview, error) {
+	if err := s.RequireBoundaryActive(boundary); err != nil {
+		return views.ViewPreview{}, err
+	}
+	return s.previewer.View(ctx, boundary, definition, limit)
+}
+
+// PreviewReaction shows the first requests that a proposed reaction would save
+// now, and how many there are. It saves none. definition is the JSON payload of
+// a $ReactionDefined event, whose view must be defined.
+func (s *Store) PreviewReaction(ctx context.Context, boundary, definition string, limit int) (views.ReactionPreview, error) {
+	if err := s.RequireBoundaryActive(boundary); err != nil {
+		return views.ReactionPreview{}, err
+	}
+	return s.previewer.Reaction(ctx, boundary, definition, limit)
 }
 
 func (s *Store) NATSConnection() *natsgo.Conn {

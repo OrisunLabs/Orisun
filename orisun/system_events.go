@@ -27,6 +27,11 @@ const (
 	ViewFailedEventType  = "$ViewFailed"
 	ViewRetiredEventType = "$ViewRetired"
 
+	// Reaction events describe the requests that Orisun saves by itself.
+	ReactionDefinedEventType = "$ReactionDefined"
+	ReactionBlockedEventType = "$ReactionBlocked"
+	ReactionRetiredEventType = "$ReactionRetired"
+
 	// Index events describe a boundary's indexes. See package indexing.
 	IndexDefinedEventType       = "$IndexDefined"
 	IndexReadyEventType         = "$IndexReady"
@@ -44,6 +49,7 @@ var systemEventTypes = []string{
 	RuleDefinedEventType, RuleRetiredEventType, FunctionDefinedEventType, FunctionRetiredEventType,
 	TypeDefinedEventType, TypeRetiredEventType,
 	ViewDefinedEventType, ViewReadyEventType, ViewFailedEventType, ViewRetiredEventType,
+	ReactionDefinedEventType, ReactionBlockedEventType, ReactionRetiredEventType,
 	IndexDefinedEventType, IndexReadyEventType, IndexFailedEventType, IndexDropRequestedEventType, IndexDroppedEventType,
 }
 

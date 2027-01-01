@@ -1169,7 +1169,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	admin := newSqliteAdminDBWithRegistry(registry, adminCfg.Boundary, logger)
 	provisioner := NewSqliteBoundaryProvisioner(sqliteCfg, adminCfg, registry, saver)
 
-	viewStorage := newViewStorage(sqliteCfg, registry)
+	viewStorage := newViewStorage(sqliteCfg, registry, options.now)
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)

@@ -27,9 +27,9 @@ func viewConfig(t *testing.T, dir string) c.AppConfig {
 	return cfg
 }
 
-func startWithBoundary(t *testing.T, cfg c.AppConfig, boundary string) *Store {
+func startWithBoundary(t *testing.T, cfg c.AppConfig, boundary string, options ...StartOption) *Store {
 	t.Helper()
-	store, err := Start(t.Context(), cfg, testLogger{})
+	store, err := Start(t.Context(), cfg, testLogger{}, options...)
 	require.NoError(t, err)
 	t.Cleanup(store.Close)
 	if _, err := store.GetBoundary(t.Context(), boundary); err != nil {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
@@ -24,17 +25,18 @@ import (
 type viewStorage struct {
 	config   config.SqliteConfig
 	registry *BoundaryRegistry
+	now      func() time.Time
 
 	mu     sync.Mutex
 	closed bool
 	pools  map[string]*BoundaryPools
 }
 
-func newViewStorage(sqliteCfg config.SqliteConfig, registry *BoundaryRegistry) *viewStorage {
+func newViewStorage(sqliteCfg config.SqliteConfig, registry *BoundaryRegistry, now func() time.Time) *viewStorage {
 	// The log can always replace what a power failure takes from this file. What
 	// remains is consistent.
 	sqliteCfg.Synchronous = "NORMAL"
-	return &viewStorage{config: sqliteCfg, registry: registry, pools: make(map[string]*BoundaryPools)}
+	return &viewStorage{config: sqliteCfg, registry: registry, now: now, pools: make(map[string]*BoundaryPools)}
 }
 
 const viewSchemaVersion = 1
@@ -375,6 +377,21 @@ func (s *viewStorage) Read(ctx context.Context, boundary string, plan views.Plan
 		}
 	}
 	return result, nil
+}
+
+func (s *viewStorage) Now(context.Context) (time.Time, error) { return s.now(), nil }
+
+func (s *viewStorage) MissingIndexes(ctx context.Context, boundary string, needs []rules.IndexNeed) ([][]orisun.BoundaryIndexField, error) {
+	pools, ok := s.registry.eventPool(boundary)
+	if !ok {
+		return nil, fmt.Errorf("unknown boundary %q", boundary)
+	}
+	conn, err := pools.Read.Take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer pools.Read.Put(conn)
+	return missingIndexes(conn, needs)
 }
 
 // findBefore needs no transaction: events before a position never change.

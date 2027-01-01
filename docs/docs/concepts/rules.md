@@ -8,8 +8,8 @@ Orisun is a log with two operations:
 - **Save** appends events if every check holds.
 - **Query** reads matching events, once or continuously.
 
-Rules, functions, [event types](./event-types), [views](./views), and indexes are events in the
-same log. A boundary's history therefore shows what it enforces as well as what happened.
+Rules, functions, [event types](./event-types), [views](./views), [reactions](./reactions), and
+indexes are events in the same log. A boundary's history therefore shows what it enforces as well as what happened.
 
 ## Two kinds of check
 
@@ -157,7 +157,9 @@ As soon as a rule that records `Enrolled` is saved, every caller that still save
 - Each name in `let` is a value that the rule works out.
 
 More names lead into objects: `event.customer.address.city`. If a field's own name
-contains dots, such as `scopes.accountId`, the longest name that exists wins.
+contains dots, such as `scopes.accountId`, the longest name that exists wins. Such
+fields can also be read as the object that they spell. With `"fees.card"` and
+`"fees.cash"` in an event, `event.fees` is an object with the fields `card` and `cash`.
 Without a field, `{"$": "event"}` is the whole event.
 
 `__eventType` and `__dateCreated` can be read from any event. All events of one
@@ -365,13 +367,14 @@ lacks with [`DryRunRule`](../embedding/go#dry-run-a-rule).
 - Leave a field out of a fact when its value is missing, unless the fact has an
   [event type](./event-types) that makes the field optional. Otherwise, give it another
   value with [`$default`](./rule-expressions#choices-and-missing-values).
-- Start work by itself. Rules run only when a caller saves an event.
+- Start work by itself. Rules run only when an event is saved. A [reaction](./reactions)
+  can save one.
 - Control access. Anyone who can save to a boundary can define and retire its
-  rules, functions, types, and views. See [Security](../operations/security).
+  rules, functions, types, views, and reactions. See [Security](../operations/security).
 
 ## System events
 
-Rule, function, type, view, and index events share the log with application events, but
+Rule, function, type, view, reaction, and index events share the log with application events, but
 queries do not return them by accident. A criterion matches one only when it requires that type
 by name:
 
@@ -382,7 +385,8 @@ by name:
 This applies to reads, subscriptions, and consistency checks alike, and event
 counts leave them out. The hidden types are `$RuleDefined`, `$RuleRetired`,
 `$FunctionDefined`, `$FunctionRetired`, `$TypeDefined`, `$TypeRetired`, `$ViewDefined`,
-`$ViewRetired`, `$ViewReady`, `$ViewFailed`, `$IndexDefined`,
+`$ViewRetired`, `$ViewReady`, `$ViewFailed`, `$ReactionDefined`, `$ReactionRetired`,
+`$ReactionBlocked`, `$IndexDefined`,
 `$IndexReady`, `$IndexFailed`, `$IndexDropRequested`, and `$IndexDropped`.
 
 System events do take positions. Every boundary starts with five rules about its

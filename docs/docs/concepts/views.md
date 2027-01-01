@@ -77,6 +77,8 @@ The text becomes the data of a `$ViewDefined` event:
 
 - Save `$ViewDefined` with the same name to replace a view.
 - Save `$ViewRetired` with `{"view": "accounts"}` to remove it.
+- [Preview](../embedding/go#preview-views-and-reactions) a view to see its rows, and the
+  event indexes it lacks, before you save it.
 - A definition that cannot work is refused when you save it, for example if it reads a
   field that an [event type](./event-types) does not have.
 
@@ -178,6 +180,7 @@ Rows are not part of the log and can always be built again.
 ## What a view cannot do
 
 - See more than one boundary.
+- Start work by itself. A [reaction](./reactions) can do that for each row.
 - Take part in a rule. Rules look up events, because the rows can be slightly behind.
 - Serve as the observation of a save. Use a [query for
   events](./command-context-consistency) for that.

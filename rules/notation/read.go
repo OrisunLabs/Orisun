@@ -54,8 +54,12 @@ func Read(source string) (definitions []Definition, err error) {
 			definition.EventType = orisun.ViewDefinedEventType
 			data = r.view()
 			name = "view " + data.member("view").text
+		case r.takeWord("reaction"):
+			definition.EventType = orisun.ReactionDefinedEventType
+			data = r.reaction()
+			name = "reaction " + data.member("reaction").text
 		default:
-			r.fail(`expected "rule", "function", "type", or "view", not %s`, r.peek())
+			r.fail(`expected "rule", "function", "type", "view", or "reaction", not %s`, r.peek())
 		}
 		if seen[name] {
 			return nil, lineError(line, "%s is defined twice", name)
@@ -73,7 +77,7 @@ func Read(source string) (definitions []Definition, err error) {
 }
 
 // definitionWords start a definition.
-var definitionWords = []string{"rule", "function", "type", "view"}
+var definitionWords = []string{"rule", "function", "type", "view", "reaction"}
 
 // syntaxError unwinds the reader, which stops at the first mistake.
 type syntaxError struct{ error }
@@ -278,17 +282,21 @@ func (r *reader) rule() (data node) {
 			name, condition := r.requirement()
 			parts.add(r, "require", name, condition)
 		case r.takeWord("record"):
-			var fact node
-			fact.set(eventTypeKey, text(r.title()))
-			fields := r.braced()
-			fact.names, fact.items = append(fact.names, fields.names...), append(fact.items, fields.items...)
-			parts.appendTo("record", fact)
+			parts.appendTo("record", r.event())
 		default:
 			r.endDefinition("rule", "require")
 			parts.moveTo(&data, ruleParts)
 			return data
 		}
 	}
+}
+
+// event reads a type and its fields.
+func (r *reader) event() (event node) {
+	event.set(eventTypeKey, text(r.title()))
+	fields := r.braced()
+	event.names, event.items = append(event.names, fields.names...), append(event.items, fields.items...)
+	return event
 }
 
 func (r *reader) braced() node {
@@ -629,4 +637,4 @@ func (r *reader) call() node {
 	return operation(operator, list(operands...))
 }
 
-var errNotDefinition = errors.New("only $RuleDefined, $FunctionDefined, $TypeDefined, and $ViewDefined can be written as text")
+var errNotDefinition = errors.New("only $RuleDefined, $FunctionDefined, $TypeDefined, $ViewDefined, and $ReactionDefined can be written as text")

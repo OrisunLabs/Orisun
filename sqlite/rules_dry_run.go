@@ -65,7 +65,7 @@ func (s *SqliteGetEvents) DryRunRule(ctx context.Context, boundary, definition s
 		return rules.DryRunResult{}, statuscode.Errorf(statuscode.Internal, "dry run rule: %v", err)
 	}
 	result := run.Result()
-	if result.MissingIndexes, err = missingRuleIndexes(conn, run.Rule()); err != nil {
+	if result.MissingIndexes, err = missingIndexes(conn, run.Rule().IndexNeeds()); err != nil {
 		return rules.DryRunResult{}, statuscode.Errorf(statuscode.Internal, "advise rule indexes: %v", err)
 	}
 	return result, nil

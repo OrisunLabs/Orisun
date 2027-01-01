@@ -118,8 +118,10 @@ func nameLength(rest string) int {
 		if isNamePart(r) {
 			continue
 		}
-		if after, _ := utf8.DecodeRuneInString(rest[i+utf8.RuneLen(r):]); r == '-' && isNamePart(after) {
-			continue
+		if r == '-' {
+			if after, _ := utf8.DecodeRuneInString(rest[i+1:]); isNamePart(after) {
+				continue
+			}
 		}
 		return i
 	}

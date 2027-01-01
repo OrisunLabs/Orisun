@@ -316,6 +316,32 @@ func TestRecordedValuesAreCopiedExactly(t *testing.T) {
 	}
 }
 
+func TestFieldsCanSpellAnObject(t *testing.T) {
+	set := setOf(t, `{"rule":"r","on":"E","record":[{"__eventType":"Read","read":{"$default":[{"$":"event.a"},"missing"]},
+	  "names":{"$fold":{"in":{"$entries":{"$default":[{"$":"event.a"},{}]}},"as":"e","start":[],"next":{"$append":[{"$":"so_far"},{"$":"e.name"}]}}},
+	  "x":{"$default":[{"$":"event.a.k.x"},"missing"]}}]}`,
+		`{"rule":"g","on":"G","record":[{"__eventType":"Got","x":{"$get":[{"$get":[{"$":"event.a"},"k"]},"x"]}}]}`)
+	for _, c := range []struct{ data, read, names, x string }{
+		{`{"a.k.x":1,"a.l":[2],"ab":3}`, `{"k":{"x":1},"l":[2]}`, `["k","l"]`, `1`},
+		{`{"a":{"k":{"x":1},"l":[2]}}`, `{"k":{"x":1},"l":[2]}`, `["k","l"]`, `1`},
+		{`{"a":{"k.x":1}}`, `{"k.x":1}`, `["k.x"]`, `1`},                       // an object stays as it is stored
+		{`{"a":{"l":2},"a.k.x":1}`, `{"l":2}`, `["l"]`, `1`},                   // and comes before one that is spelled
+		{`{"a.k":5,"a.k.y":6}`, `{"k":5,"k.y":6}`, `["k","k.y"]`, `"missing"`}, // nothing is lost
+		{`{"b.a.k":1,"a":null}`, `"missing"`, `[]`, `"missing"`},
+	} {
+		facts, err := set.Answer([]Request{{EventType: "E", Data: c.data}}, now, history{}.find)
+		require.NoError(t, err, c.data)
+		require.JSONEq(t, `{"read":`+c.read+`,"names":`+c.names+`,"x":`+c.x+`}`, facts[0][0].Data, c.data)
+	}
+	for _, data := range []string{`{"a.k.x":1}`, `{"a":{"k":{"x":1}}}`, `{"a":{"k.x":1}}`, `{"a.k":{"x":1}}`} {
+		facts, err := set.Answer([]Request{{EventType: "G", Data: data}}, now, history{}.find)
+		require.NoError(t, err, data)
+		require.JSONEq(t, `{"x":1}`, facts[0][0].Data, data)
+	}
+	_, err := set.Answer([]Request{{EventType: "E", Data: `{"a.k":1,"a.k":2}`}}, now, history{}.find)
+	requireViolation(t, err, "repeated")
+}
+
 func TestLookupErrorIsNotAViolation(t *testing.T) {
 	failure := errors.New("disk failed")
 	_, err := setOf(t, usernameRule).Answer([]Request{{EventType: "UserRegistered", Data: `{"username":"ada"}`}}, now, func([]orisun.ReadCriterion) (*FoundEvent, error) {

@@ -12,11 +12,11 @@ import (
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
-// missingRuleIndexes asks SQLite's planner about the exact statements the commit
+// missingIndexes asks SQLite's planner about the exact statements the commit
 // path runs, so an index that exists but cannot be used, for example because of
 // its value type, still counts as missing.
-func missingRuleIndexes(conn *sqlite.Conn, rule *rules.Rule) ([][]orisun.BoundaryIndexField, error) {
-	return rule.MissingIndexes(func(criterion orisun.ReadCriterion) ([]string, error) {
+func missingIndexes(conn *sqlite.Conn, needs []rules.IndexNeed) ([][]orisun.BoundaryIndexField, error) {
+	return rules.MissingIndexes(needs, func(criterion orisun.ReadCriterion) ([]string, error) {
 		queries, err := latestCriteriaQueries([]orisun.ReadCriterion{criterion})
 		if err != nil {
 			return nil, err

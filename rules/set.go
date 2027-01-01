@@ -20,21 +20,23 @@ type Change struct {
 	function  *Function
 	typed     *Type
 	view      *View
+	reaction  *Reaction
 }
 
 var definitionEventTypes = []string{
 	DefinedEventType, RetiredEventType, orisun.FunctionDefinedEventType, orisun.FunctionRetiredEventType,
 	orisun.TypeDefinedEventType, orisun.TypeRetiredEventType,
+	orisun.ViewDefinedEventType, orisun.ViewRetiredEventType,
+	orisun.ReactionDefinedEventType, orisun.ReactionRetiredEventType,
 }
 
 // DefinitionEventTypes lists the events that change a Set.
 func DefinitionEventTypes() []string { return slices.Clone(definitionEventTypes) }
 
 // IsDefinition reports whether events of this type have to be read by ParseChange
-// before they are saved. Those of a view are checked against a Set, but are not
-// part of it, because views judge no saves.
+// before they are saved.
 func IsDefinition(eventType string) bool {
-	return eventType == orisun.ViewDefinedEventType || eventType == orisun.ViewRetiredEventType || strings.HasPrefix(eventType, "$") && slices.Contains(definitionEventTypes, eventType)
+	return strings.HasPrefix(eventType, "$") && slices.Contains(definitionEventTypes, eventType)
 }
 
 // ParseChange reads a definition. The event type must satisfy IsDefinition.
@@ -58,8 +60,14 @@ func ParseChange(eventType, data string) (Change, error) {
 		if change.view, err = ParseView(data); err == nil {
 			change.name = change.view.name
 		}
+	case orisun.ReactionDefinedEventType:
+		if change.reaction, err = ParseReaction(data); err == nil {
+			change.name = change.reaction.name
+		}
 	case orisun.ViewRetiredEventType:
 		change.name, err = parseRetired("view", data)
+	case orisun.ReactionRetiredEventType:
+		change.name, err = parseRetired("reaction", data)
 	case RetiredEventType:
 		change.name, err = parseRetired("rule", data)
 	case orisun.FunctionRetiredEventType:
@@ -93,23 +101,34 @@ func parseRetired(what, data string) (name string, err error) {
 	return name, nil
 }
 
-// At records where the log holds the change, which facts refer to.
+// Name is what the change defines or retires.
+func (c Change) Name() string { return c.name }
+
+// At records where the log holds the change, which facts and reactions refer to.
 func (c Change) At(position orisun.Position) Change {
 	if c.rule != nil {
 		rule := *c.rule
 		rule.position = position
 		c.rule = &rule
 	}
+	if c.reaction != nil {
+		reaction := *c.reaction
+		reaction.position = position
+		c.reaction = &reaction
+	}
 	return c
 }
 
 // Set is an immutable collection of active rules, the functions they can call,
-// and the types of events. The nil Set is empty.
+// the types of events, and the views and reactions that depend on them. The nil
+// Set is empty.
 type Set struct {
 	byName      map[string]*Rule
 	byEventType map[string][]*Rule
 	functions   map[string]*Function
 	types       map[string]*Type
+	views       map[string]*View
+	reactions   map[string]*Reaction
 	// recorded maps each type that a rule was ever defined to record to that
 	// rule. It outlives the rule: otherwise retiring the rule that records
 	// credits would let callers save credits.
@@ -121,12 +140,15 @@ type Set struct {
 func (s *Set) With(changes ...Change) *Set {
 	next := &Set{
 		byName: make(map[string]*Rule), byEventType: make(map[string][]*Rule),
-		functions: make(map[string]*Function), types: make(map[string]*Type), recorded: make(map[string]string),
+		functions: make(map[string]*Function), types: make(map[string]*Type),
+		views: make(map[string]*View), reactions: make(map[string]*Reaction), recorded: make(map[string]string),
 	}
 	if s != nil {
 		maps.Copy(next.byName, s.byName)
 		maps.Copy(next.functions, s.functions)
 		maps.Copy(next.types, s.types)
+		maps.Copy(next.views, s.views)
+		maps.Copy(next.reactions, s.reactions)
 		maps.Copy(next.recorded, s.recorded)
 	}
 	for _, change := range changes {
@@ -148,6 +170,14 @@ func (s *Set) With(changes ...Change) *Set {
 			next.types[change.name] = change.typed
 		case orisun.TypeRetiredEventType:
 			delete(next.types, change.name)
+		case orisun.ViewDefinedEventType:
+			next.views[change.name] = change.view
+		case orisun.ViewRetiredEventType:
+			delete(next.views, change.name)
+		case orisun.ReactionDefinedEventType:
+			next.reactions[change.name] = change.reaction
+		case orisun.ReactionRetiredEventType:
+			delete(next.reactions, change.name)
 		}
 	}
 	for _, rule := range next.byName {
@@ -170,7 +200,10 @@ func (s *Set) check() error {
 	if err := s.checkCalls(); err != nil {
 		return err
 	}
-	return s.checkShapes()
+	if err := s.checkShapes(); err != nil {
+		return err
+	}
+	return s.checkReactions()
 }
 
 // checkSenders keeps requests and facts apart: a type is saved by callers or

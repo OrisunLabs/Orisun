@@ -493,33 +493,36 @@ func parseRecord(raw string) ([]recording, error) {
 	}
 	facts := make([]recording, len(items))
 	for i, item := range items {
-		fact := &facts[i]
-		err := visitObject(string(item), func(field, value string) (err error) {
-			// The type is a constant, so that callers can be kept from saving it.
-			if field == eventTypeKey {
-				if fact.eventType, err = parseName(value); err == nil && strings.HasPrefix(fact.eventType, "$") {
-					err = fmt.Errorf("cannot record %s: types that start with $ belong to Orisun", fact.eventType)
-				}
-				return err
-			}
-			if err := validateField(field); err != nil {
-				return err
-			}
-			parsed, err := parser{newIDs: true}.parse(value)
-			if err != nil {
-				return fmt.Errorf("field %q: %w", field, err)
-			}
-			fact.fields = append(fact.fields, assignment{field: field, value: parsed})
-			return nil
-		})
-		if err == nil && fact.eventType == "" {
-			err = fmt.Errorf("%s is required", eventTypeKey)
-		}
-		if err != nil {
+		if facts[i], err = parseRecording(string(item)); err != nil {
 			return nil, fmt.Errorf("fact %d: %w", i+1, err)
 		}
 	}
 	return facts, nil
+}
+
+func parseRecording(raw string) (event recording, err error) {
+	err = visitObject(raw, func(field, value string) (err error) {
+		// The type is a constant, so that callers can be kept from saving it.
+		if field == eventTypeKey {
+			if event.eventType, err = parseName(value); err == nil && strings.HasPrefix(event.eventType, "$") {
+				err = fmt.Errorf("cannot record %s: types that start with $ belong to Orisun", event.eventType)
+			}
+			return err
+		}
+		if err := validateField(field); err != nil {
+			return err
+		}
+		parsed, err := parser{newIDs: true}.parse(value)
+		if err != nil {
+			return fmt.Errorf("field %q: %w", field, err)
+		}
+		event.fields = append(event.fields, assignment{field: field, value: parsed})
+		return nil
+	})
+	if err == nil && event.eventType == "" {
+		err = fmt.Errorf("%s is required", eventTypeKey)
+	}
+	return event, err
 }
 
 // validateField refuses names that application data cannot hold.

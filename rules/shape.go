@@ -89,7 +89,8 @@ func (s shape) at(path []string) (shape, bool) {
 				add(unknownShape) // the name of a field can contain dots
 			}
 		case formObject:
-			for taken := len(path); taken > 0; taken-- {
+			taken := len(path)
+			for ; taken > 0; taken-- {
 				if field := f.fields[joined(path[:taken])]; field != nil {
 					if next, ok := field.shape().at(path[taken:]); ok {
 						add(next)
@@ -97,9 +98,22 @@ func (s shape) at(path []string) (shape, bool) {
 					break
 				}
 			}
+			if taken == 0 && f.spells(joined(path)+".") {
+				add(shape{kinds: kindObject})
+			}
 		}
 	}
 	return found, exists
+}
+
+// spells reports whether fields have names that start like this.
+func (f *form) spells(prefix string) bool {
+	for name := range f.fields {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // items is the shape of what a list holds.

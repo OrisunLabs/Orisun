@@ -170,7 +170,8 @@ func (r *record) objects(list string) ([]*record, error) {
 }
 
 // follow reads a path. Names can contain dots themselves, so the longest name
-// that exists is taken first. A step into something that has no fields is
+// that exists is taken first. If there is none, the path can still be an object
+// whose fields are spelled out. A step into something that has no fields is
 // missing, as it is in queries.
 func follow(from value, path []string) (value, error) {
 	if missing, ok := from.(*record); ok && missing == nil {
@@ -189,11 +190,65 @@ func follow(from value, path []string) (value, error) {
 			}
 		}
 		if taken == 0 {
-			return nil, nil
+			return spelled(from, joined(path)+".")
 		}
 		path = path[taken:]
 	}
 	return from, nil
+}
+
+// spelled reads an object that is stored without one: {"fee.code": "a"} has the
+// field "code" of an object "fee". It returns nil if no name has the prefix.
+func spelled(from value, prefix string) (value, error) {
+	var names []string
+	collect := func(name string) {
+		if len(name) > len(prefix) && strings.HasPrefix(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	switch holder := from.(type) {
+	case *record:
+		for name := range holder.members {
+			collect(name)
+		}
+	case object:
+		for name := range holder {
+			collect(name)
+		}
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	slices.Sort(names) // a field comes before those that are spelled as its own
+	whole := make(object)
+	for _, name := range names {
+		field, _, err := fieldOf(from, name)
+		if err != nil {
+			return nil, err
+		}
+		at, rest := whole, name[len(prefix):]
+		for {
+			first, more, dotted := strings.Cut(rest, ".")
+			if !dotted || first == "" || more == "" {
+				break
+			}
+			_, exact, err := fieldOf(from, name[:len(name)-len(more)-1])
+			if err != nil {
+				return nil, err
+			}
+			if exact {
+				break // the name is taken, and so this one stays as it is
+			}
+			inner, _ := at[first].(object)
+			if inner == nil {
+				inner = make(object)
+				at[first] = inner
+			}
+			at, rest = inner, more
+		}
+		at[rest] = field
+	}
+	return whole, nil
 }
 
 func joined(path []string) string {

@@ -6,11 +6,14 @@
 // one that is being read, and replaces it once it has caught up. $ViewReady and
 // $ViewFailed tell of it. They are for readers of the log: Orisun itself trusts
 // only what is stored with the rows.
+//
+// The package also runs reactions, which save a request for each row of a view
+// that is due. See Reaction in package rules.
 package views
 
 import (
 	"context"
-	"fmt"
+	"time"
 
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
@@ -61,6 +64,11 @@ type Storage interface {
 	// Read answers a plan from one snapshot. It returns a nil build if no build of
 	// the view is being served.
 	Read(ctx context.Context, boundary string, plan Plan) (*Result, error)
+	// Now is the time that dates events. An event that is saved after the call
+	// has no earlier date.
+	Now(ctx context.Context) (time.Time, error)
+	// MissingIndexes lists the indexes on events that lookups need.
+	MissingIndexes(ctx context.Context, boundary string, needs []rules.IndexNeed) ([][]orisun.BoundaryIndexField, error)
 }
 
 // outcome is the data of $ViewReady and $ViewFailed.
@@ -84,14 +92,4 @@ type definition struct {
 	view     string
 	position orisun.Position
 	data     string
-}
-
-func viewName(data string) (string, error) {
-	var event struct {
-		View string `json:"view"`
-	}
-	if err := json.Unmarshal([]byte(data), &event); err != nil {
-		return "", fmt.Errorf("read a view event: %w", err)
-	}
-	return event.View, nil
 }

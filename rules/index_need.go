@@ -10,7 +10,8 @@ import (
 // readable value equals it, because scalarText refuses U+FFFD.
 const unmatchable = "\uFFFD"
 
-// IndexNeed describes one lookup that a rule runs under the write lock.
+// IndexNeed describes one lookup that a rule runs under the write lock, or that
+// a view runs for each event.
 type IndexNeed struct {
 	// Criterion has the lookup's shape, with a placeholder for each reference.
 	Criterion orisun.ReadCriterion
@@ -39,12 +40,24 @@ func (r *Rule) IndexNeeds() []IndexNeed {
 	return needs
 }
 
-// MissingIndexes returns the field lists of indexes that would keep the rule's
-// commit-time lookups from scanning. narrowedBy lists the fields by which the
-// boundary's existing indexes can narrow one lookup.
-func (r *Rule) MissingIndexes(narrowedBy func(orisun.ReadCriterion) ([]string, error)) ([][]orisun.BoundaryIndexField, error) {
+// IndexNeeds lists the lookups in the log that need more than the event-type
+// index whenever the view applies an event.
+func (v *View) IndexNeeds() []IndexNeed {
+	var needs []IndexNeed
+	for _, eventType := range v.EventTypes() {
+		for _, h := range v.handlers[eventType] {
+			needs = append(needs, h.IndexNeeds()...)
+		}
+	}
+	return needs
+}
+
+// MissingIndexes returns the field lists of indexes that would keep lookups from
+// scanning. narrowedBy lists the fields by which the boundary's existing indexes
+// can narrow one lookup.
+func MissingIndexes(needs []IndexNeed, narrowedBy func(orisun.ReadCriterion) ([]string, error)) ([][]orisun.BoundaryIndexField, error) {
 	var missing [][]orisun.BoundaryIndexField
-	for _, need := range r.IndexNeeds() {
+	for _, need := range needs {
 		narrowed, err := narrowedBy(need.Criterion)
 		if err != nil {
 			return nil, err

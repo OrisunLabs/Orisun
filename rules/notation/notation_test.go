@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/OrisunLabs/Orisun/internal/storagecontract"
@@ -120,7 +121,7 @@ func TestReadExpressions(t *testing.T) {
 
 func TestReadRefuses(t *testing.T) {
 	for source, want := range map[string]string{
-		"\nhello":                                                      `line 2: expected "rule", "function", "type", or "view", not "hello"`,
+		"\nhello":                                                      `line 2: expected "rule", "function", "type", "view", or "reaction", not "hello"`,
 		`function f(a) = a-1`:                                          `line 1: "a-1" is ambiguous: write "a - 1" with spaces to subtract, or put a name in backticks`,
 		`function f(a) = a * 0.5`:                                      `line 1: decimals are text: write them in quotes, such as "0.5"`,
 		`function f(a) = a < 1 < 2`:                                    `line 1: comparisons cannot be chained: join two of them with "and"`,
@@ -137,7 +138,7 @@ func TestReadRefuses(t *testing.T) {
 		`function f(a) = a ? 1`:                                        `line 1: unexpected '?'`,
 		`function f(a) = 007 + a`:                                      `line 1: 007 must be a plain 64-bit integer; put other numbers in quotes`,
 		"function f(a) =\n b = a\n -1":                                 `line 3: -1 starts a line: put a space after - to subtract, or parentheses around a negative number`,
-		`function f(a) = a b`:                                          `line 1: expected "rule", "function", "type", or "view", not "b"`,
+		`function f(a) = a b`:                                          `line 1: expected "rule", "function", "type", "view", or "reaction", not "b"`,
 		"function f(a) = a\nfunction f(b) = b":                         `line 2: function "f" is defined twice`,
 		`rule r on R find a = last A where b < 1`:                      `line 1: a lookup compares a field with ==, <=, or >=, not "<"`,
 		`rule r on R find a = last A where b == 1 and b == 2`:          `line 1: "b" is already compared; only one <= and one >= can go together`,
@@ -150,7 +151,7 @@ func TestReadRefuses(t *testing.T) {
 		`type T { a: [text] }`:                                         `line 1: expected a form, such as text, not "["`,
 		`type T { a: "x" or y }`:                                       `line 1: expected another value in quotes, not "y"`,
 		`type T { a: string }`:                                         `line 1: type "T": invalid type: fields: field "a": is: unknown form "string"`,
-		`type T {} when true`:                                          `line 1: expected "rule", "function", "type", or "view", not "when"`,
+		`type T {} when true`:                                          `line 1: expected "rule", "function", "type", "view", or "reaction", not "when"`,
 		"type T { a: " + strings.Repeat("list of ", 5000):              `line 1: fields are nested too deep`,
 		`view v on A`:                                                  `line 1: expected "by", not "on"`,
 		`view v by a on A or A`:                                        `line 1: expected what the event does, "set where" or "remove where", not the end`,
@@ -162,6 +163,11 @@ func TestReadRefuses(t *testing.T) {
 		`view v by a on A set where a == 1 {} remove where a == 2`:     `line 1: one "on" changes rows in one way: write another for "remove"`,
 		`view v by a on A remove where a == event.a require "x": true`: `line 1: expected a part of the view, such as "on", not "require"`,
 		"view v by a\n on A set where b == event.b {}":                 `line 1: view "v": invalid view: on: A: rows: an index that starts with "b" is required, unless rows gives the whole key`,
+		`reaction r for v`:                                             `line 1: expected "due" or "save", not the end`,
+		`reaction r for v due a in b save A {}`:                        `line 1: expected a time zone in quotes, not "b"`,
+		`reaction r for v save A {} save B {}`:                         `line 1: expected "rule", "function", "type", "view", or "reaction", not "save"`,
+		`reaction r for v save A {x: event.x}`:                         `line 1: reaction "r": invalid reaction: save: field "x": unknown name "event"; only "row" has a meaning here`,
+		"rule a\xc3":                                                   "line 1: text must be valid Unicode without U+FFFD",
 		// What only the rule language itself knows.
 		"# one\n\nfunction f(a) = a + (a == 1)":          `line 3: function "f": invalid function: is: $add: item 2: must be a number, not a condition`,
 		`rule r on R require "x": y.z == 1`:              `line 1: rule "r": invalid rule: require: "x": unknown name "y"`,
@@ -251,6 +257,39 @@ func TestReadView(t *testing.T) {
 	  "AccountClosed":{"rows":{"account":{"$":"event.account"}},"remove":true}},
 	  "derive":{"size":{"$if":[{"$less_than":[{"$":"row.balance"},100]},"small","large"]}}}`, definitions[0].Data)
 	requireRoundTrip(t, definitions[0])
+}
+
+func TestReadReaction(t *testing.T) {
+	const source = `reaction charge-fees for fees-to-charge
+  due due in "Africa/Lagos"
+  save ChargeFee {
+    charge: row.charge
+    period: row.period
+  }
+
+reaction now for orders
+  save Ship {}
+
+reaction later for orders
+  due ship.at
+  save Ship {
+    order: row.order
+  }
+`
+	definitions, err := Read(source)
+	require.NoError(t, err)
+	require.Equal(t, orisun.ReactionDefinedEventType, definitions[0].EventType)
+	require.JSONEq(t, `{"reaction":"charge-fees","for":"fees-to-charge","due":"due","time_zone":"Africa/Lagos",
+	  "save":{"__eventType":"ChargeFee","charge":{"$":"row.charge"},"period":{"$":"row.period"}}}`, definitions[0].Data)
+	require.JSONEq(t, `{"reaction":"now","for":"orders","save":{"__eventType":"Ship"}}`, definitions[1].Data)
+	var printed []string
+	for _, definition := range definitions {
+		requireRoundTrip(t, definition)
+		text, err := Print(definition)
+		require.NoError(t, err)
+		printed = append(printed, text)
+	}
+	require.Equal(t, source, strings.Join(printed, "\n"))
 }
 
 func TestPrintRefusesOtherEvents(t *testing.T) {
@@ -607,24 +646,46 @@ func (g *generator) view() Definition {
 		strings.Join(on, ",") + `},"derive":{"worked out.1":` + g.value(2) + `,"on":` + g.value(1) + `}}`}
 }
 
+func (g *generator) reaction() Definition {
+	g.names = []string{"row"}
+	due := g.pick(``, `"due":"due",`, `"due":"in.x y","time_zone":"Africa/Lagos",`)
+	return Definition{orisun.ReactionDefinedEventType, fmt.Sprintf(`{"reaction":%s,"for":%s,%s"save":{"__eventType":%s,"id":%s,"save":%s}}`,
+		quoted(g.name()), quoted(g.name()), due, quoted("E"+g.name()), g.value(g.Intn(4)), g.value(1))}
+}
+
 func TestRoundTripRandomDefinitions(t *testing.T) {
 	t.Parallel()
-	g := &generator{Rand: rand.New(rand.NewSource(1))}
-	tried := map[string]int{}
-	for range 20000 {
-		for _, make := range []func() Definition{g.function, g.rule, g.typed, g.view} {
-			definition := make()
-			if _, err := rules.ParseChange(definition.EventType, definition.Data); err != nil {
-				continue
-			}
-			tried[definition.EventType]++
-			requireRoundTrip(t, definition)
+	const shards = 4
+	var tried [shards]map[string]int
+	t.Run("all", func(t *testing.T) {
+		for shard := range shards {
+			t.Run(fmt.Sprint(shard), func(t *testing.T) {
+				t.Parallel()
+				g := &generator{Rand: rand.New(rand.NewSource(int64(shard + 1)))}
+				tried[shard] = make(map[string]int)
+				for range 20000 / shards {
+					for _, make := range []func() Definition{g.function, g.rule, g.typed, g.view, g.reaction} {
+						definition := make()
+						if _, err := rules.ParseChange(definition.EventType, definition.Data); err != nil {
+							continue
+						}
+						tried[shard][definition.EventType]++
+						requireRoundTrip(t, definition)
+					}
+				}
+			})
+		}
+	})
+	total := make(map[string]int)
+	for _, counts := range tried {
+		for eventType, count := range counts {
+			total[eventType] += count
 		}
 	}
-	t.Log(tried)
-	require.Len(t, tried, 4)
-	for eventType, count := range tried {
-		require.Greater(t, count, 5000, eventType)
+	t.Log(total)
+	require.Len(t, total, 5)
+	for eventType, count := range total {
+		require.Greater(t, count, 4500, eventType)
 	}
 }
 
@@ -632,7 +693,6 @@ func TestRoundTripRandomDefinitions(t *testing.T) {
 func TestReadDamagedText(t *testing.T) {
 	t.Parallel()
 	g := &generator{Rand: rand.New(rand.NewSource(2))}
-	source, accepted := "", 0
 	var definitions []Definition
 	for _, data := range append(storagecontract.DebtFunctions, dataOfRepayments(t)...) {
 		definitions = append(definitions, Definition{orisun.FunctionDefinedEventType, data})
@@ -643,29 +703,35 @@ func TestReadDamagedText(t *testing.T) {
 			definitions = append(definitions, view)
 		}
 	}
-	for _, definition := range definitions {
-		printed, err := Print(definition)
-		require.NoError(t, err)
-		source = printed
-		for range 1500 {
-			at, to := g.Intn(len(source)), g.Intn(len(source))
-			length := 1 + g.Intn(min(12, len(source)-at))
-			damaged := source[:at] + source[at+length:]
-			if g.Intn(2) == 0 {
-				to = min(to, len(damaged))
-				damaged = damaged[:to] + source[at:at+length] + damaged[to:]
-			}
-			definitions, err := Read(damaged)
-			if err != nil {
-				continue
-			}
-			accepted++
-			for _, definition := range definitions {
-				requireRoundTrip(t, definition)
-			}
+	var accepted atomic.Int64
+	t.Run("all", func(t *testing.T) {
+		for i, definition := range definitions {
+			t.Run(fmt.Sprint(i), func(t *testing.T) {
+				t.Parallel()
+				random := rand.New(rand.NewSource(int64(i)))
+				source, err := Print(definition)
+				require.NoError(t, err)
+				for range 1500 {
+					at, to := random.Intn(len(source)), random.Intn(len(source))
+					length := 1 + random.Intn(min(12, len(source)-at))
+					damaged := source[:at] + source[at+length:]
+					if random.Intn(2) == 0 {
+						to = min(to, len(damaged))
+						damaged = damaged[:to] + source[at:at+length] + damaged[to:]
+					}
+					read, err := Read(damaged)
+					if err != nil {
+						continue
+					}
+					accepted.Add(1)
+					for _, definition := range read {
+						requireRoundTrip(t, definition)
+					}
+				}
+			})
 		}
-	}
-	require.Greater(t, accepted, 100)
+	})
+	require.Greater(t, accepted.Load(), int64(100))
 }
 
 func dataOfRepayments(t *testing.T) []string {

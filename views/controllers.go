@@ -109,29 +109,35 @@ func (c *Controllers) retry(ctx context.Context, what string, work func(context.
 
 var definitionTypes = []string{orisun.ViewDefinedEventType, orisun.ViewRetiredEventType}
 
-// control runs one worker for each defined view, and starts it again when its
-// definition changes.
+// control runs one worker for each view and each reaction, and starts it again
+// when its definition changes.
 func (c *Controllers) control(ctx context.Context, boundary string) error {
 	defined := make(map[string]definition)
-	read := func(event orisun.ReadEvent) (string, error) {
-		name, err := viewName(event.Data)
+	through := orisun.NotExistsPosition()
+	read := func(event orisun.ReadEvent) (rules.Change, error) {
+		change, err := rules.ParseChange(event.EventType, event.Data)
 		if err != nil {
-			return "", err
+			return change, err
 		}
-		if event.EventType == orisun.ViewRetiredEventType {
-			delete(defined, name)
-		} else {
-			defined[name] = definition{view: name, position: positionOf(event), data: event.Data}
+		through = positionOf(event)
+		switch event.EventType {
+		case orisun.ViewRetiredEventType:
+			delete(defined, change.Name())
+		case orisun.ViewDefinedEventType:
+			defined[change.Name()] = definition{view: change.Name(), position: through, data: event.Data}
 		}
-		return name, nil
+		return change.At(through), nil
 	}
-	through, err := scan(ctx, c.events, boundary, definitionTypes, func(event orisun.ReadEvent) error {
-		_, err := read(event)
+	var changes []rules.Change
+	err := orisun.VisitEvents(ctx, c.events, boundary, ofTypes(rules.DefinitionEventTypes()), nil, func(event orisun.ReadEvent) error {
+		change, err := read(event)
+		changes = append(changes, change)
 		return err
 	})
 	if err != nil {
 		return err
 	}
+	active := (*rules.Set)(nil).With(changes...)
 	builds, err := c.storage.Builds(ctx, boundary)
 	if err != nil {
 		return err
@@ -156,43 +162,73 @@ func (c *Controllers) control(ctx context.Context, boundary string) error {
 			<-w.done
 		}
 	}()
-	start := func(d definition) {
+	stop := func(what string) {
+		if w, ok := running[what]; ok {
+			w.cancel()
+			<-w.done
+			delete(running, what)
+		}
+	}
+	start := func(what string, work func(context.Context) error) {
+		stop(what)
 		workerCtx, cancel := context.WithCancel(ctx)
 		w := worker{cancel: cancel, done: make(chan struct{})}
-		running[d.view] = w
+		running[what] = w
 		go func() {
 			defer close(w.done)
-			c.retry(workerCtx, fmt.Sprintf("View %q of %s", d.view, boundary), func(ctx context.Context) error { return c.maintain(ctx, boundary, d) })
+			c.retry(workerCtx, what+" of "+boundary, work)
 		}()
 	}
+	reactors := &reactors{}
+	viewWorker := func(name string) string { return fmt.Sprintf("View %q", name) }
+	startView := func(d definition) {
+		start(viewWorker(d.view), func(ctx context.Context) error {
+			return c.maintain(ctx, boundary, d, func() { reactors.wakeFor(d.view) })
+		})
+	}
+	reactionWorker := func(name string) string { return fmt.Sprintf("Reaction %q", name) }
+	startReaction := func(reaction *rules.Reaction) {
+		r := newReactor(c, boundary, reaction, active)
+		reactors.put(r)
+		start(reactionWorker(reaction.Name()), r.run)
+	}
 	for _, d := range defined {
-		start(d)
+		startView(d)
+	}
+	for _, reaction := range active.Reactions() {
+		startReaction(reaction)
 	}
 	if through.PreparePosition < 0 {
 		through = orisun.FirstPosition()
 	}
 	after := coreeventstore.Position(through)
 	query := coreeventstore.Query{}
-	for _, eventType := range definitionTypes {
+	for _, eventType := range rules.DefinitionEventTypes() {
 		query.Criteria = append(query.Criteria, coreeventstore.Criterion{Tags: []coreeventstore.Tag{{Key: orisun.EventTypeKey, Value: eventType}}})
 	}
 	err = c.subscribe(ctx, coreeventstore.SubscribeRequest{
 		Boundary: boundary, SubscriberName: "orisun/view-controller-" + uuid.NewString(), AfterPosition: &after, Query: query,
 	}, func(ctx context.Context, event coreeventstore.ReadEvent) error {
-		name, err := read(orisun.ReadEvent{EventType: event.EventType, Data: event.Data, CommitPosition: event.Position.CommitPosition, PreparePosition: event.Position.PreparePosition})
+		change, err := read(orisun.ReadEvent{EventType: event.EventType, Data: event.Data, CommitPosition: event.Position.CommitPosition, PreparePosition: event.Position.PreparePosition})
 		if err != nil {
 			return err
 		}
-		if w, ok := running[name]; ok {
-			w.cancel()
-			<-w.done
-			delete(running, name)
+		active = active.With(change)
+		switch name := change.Name(); event.EventType {
+		case orisun.ViewDefinedEventType:
+			startView(defined[name])
+		case orisun.ViewRetiredEventType:
+			stop(viewWorker(name))
+			return c.removeAll(ctx, boundary, name)
+		case orisun.ReactionDefinedEventType:
+			startReaction(active.Reaction(name))
+		case orisun.ReactionRetiredEventType:
+			stop(reactionWorker(name))
+			reactors.remove(name)
+		default:
+			reactors.update(active)
 		}
-		if d, ok := defined[name]; ok {
-			start(d)
-			return nil
-		}
-		return c.removeAll(ctx, boundary, name)
+		return nil
 	})
 	if err == nil {
 		err = errors.New("the subscription ended")
@@ -212,8 +248,9 @@ func (c *Controllers) removeAll(ctx context.Context, boundary, view string) erro
 
 // maintain follows the log for one definition until the context ends, or
 // returns nil if the view cannot go on. Meanwhile an earlier build, if there is
-// one, stays up to date for readers until this one replaces it.
-func (c *Controllers) maintain(ctx context.Context, boundary string, d definition) error {
+// one, stays up to date for readers until this one replaces it. changed is called
+// whenever readers can see other rows.
+func (c *Controllers) maintain(ctx context.Context, boundary string, d definition, changed func()) error {
 	builds, err := c.storage.Builds(ctx, boundary)
 	if err != nil {
 		return err
@@ -257,7 +294,7 @@ func (c *Controllers) maintain(ctx context.Context, boundary string, d definitio
 			defer close(earlierDone)
 			old, err := c.compile(earlierCtx, boundary, definition{view: d.view, position: earlier.Defined, data: earlier.Definition})
 			if err == nil {
-				_, err = c.follow(earlierCtx, boundary, *earlier, old, nil)
+				_, err = c.follow(earlierCtx, boundary, *earlier, old, changed, nil)
 			}
 			if earlierCtx.Err() != nil && groupCtx.Err() == nil {
 				return nil
@@ -271,15 +308,21 @@ func (c *Controllers) maintain(ctx context.Context, boundary string, d definitio
 		if current.Failure != "" {
 			return c.record(groupCtx, boundary, outcome{View: d.view, Definition: d.position, Reason: current.Failure})
 		}
-		failure, err := c.follow(groupCtx, boundary, *current, view, func(ctx context.Context) error {
+		failure, err := c.follow(groupCtx, boundary, *current, view, changed, func(ctx context.Context, through orisun.Position) (*orisun.Position, error) {
 			stopEarlier()
 			<-earlierDone
 			if !current.Serving {
-				if err := c.storage.Serve(ctx, boundary, current.ID); err != nil {
-					return err
+				// Readers must not go back in time.
+				missing, err := c.behindServed(ctx, boundary, view, through)
+				if err != nil || missing != nil {
+					return missing, err
 				}
+				if err := c.storage.Serve(ctx, boundary, current.ID); err != nil {
+					return nil, err
+				}
+				changed()
 			}
-			return c.record(ctx, boundary, outcome{View: d.view, Definition: d.position})
+			return nil, c.record(ctx, boundary, outcome{View: d.view, Definition: d.position})
 		})
 		if err != nil || failure == "" {
 			return err
@@ -287,6 +330,26 @@ func (c *Controllers) maintain(ctx context.Context, boundary string, d definitio
 		return c.record(groupCtx, boundary, outcome{View: d.view, Definition: d.position, Reason: failure})
 	})
 	return group.Wait()
+}
+
+// behindServed returns the last event that readers of the served build have seen
+// and a build through an earlier position lacks, or nil.
+func (c *Controllers) behindServed(ctx context.Context, boundary string, view *rules.View, through orisun.Position) (*orisun.Position, error) {
+	builds, err := c.storage.Builds(ctx, boundary)
+	if err != nil {
+		return nil, err
+	}
+	for _, build := range builds {
+		if build.View != view.Name() || !build.Serving || build.Through.PreparePosition <= through.PreparePosition {
+			continue
+		}
+		last, err := lastFollowed(ctx, c.events, boundary, view, build.Through.Position)
+		if err != nil || last.PreparePosition <= through.PreparePosition {
+			return nil, err
+		}
+		return &last, nil
+	}
+	return nil, nil
 }
 
 // continues reports whether the log still has the last event of a build.
@@ -306,7 +369,7 @@ func dateText(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
 // saved.
 func (c *Controllers) compile(ctx context.Context, boundary string, d definition) (*rules.View, error) {
 	var changes []rules.Change
-	_, err := scan(ctx, c.events, boundary, []string{orisun.FunctionDefinedEventType, orisun.FunctionRetiredEventType}, func(event orisun.ReadEvent) error {
+	err := orisun.VisitEvents(ctx, c.events, boundary, ofTypes([]string{orisun.FunctionDefinedEventType, orisun.FunctionRetiredEventType}), nil, func(event orisun.ReadEvent) error {
 		if event.CommitPosition > d.position.CommitPosition {
 			return nil
 		}
@@ -344,9 +407,10 @@ func (c *Controllers) record(ctx context.Context, boundary string, o outcome) er
 }
 
 // follow applies events until the context ends. It calls ready once the build
-// includes every event that existed when it began. It returns why the view
-// cannot go on, if that is so.
-func (c *Controllers) follow(ctx context.Context, boundary string, build Build, view *rules.View, ready func(context.Context) error) (string, error) {
+// includes every event that existed when it began, and again after each event
+// that ready asks to wait for. It returns why the view cannot go on, if that is
+// so.
+func (c *Controllers) follow(ctx context.Context, boundary string, build Build, view *rules.View, changed func(), ready func(context.Context, orisun.Position) (*orisun.Position, error)) (string, error) {
 	if same, err := c.continues(ctx, boundary, build, view); err != nil {
 		return "", err
 	} else if !same {
@@ -359,14 +423,21 @@ func (c *Controllers) follow(ctx context.Context, boundary string, build Build, 
 	if err != nil {
 		return "", err
 	}
-	through := build.Through.Position
+	through, target := build.Through.Position, orisun.NotExistsPosition()
+	if len(newest) > 0 {
+		target = positionOf(newest[0])
+	}
 	caughtUp := func() error {
-		if ready == nil || len(newest) > 0 && through.PreparePosition < newest[0].PreparePosition {
+		if ready == nil || through.PreparePosition < target.PreparePosition {
 			return nil
 		}
-		call := ready
-		ready = nil
-		return call(ctx)
+		missing, err := ready(ctx, through)
+		if missing != nil {
+			target = *missing
+		} else {
+			ready = nil
+		}
+		return err
 	}
 	if err := caughtUp(); err != nil {
 		return "", err
@@ -427,6 +498,7 @@ func (c *Controllers) follow(ctx context.Context, boundary string, build Build, 
 				return err
 			}
 			through = orisun.Position(batch[len(batch)-1].Position)
+			changed()
 			if err := caughtUp(); err != nil {
 				return err
 			}

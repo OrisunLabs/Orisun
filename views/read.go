@@ -180,7 +180,11 @@ func (r *Reader) wait(ctx context.Context, boundary, view string, reached orisun
 				return nil
 			}
 			if definition != build.Definition {
-				if last, err = r.lastFollowed(ctx, boundary, build.Definition, reached); err != nil {
+				view, err := rules.ParseView(build.Definition)
+				if err != nil {
+					return statuscode.New(statuscode.Internal, err.Error())
+				}
+				if last, err = lastFollowed(ctx, r.events, boundary, view, reached); err != nil {
 					return err
 				}
 				definition = build.Definition
@@ -196,12 +200,8 @@ func (r *Reader) wait(ctx context.Context, boundary, view string, reached orisun
 }
 
 // lastFollowed finds the newest event up to a position that a view follows.
-func (r *Reader) lastFollowed(ctx context.Context, boundary, definition string, reached orisun.Position) (orisun.Position, error) {
-	view, err := rules.ParseView(definition)
-	if err != nil {
-		return orisun.Position{}, statuscode.New(statuscode.Internal, err.Error())
-	}
-	batch, err := r.events.GetBatch(ctx, &orisun.GetEventsRequest{
+func lastFollowed(ctx context.Context, events orisun.EventsRetriever, boundary string, view *rules.View, reached orisun.Position) (orisun.Position, error) {
+	batch, err := events.GetBatch(ctx, &orisun.GetEventsRequest{
 		Boundary: boundary, Query: followed(view), Direction: orisun.Direction_DESC, FromPosition: &reached, Count: 1,
 	})
 	if err != nil || len(batch) == 0 {

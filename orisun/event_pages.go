@@ -70,6 +70,28 @@ func (p *eventPages) follows(position, previous Position) bool {
 	return ComparePositions(&position, &previous) == IsGreaterThan
 }
 
+// VisitEvents visits every matching event after a position, or from the first
+// one if after is nil, in order.
+func VisitEvents(ctx context.Context, retriever EventsRetriever, boundary string, query *Query, after *Position, visit func(ReadEvent) error) error {
+	pages := eventPages{retriever: retriever, boundary: boundary, query: query, direction: Direction_ASC, cursor: after}
+	for {
+		batch, more, err := pages.read(ctx, DefaultReadBatchSize)
+		if err != nil {
+			return err
+		}
+		for i := range batch {
+			if err := visit(batch[i]); err != nil {
+				return err
+			}
+			position := batch[i].position()
+			pages.cursor = &position
+		}
+		if !more {
+			return nil
+		}
+	}
+}
+
 func (e *ReadEvent) position() Position {
 	return Position{CommitPosition: e.CommitPosition, PreparePosition: e.PreparePosition}
 }

@@ -672,6 +672,6 @@ func InitializePostgresDatabaseRuntime(
 		InstallBoundary:   provisioner.InstallBoundary,
 		DryRunRule:        getEvents.DryRunRule,
 		Indexes:           physicalIndexes{db: adminDBPool, registry: boundaryRegistry, logger: logger},
-		Views:             &viewStorage{write: adminDBPool, read: readDB, registry: boundaryRegistry},
+		Views:             &viewStorage{write: adminDBPool, read: readDB, registry: boundaryRegistry, events: getEvents, now: options.now},
 	}
 }

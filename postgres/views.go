@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/rules"
@@ -24,9 +26,41 @@ import (
 type viewStorage struct {
 	write, read *sql.DB
 	registry    *BoundaryRegistry
+	events      *PostgresGetEvents
+	now         clock
+
+	// ahead is how far the time of the database was ahead of this server, when
+	// it was last compared.
+	mu       sync.Mutex
+	ahead    time.Duration
+	compared time.Time
 }
 
 var _ views.Storage = (*viewStorage)(nil)
+
+// Now estimates the time of the database, unless there is a clock. Events keep
+// microseconds of it. The estimate
+// is a little early, because the answer of the database takes time to arrive.
+func (s *viewStorage) Now(ctx context.Context) (time.Time, error) {
+	if s.now != nil {
+		return s.now().Truncate(time.Microsecond), nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.compared.IsZero() || time.Since(s.compared) > time.Minute {
+		var now time.Time
+		if err := s.read.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+			return now, err
+		}
+		s.compared = time.Now()
+		s.ahead = now.Sub(s.compared)
+	}
+	return time.Now().Add(s.ahead).Truncate(time.Microsecond), nil
+}
+
+func (s *viewStorage) MissingIndexes(ctx context.Context, boundary string, needs []rules.IndexNeed) ([][]eventstore.BoundaryIndexField, error) {
+	return s.events.missingIndexes(ctx, boundary, needs)
+}
 
 func (s *viewStorage) schema(boundary string) (string, error) {
 	entry, ok := s.registry.lookup(boundary)

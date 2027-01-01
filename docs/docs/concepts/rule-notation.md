@@ -1,10 +1,10 @@
 ---
 title: Writing Rules as Text
-description: A short notation for rules, functions, event types, and views, and the tool that turns it into events.
+description: A short notation for rules, functions, event types, views, and reactions, and the tool that turns it into events.
 ---
 
-Rules, functions, event types, and views are stored as JSON, which gets long. You can write
-them as text instead, and turn the text into the events to save:
+Rules, functions, event types, views, and reactions are stored as JSON, which gets long. You
+can write them as text instead, and turn the text into the events to save:
 
 ```text title="courses.rules"
 # One seat for each student.
@@ -24,8 +24,8 @@ function daily-interest(principal, rate) = round(principal * rate / 365, 2, half
 ```
 
 Orisun itself reads only the JSON. Text is never stored, and adds nothing that
-[rules](./rules), [expressions](./rule-expressions), [types](./event-types), and
-[views](./views) cannot do.
+[rules](./rules), [expressions](./rule-expressions), [types](./event-types),
+[views](./views), and [reactions](./reactions) cannot do.
 
 ## Convert
 
@@ -131,6 +131,23 @@ rule, and ends with what it does:
 `on A or B` gives both types the same handler. If one event must do two things, write
 two `on` parts for its type. They run in that order.
 
+## Reactions
+
+A [reaction](./reactions) names the view that it follows, when a row is due, and what to
+save:
+
+```text
+reaction charge-fees for fees-to-charge
+  due due in "Africa/Lagos"
+  save ChargeFee {
+    charge: row.charge
+    account: row.account
+  }
+```
+
+`due` is followed by a field of the row. Leave out `in` for UTC, and the whole line if every
+row is due at once.
+
 ## Expressions
 
 | Text | JSON |
@@ -173,5 +190,5 @@ function late-fee(owed, days) =
   it could be taken for something else. For example, `` `min`(a, b) `` calls your own
   function `min`.
 - The `(` of a call follows its name directly.
-- Retiring a rule, function, type, or view has no text. Save the
+- Retiring a rule, function, type, view, or reaction has no text. Save the
   [retirement event](./rules#define-a-rule).

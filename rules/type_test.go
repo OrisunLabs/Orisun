@@ -169,7 +169,7 @@ func TestRulesAreCheckedAgainstTypes(t *testing.T) {
 	const good = `"owed":"0.00","day":{"$":"event.on"},"kind":"a"`
 
 	for _, definition := range []string{
-		holds(known("event.who.name")), holds(known("event.scopes.loan")), holds(known("event.bands.any")), holds(known("event.__dateCreated")), holds(known("event.__eventType")),
+		holds(known("event.who.name")), holds(known("event.scopes.loan")), holds(`{"$equal":[{"$get":[{"$":"event.scopes"},"loan"]},"x"]}`), holds(known("event.bands.any")), holds(known("event.__dateCreated")), holds(known("event.__eventType")),
 		holds(`{"$less_than":[{"$add":[{"$":"event.amount"},{"$":"event.n"}]},10]}`),
 		holds(`{"$less_than":[{"$":"event.on"},"2026-01-01"]}`),
 		holds(`{"$less_than":[{"$date_in":[{"$":"event.at"},"UTC"]},{"$":"event.on"}]}`),

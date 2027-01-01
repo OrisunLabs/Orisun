@@ -184,6 +184,39 @@ func Views(t *testing.T, store *orisun.OrisunServer, boundary string) {
 		}, 15*time.Second, 5*time.Millisecond)
 		require.Eventually(t, func() bool { return definitionPosition(t, store, boundary) != old }, 15*time.Second, 10*time.Millisecond, "$ViewReady tells of it")
 	})
+	t.Run("a new definition takes no reader back in time", func(t *testing.T) {
+		saving, stop := context.WithCancel(t.Context())
+		stopped := make(chan error, 1)
+		go func() {
+			for saving.Err() == nil {
+				posted := orisun.EventWithMapTags{EventType: "Posted", Data: map[string]any{"account": "a1", "amount": 0}}
+				if _, err := store.SaveEventsV2(t.Context(), []orisun.EventWithMapTags{posted, posted, posted, posted}, boundary, nil); err != nil {
+					stopped <- err
+					return
+				}
+				time.Sleep(time.Millisecond) // a view in memory is slower than an endless writer
+			}
+			stopped <- nil
+		}()
+		seen, builds := coreeventstore.Position{}, 0
+		ready := func() int { return len(eventsOf(t, store, boundary, orisun.ViewReadyEventType)) }
+		for builds < 6 {
+			before := ready()
+			must(orisun.ViewDefinedEventType, definition)
+			for builds++; ready() == before; {
+				require.NoError(t, store.Query(t.Context(), coreeventstore.QueryRequest{Boundary: boundary, View: &coreeventstore.ViewRead{Name: "accounts"}, Limit: 1},
+					func(_ context.Context, response coreeventstore.QueryResponse) error {
+						if at := response.ContextPosition; at != nil {
+							require.GreaterOrEqual(t, at.PreparePosition, seen.PreparePosition)
+							seen = *at
+						}
+						return nil
+					}))
+			}
+		}
+		stop()
+		require.NoError(t, <-stopped)
+	})
 	t.Run("an event that cannot be applied stops a view and no saves", func(t *testing.T) {
 		must("Posted", `{"account":"unknown","amount":1}`)
 		must("Posted", `{"account":"a1","amount":1}`)
