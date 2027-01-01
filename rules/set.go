@@ -12,16 +12,18 @@ import (
 	"github.com/goccy/go-json"
 )
 
-// Change is the effect of one definition on the active rules and functions.
+// Change is the effect of one definition on a Set.
 type Change struct {
 	eventType string
 	name      string
 	rule      *Rule
 	function  *Function
+	typed     *Type
 }
 
 var definitionEventTypes = []string{
 	DefinedEventType, RetiredEventType, orisun.FunctionDefinedEventType, orisun.FunctionRetiredEventType,
+	orisun.TypeDefinedEventType, orisun.TypeRetiredEventType,
 }
 
 // DefinitionEventTypes lists the events that change a Set.
@@ -45,10 +47,16 @@ func ParseChange(eventType, data string) (Change, error) {
 		if change.function, err = ParseFunction(data); err == nil {
 			change.name = change.function.name
 		}
+	case orisun.TypeDefinedEventType:
+		if change.typed, err = ParseType(data); err == nil {
+			change.name = change.typed.name
+		}
 	case RetiredEventType:
 		change.name, err = parseRetired("rule", data)
 	case orisun.FunctionRetiredEventType:
 		change.name, err = parseRetired("function", data)
+	case orisun.TypeRetiredEventType:
+		change.name, err = parseRetired("type", data)
 	default:
 		err = fmt.Errorf("%s defines nothing", eventType)
 	}
@@ -86,12 +94,13 @@ func (c Change) At(position orisun.Position) Change {
 	return c
 }
 
-// Set is an immutable collection of active rules and the functions they can
-// call. The nil Set is empty.
+// Set is an immutable collection of active rules, the functions they can call,
+// and the types of events. The nil Set is empty.
 type Set struct {
 	byName      map[string]*Rule
 	byEventType map[string][]*Rule
 	functions   map[string]*Function
+	types       map[string]*Type
 	// recorded maps each type that a rule was ever defined to record to that
 	// rule. It outlives the rule: otherwise retiring the rule that records
 	// credits would let callers save credits.
@@ -103,11 +112,12 @@ type Set struct {
 func (s *Set) With(changes ...Change) *Set {
 	next := &Set{
 		byName: make(map[string]*Rule), byEventType: make(map[string][]*Rule),
-		functions: make(map[string]*Function), recorded: make(map[string]string),
+		functions: make(map[string]*Function), types: make(map[string]*Type), recorded: make(map[string]string),
 	}
 	if s != nil {
 		maps.Copy(next.byName, s.byName)
 		maps.Copy(next.functions, s.functions)
+		maps.Copy(next.types, s.types)
 		maps.Copy(next.recorded, s.recorded)
 	}
 	for _, change := range changes {
@@ -125,6 +135,10 @@ func (s *Set) With(changes ...Change) *Set {
 			next.functions[change.name] = change.function
 		case orisun.FunctionRetiredEventType:
 			delete(next.functions, change.name)
+		case orisun.TypeDefinedEventType:
+			next.types[change.name] = change.typed
+		case orisun.TypeRetiredEventType:
+			delete(next.types, change.name)
 		}
 	}
 	for _, rule := range next.byName {
@@ -139,17 +153,20 @@ func (s *Set) With(changes ...Change) *Set {
 }
 
 // check refuses definitions that do not fit together. Saves are checked as a
-// whole, so that a function and the rules that use it can change at once.
+// whole, so that a function or type and the rules that use it can change at once.
 func (s *Set) check() error {
-	if err := s.checkTypes(); err != nil {
+	if err := s.checkSenders(); err != nil {
 		return err
 	}
-	return s.checkCalls()
+	if err := s.checkCalls(); err != nil {
+		return err
+	}
+	return s.checkShapes()
 }
 
-// checkTypes keeps requests and facts apart: a type is saved by callers or
+// checkSenders keeps requests and facts apart: a type is saved by callers or
 // recorded by rules, never both.
-func (s *Set) checkTypes() error {
+func (s *Set) checkSenders() error {
 	for _, name := range slices.Sorted(maps.Keys(s.byName)) {
 		rule := s.byName[name]
 		if by, ok := s.recorded[rule.on]; ok {
@@ -163,7 +180,7 @@ func (s *Set) newWork(created string) *work {
 	if s == nil {
 		return &work{created: created}
 	}
-	return &work{functions: s.functions, created: created}
+	return &work{functions: s.functions, types: s.types, created: created}
 }
 
 // For returns the active rules triggered by an event type, ordered by name.

@@ -43,6 +43,7 @@ type Fact struct {
 // Answer applies the active rules to a save. It returns the facts to store
 // directly after each request, or a FAILED_PRECONDITION error naming the rule
 // that refuses the save. A request that cannot be shown to obey a rule breaks it.
+// A request without the form of its type is an INVALID_ARGUMENT error instead.
 //
 // Each request sees the requests before it and their facts. The rules for one
 // request all see the log as it was before that request.
@@ -58,9 +59,12 @@ func (s *Set) Answer(requests []Request, dateCreated string, find Find) ([][]Fac
 		if request.Change != nil {
 			changes = append(changes, *request.Change)
 		}
-		if active := s.For(request.EventType); len(active) > 0 {
+		if active := s.For(request.EventType); len(active) > 0 || s != nil && s.types[request.EventType] != nil {
 			judged, err := newRecord(request.EventType, dateCreated, request.Data)
 			if err != nil {
+				return nil, err
+			}
+			if err := s.checkType(judged, work); err != nil {
 				return nil, err
 			}
 			if err := save.checkIdentity(active, judged); err != nil {
@@ -299,29 +303,58 @@ func (r *Rule) run(s *scope, find finder) (run, error) {
 			return run{}, r.violation(requirement.name, fmt.Sprintf("%q does not hold%s", requirement.name, r.evidence(s)))
 		}
 	}
-	for _, fact := range r.record {
-		var data strings.Builder
-		data.WriteByte('{')
-		for i := range fact.fields {
-			a := &fact.fields[i]
-			if i > 0 {
-				data.WriteByte(',')
-			}
-			if err := writeName(&data, a.field); err != nil {
-				return run{}, err
-			}
-			value, err := a.value.present(s)
-			if err == nil {
-				err = write(&data, value, s.work, 0)
-			}
-			if err != nil {
-				return run{}, r.violation("", fmt.Sprintf("cannot record %s: field %q: %v", fact.eventType, a.field, err))
-			}
+	for i := range r.record {
+		data, requirement, err := r.record[i].data(s)
+		if err != nil {
+			return run{}, r.violation(requirement, fmt.Sprintf("cannot record %s: %v", r.record[i].eventType, err))
 		}
-		data.WriteByte('}')
-		result.facts = append(result.facts, Fact{EventType: fact.eventType, Data: data.String(), rule: r})
+		result.facts = append(result.facts, Fact{EventType: r.record[i].eventType, Data: data, rule: r})
 	}
 	return result, nil
+}
+
+// data works out a fact and holds it against its type. If the type declares a
+// field optional, a missing value leaves the field out.
+func (r *recording) data(s *scope) (_, requirement string, err error) {
+	typed := s.work.types[r.eventType]
+	var data strings.Builder
+	data.WriteByte('{')
+	for i := range r.fields {
+		a := &r.fields[i]
+		var field *form
+		if typed != nil {
+			field = typed.is.fields[a.field]
+		}
+		v, err := a.value.value(s)
+		if err == nil && v == nil {
+			if field != nil && field.optional {
+				continue
+			}
+			err = a.value.missing(s)
+		}
+		if err == nil {
+			if data.Len() > 1 {
+				data.WriteByte(',')
+			}
+			if err = writeName(&data, a.field); err == nil {
+				err = write(&data, field.written(v), s.work, 0)
+			}
+		}
+		if err != nil {
+			return "", "", &fieldError{a.field, err}
+		}
+	}
+	data.WriteByte('}')
+	if typed != nil {
+		fact, err := newRecord(r.eventType, s.work.created, data.String())
+		if err != nil {
+			return "", "", err
+		}
+		if requirement, err := typed.check(fact, s.work); err != nil {
+			return "", requirement, err
+		}
+	}
+	return data.String(), "", nil
 }
 
 // checkConflicts refuses facts whose order would matter. Every run started from

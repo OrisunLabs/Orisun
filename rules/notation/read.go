@@ -46,8 +46,12 @@ func Read(source string) (definitions []Definition, err error) {
 			definition.EventType = orisun.FunctionDefinedEventType
 			data = r.function()
 			name = "function " + data.member("function").text
+		case r.takeWord("type"):
+			definition.EventType = orisun.TypeDefinedEventType
+			data = r.typed()
+			name = "type " + data.member("type").text
 		default:
-			r.fail(`expected "rule" or "function", not %s`, r.peek())
+			r.fail(`expected "rule", "function", or "type", not %s`, r.peek())
 		}
 		if seen[name] {
 			return nil, lineError(line, "%s is defined twice", name)
@@ -107,11 +111,11 @@ func (r *reader) expect(symbol string) {
 	}
 }
 
-// isWord reports whether a word of the notation comes next. Before "=" or ":" it
-// is a name that somebody gave.
+// isWord reports whether a word of the notation comes next. Before "=", ":", or
+// "." it is a name that somebody gave.
 func (r *reader) isWord(word string) bool {
 	t, after := r.peek(), r.following()
-	return t.kind == nameToken && !t.quoted && t.text == word && !after.is("=") && !after.is(":")
+	return t.kind == nameToken && !t.quoted && t.text == word && !after.is("=") && !after.is(":") && !after.is(".")
 }
 
 func (r *reader) takeWord(word string) bool {
@@ -225,12 +229,8 @@ func (r *reader) rule() (data node) {
 		case r.takeWord("when"):
 			once("when", r.expression())
 		case r.takeWord("require"):
-			if r.peek().kind != stringToken {
-				r.fail("expected what is required in quotes, not %s", r.peek())
-			}
-			name := r.take().text
-			r.expect(":")
-			add("require", name, r.expression())
+			name, condition := r.requirement()
+			add("require", name, condition)
 		case r.takeWord("record"):
 			var fact node
 			fact.set(eventTypeKey, text(r.title()))
@@ -249,12 +249,21 @@ func (r *reader) rule() (data node) {
 					data.set(part, *parts[part])
 				}
 			}
-			if t := r.peek(); t.kind != endToken && !r.isWord("rule") && !r.isWord("function") {
+			if t := r.peek(); t.kind != endToken && !r.isWord("rule") && !r.isWord("function") && !r.isWord("type") {
 				r.fail("expected a part of the rule, such as %q, not %s", "require", t)
 			}
 			return data
 		}
 	}
+}
+
+func (r *reader) requirement() (name string, condition node) {
+	if r.peek().kind != stringToken {
+		r.fail("expected what is required in quotes, not %s", r.peek())
+	}
+	name = r.take().text
+	r.expect(":")
+	return name, r.expression()
 }
 
 // ruleParts are in the order in which a rule reads best.
@@ -502,8 +511,19 @@ func (r *reader) values(closing string) []node {
 	return values
 }
 
-// object reads fields, which need no comma at the end of a line.
 func (r *reader) object() node {
+	return r.fields(func() string {
+		name := r.name()
+		if strings.HasPrefix(name, "$") {
+			r.fail("field %q: names that start with $ belong to Orisun", name)
+		}
+		return name
+	}, r.expression)
+}
+
+// fields reads names and what they stand for, which need no comma at the end of a
+// line.
+func (r *reader) fields(field func() string, value func() node) node {
 	object := node{kind: '{'}
 	if r.depth++; r.depth > maxDepth {
 		r.fail("expressions are nested too deep")
@@ -517,15 +537,12 @@ func (r *reader) object() node {
 		if r.takeSymbol("}") {
 			break
 		}
-		name := r.name()
-		if strings.HasPrefix(name, "$") {
-			r.fail("field %q: names that start with $ belong to Orisun", name)
-		}
+		name := field()
 		if object.member(name) != nil {
 			r.fail("field %q is written twice", name)
 		}
 		r.expect(":")
-		object.set(name, r.expression())
+		object.set(name, value())
 	}
 	return object
 }
@@ -571,4 +588,4 @@ func (r *reader) call() node {
 	return operation(operator, list(operands...))
 }
 
-var errNotDefinition = errors.New("only $RuleDefined and $FunctionDefined can be written as text")
+var errNotDefinition = errors.New("only $RuleDefined, $FunctionDefined, and $TypeDefined can be written as text")

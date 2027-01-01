@@ -17,6 +17,7 @@ const maxWork = 10_000_000
 // work is what one save may still use.
 type work struct {
 	functions map[string]*Function
+	types     map[string]*Type
 	created   string // the date of the save, as stored
 	spent     int
 }

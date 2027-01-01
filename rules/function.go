@@ -126,6 +126,12 @@ func (s *Set) checkCalls() error {
 			return err
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(s.types)) {
+		err := s.types[name].visitExpressions(func(e *expression) error { return check(fmt.Sprintf("type %q", name), e) })
+		if err != nil {
+			return err
+		}
+	}
 	depths := make(map[string]int, len(s.functions))
 	var depth func(name string, above int) (int, error)
 	depth = func(name string, above int) (int, error) {

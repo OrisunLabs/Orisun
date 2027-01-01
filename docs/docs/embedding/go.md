@@ -484,6 +484,8 @@ if err != nil {
 
 A dry run judges each event against the log as it stood when that event was saved.
 It does not add the facts that the rule would have recorded.
+Facts are checked against their [event types](../concepts/event-types), but the stored
+events are not.
 If the rule calls [functions](../concepts/rule-expressions#functions), they must
 already be saved.
 

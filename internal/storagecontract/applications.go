@@ -121,23 +121,37 @@ func dailyInterest(daysInYear int) string {
 	  "is":{"$round":[{"$divide":[{"$multiply":[{"$":"principal"},{"$":"rate"}]},%d]},2,"half_even"]}}`, daysInYear)
 }
 
+const debtParts = `"parts":{"list_of":{"fields":{"number":{"is":"whole","at_least":1},"owed":{"is":"decimal","places":2,"at_least":"0"}}}}`
+
+// DebtTypes give every event of the application its form.
+var DebtTypes = []string{
+	`{"type":"OpenDebt","fields":{"debt":{"is":"text","at_least":1},"from":{"is":"date"},` + debtParts + `}}`,
+	`{"type":"RateSet","fields":{"from":{"is":"date"},"rate":{"is":"decimal","places":3,"at_least":"0"}}}`,
+	`{"type":"EarnInterest","fields":{"debt":{"is":"text"},"day":{"is":"date"}}}`,
+	`{"type":"PayDebt","fields":{"debt":{"is":"text"},"payment":{"is":"text"},"amount":{"is":"decimal","places":2}},
+	  "require":{"payment is not the debt":{"$not":{"$equal":[{"$":"event.payment"},{"$":"event.debt"}]}}}}`,
+	`{"type":"DebtChanged","fields":{"debt":{"is":"text"},"interest":{"is":"decimal","places":2},` + debtParts + `,"next":{"is":"date"},
+	  "journal":{"is":"uuid","version":7,"optional":true},"at":{"is":"moment"},"previous":{"is":"moment","optional":true}}}`,
+	`{"type":"JournalPosted","fields":{"journal":{"is":"uuid","version":7},"payment":{"is":"text"},"interest":{"is":"decimal"},"principal":{"is":"decimal"}}}`,
+}
+
 // DebtRules earn interest day by day at the rate that is known for the day, and
 // split payments: interest first, then the oldest part of the principal.
 var DebtRules = []string{
 	`{"rule":"open-debt","on":"OpenDebt","id":"debt",
-	  "record":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"},"interest":"0.00","parts":{"$":"event.parts"},"next":{"$":"event.from"}}]}`,
+	  "record":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"},"at":{"$":"event.__dateCreated"},"interest":"0.00","parts":{"$":"event.parts"},"next":{"$":"event.from"}}]}`,
 	`{"rule":"earn","on":"EarnInterest",
 	  "find":{"now":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"}}],
 	    "rate":[{"__eventType":"RateSet","from":{"$at_most":{"$":"event.day"}}}]},
 	  "require":{"days follow each other":{"$equal":[{"$":"now.next"},{"$":"event.day"}]}},
-	  "record":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"},"parts":{"$":"now.parts"},"next":{"$add_days":[{"$":"event.day"},1]},
+	  "record":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"},"at":{"$":"event.__dateCreated"},"previous":{"$":"now.__dateCreated"},"parts":{"$":"now.parts"},"next":{"$add_days":[{"$":"event.day"},1]},
 	    "interest":{"$add":[{"$":"now.interest"},{"$call":["daily-interest",{"$sum":"now.parts.owed"},{"$":"rate.rate"}]}]}}]}`,
 	`{"rule":"pay","on":"PayDebt","id":"payment",
 	  "find":{"now":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"}}]},
 	  "let":{"journal":{"$new_id":"uuid"},"to_interest":{"$min":[{"$":"event.amount"},{"$":"now.interest"}]},
 	    "split":{"$call":["pay-oldest",{"$subtract":[{"$":"event.amount"},{"$":"to_interest"}]},{"$":"now.parts"}]}},
 	  "require":{"something is paid":{"$less_than":[0,{"$":"event.amount"}]},"not more than owed":{"$equal":[{"$":"split.left"},0]}},
-	  "record":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"},"parts":{"$":"split.parts"},"next":{"$":"now.next"},"journal":{"$":"journal"},
+	  "record":[{"__eventType":"DebtChanged","debt":{"$":"event.debt"},"at":{"$":"event.__dateCreated"},"previous":{"$":"now.__dateCreated"},"parts":{"$":"split.parts"},"next":{"$":"now.next"},"journal":{"$":"journal"},
 	      "interest":{"$subtract":[{"$":"now.interest"},{"$":"to_interest"}]}},
 	    {"__eventType":"JournalPosted","journal":{"$":"journal"},"payment":{"$":"event.payment"},"interest":{"$":"to_interest"},"principal":{"$subtract":[{"$":"event.amount"},{"$":"to_interest"}]}}]}`,
 }
@@ -391,6 +405,10 @@ func Debts(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetriever
 	t.Helper()
 	a := &application{T: t, saver: saver, reader: reader, boundary: boundary, rng: rand.New(rand.NewSource(seed))}
 	a.start(DebtRules, DebtFunctions...)
+	for _, defined := range DebtTypes {
+		_, _, err := a.save(orisun.TypeDefinedEventType, defined)
+		require.NoError(t, err)
+	}
 	cents := func(n int64) string { return fmt.Sprintf("%d.%02d", n/100, n%100) }
 	day := func(n int) string {
 		return time.Date(2024, 2, 20, 0, 0, 0, 0, time.UTC).AddDate(0, 0, n).Format(time.DateOnly)
@@ -419,6 +437,16 @@ func Debts(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetriever
 	daysInYear, payments := int64(365), 0
 	for range 400 {
 		name := fmt.Sprintf("debt-%d", a.rng.Intn(3))
+		switch a.rng.Intn(40) {
+		case 0:
+			a.malformed("RateSet", map[string]any{"from": "2024-02-30", "rate": "0.1"}, map[string]string{"field": "from"})
+		case 1:
+			a.malformed("EarnInterest", map[string]any{"debt": name, "dya": day(1)}, map[string]string{"field": "dya"})
+		case 2:
+			a.malformed("PayDebt", map[string]any{"debt": name, "payment": "p", "amount": "1.005"}, map[string]string{"field": "amount"})
+		case 3:
+			a.malformed("PayDebt", map[string]any{"debt": name, "payment": name, "amount": "1"}, map[string]string{"requirement": "payment is not the debt"})
+		}
 		now := debts[name]
 		switch pick := a.rng.Intn(20); {
 		case pick == 0:
@@ -491,6 +519,22 @@ func Debts(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRetriever
 		require.Equal(t, day(now.next), a.latest("next", "debt", name, "DebtChanged"))
 	}
 	require.Greater(t, min(a.accepted, a.refused), 40)
+}
+
+// malformed sends an event that its type does not allow.
+func (a *application) malformed(eventType string, fields map[string]any, wrong map[string]string) {
+	a.Helper()
+	data, err := json.Marshal(fields)
+	require.NoError(a, err)
+	before := a.latestPosition()
+	_, _, err = a.save(eventType, string(data))
+	var coded *statuscode.Error
+	require.ErrorAs(a, err, &coded, "%s %s", eventType, data)
+	require.Equal(a, statuscode.InvalidArgument, statuscode.CodeOf(err))
+	require.Equal(a, statuscode.ReasonTypeViolation, coded.Reason())
+	wrong["event_type"] = eventType
+	require.Equal(a, wrong, coded.Metadata())
+	require.Equal(a, before, a.latestPosition())
 }
 
 func functionFields(a *application, definition string) (fields map[string]any) {

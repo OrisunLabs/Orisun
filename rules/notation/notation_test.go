@@ -120,7 +120,7 @@ func TestReadExpressions(t *testing.T) {
 
 func TestReadRefuses(t *testing.T) {
 	for source, want := range map[string]string{
-		"\nhello":                                             `line 2: expected "rule" or "function", not "hello"`,
+		"\nhello":                                             `line 2: expected "rule", "function", or "type", not "hello"`,
 		`function f(a) = a-1`:                                 `line 1: "a-1" is ambiguous: write "a - 1" with spaces to subtract, or put a name in backticks`,
 		`function f(a) = a * 0.5`:                             `line 1: decimals are text: write them in quotes, such as "0.5"`,
 		`function f(a) = a < 1 < 2`:                           `line 1: comparisons cannot be chained: join two of them with "and"`,
@@ -137,12 +137,21 @@ func TestReadRefuses(t *testing.T) {
 		`function f(a) = a ? 1`:                               `line 1: unexpected '?'`,
 		`function f(a) = 007 + a`:                             `line 1: 007 must be a plain 64-bit integer; put other numbers in quotes`,
 		"function f(a) =\n b = a\n -1":                        `line 3: -1 starts a line: put a space after - to subtract, or parentheses around a negative number`,
-		`function f(a) = a b`:                                 `line 1: expected "rule" or "function", not "b"`,
+		`function f(a) = a b`:                                 `line 1: expected "rule", "function", or "type", not "b"`,
 		"function f(a) = a\nfunction f(b) = b":                `line 2: function "f" is defined twice`,
 		`rule r on R find a = last A where b < 1`:             `line 1: a lookup compares a field with ==, <=, or >=, not "<"`,
 		`rule r on R find a = last A where b == 1 and b == 2`: `line 1: "b" is already compared; only one <= and one >= can go together`,
 		`rule r on R id a id b`:                               `line 1: "id" is written twice`,
 		`rule r on R requires "x": true`:                      `line 1: expected a part of the rule, such as "require", not "requires"`,
+		`type T { a: text at leest 1 }`:                       `line 1: expected "least" or "most", not "leest"`,
+		`type T { a: text at least b }`:                       `line 1: expected a number, not "b"`,
+		`type T { a: text trimmed trimmed }`:                  `line 1: "trimmed" is written twice`,
+		`type T { a: list text }`:                             `line 1: expected "of", not "text"`,
+		`type T { a: [text] }`:                                `line 1: expected a form, such as text, not "["`,
+		`type T { a: "x" or y }`:                              `line 1: expected another value in quotes, not "y"`,
+		`type T { a: string }`:                                `line 1: type "T": invalid type: fields: field "a": is: unknown form "string"`,
+		`type T {} when true`:                                 `line 1: expected "rule", "function", or "type", not "when"`,
+		"type T { a: " + strings.Repeat("list of ", 5000):     `line 1: fields are nested too deep`,
 		// What only the rule language itself knows.
 		"# one\n\nfunction f(a) = a + (a == 1)":          `line 3: function "f": invalid function: is: $add: item 2: must be a number, not a condition`,
 		`rule r on R require "x": y.z == 1`:              `line 1: rule "r": invalid rule: require: "x": unknown name "y"`,
@@ -152,6 +161,44 @@ func TestReadRefuses(t *testing.T) {
 		_, err := Read(source)
 		require.EqualError(t, err, want, source)
 	}
+}
+
+func TestReadType(t *testing.T) {
+	const source = `type Posted {
+  journal: uuid version 7
+  reason: text trimmed at least 1 at most 1000
+  kind: "debit" or "credit"
+  on: optional date
+  scopes.account: optional text
+  amount: decimal places 2 at least "0.01"
+  tags: optional list of (text at most 20) at most 3
+  bands: map of whole at least -1
+  lines: list of {
+    account: text
+    flags: optional map of (true_or_false) at most 2
+  } at least 1
+  at: moment
+}
+  require "not on itself": event.journal != event.scopes.account
+`
+	definitions, err := Read(source)
+	require.NoError(t, err)
+	require.Equal(t, orisun.TypeDefinedEventType, definitions[0].EventType)
+	require.JSONEq(t, `{"type":"Posted","fields":{
+	  "journal":{"is":"uuid","version":7},
+	  "reason":{"is":"text","trimmed":true,"at_least":1,"at_most":1000},
+	  "kind":{"one_of":["debit","credit"]},
+	  "on":{"is":"date","optional":true},
+	  "scopes.account":{"is":"text","optional":true},
+	  "amount":{"is":"decimal","places":2,"at_least":"0.01"},
+	  "tags":{"list_of":{"is":"text","at_most":20},"at_most":3,"optional":true},
+	  "bands":{"map_of":{"is":"whole","at_least":-1}},
+	  "lines":{"list_of":{"fields":{"account":{"is":"text"},"flags":{"map_of":{"is":"true_or_false"},"at_most":2,"optional":true}}},"at_least":1},
+	  "at":{"is":"moment"}},
+	  "require":{"not on itself":{"$not":{"$equal":[{"$":"event.journal"},{"$":"event.scopes.account"}]}}}}`, definitions[0].Data)
+	printed, err := Print(definitions[0])
+	require.NoError(t, err)
+	require.Equal(t, source, printed)
 }
 
 func TestPrintRefusesOtherEvents(t *testing.T) {
@@ -199,6 +246,9 @@ func TestRoundTripApplications(t *testing.T) {
 		for _, data := range definitions {
 			requireRoundTrip(t, Definition{orisun.RuleDefinedEventType, data})
 		}
+	}
+	for _, data := range storagecontract.DebtTypes {
+		requireRoundTrip(t, Definition{orisun.TypeDefinedEventType, data})
 	}
 	functions := storagecontract.DebtFunctions
 	for _, name := range []string{"functions", "repayment_functions"} {
@@ -406,11 +456,76 @@ func (g *generator) rule() Definition {
 	return Definition{orisun.RuleDefinedEventType, data}
 }
 
+func (g *generator) form(depth int) string {
+	details := func(from ...string) string {
+		var out string
+		for _, detail := range from {
+			if g.Intn(2) == 0 {
+				out += "," + detail
+			}
+		}
+		return out
+	}
+	if depth > 0 {
+		switch g.Intn(4) {
+		case 0:
+			return g.fields(depth - 1)
+		case 1:
+			return `"` + g.pick("list_of", "map_of") + `":{` + g.form(depth-1) + `}` + details(`"at_least":1`, `"at_most":5`)
+		}
+	}
+	switch g.Intn(6) {
+	case 0:
+		return `"is":"text"` + details(`"trimmed":true`, `"at_least":0`, `"at_most":9`)
+	case 1:
+		return `"is":"decimal"` + details(`"places":2`, `"at_least":"-1.50"`, `"at_most":"7"`)
+	case 2:
+		return `"is":"whole"` + details(`"at_least":-4`, `"at_most":-3`)
+	case 3:
+		return `"is":"uuid"` + details(`"version":7`)
+	case 4:
+		options := quoted("x")
+		for i := range g.Intn(12) {
+			options += "," + quoted(fmt.Sprint(g.name(), " ", i))
+		}
+		return `"one_of":[` + options + `]`
+	}
+	return `"is":"` + g.pick("true_or_false", "date", "moment") + `"`
+}
+
+func (g *generator) fields(depth int) string {
+	var fields []string
+	used := map[string]bool{}
+	for range g.Intn(5) {
+		name := g.pick(append(hardNames, "at", "at.x", "version", "trimmed.y", "or", "or.z", "optional", "places.1", "list", "a..b", "type")...)
+		if used[name] {
+			continue
+		}
+		used[name] = true
+		optional := ""
+		if g.Intn(2) == 0 {
+			optional = `,"optional":true`
+		}
+		fields = append(fields, quoted(name)+":{"+g.form(depth)+optional+"}")
+	}
+	return `"fields":{` + strings.Join(fields, ",") + "}"
+}
+
+func (g *generator) typed() Definition {
+	g.names = []string{"event"}
+	required := ""
+	if g.Intn(2) == 0 {
+		required = `,"require":{"a":` + g.condition(2) + `,` + quoted(g.name()+"!") + `:{"$equal":[1,1]}}`
+	}
+	return Definition{orisun.TypeDefinedEventType, `{"type":` + quoted("T"+g.name()) + `,` + g.fields(3) + required + `}`}
+}
+
 func TestRoundTripRandomDefinitions(t *testing.T) {
+	t.Parallel()
 	g := &generator{Rand: rand.New(rand.NewSource(1))}
 	tried := map[string]int{}
 	for range 20000 {
-		for _, make := range []func() Definition{g.function, g.rule} {
+		for _, make := range []func() Definition{g.function, g.rule, g.typed} {
 			definition := make()
 			if _, err := rules.ParseChange(definition.EventType, definition.Data); err != nil {
 				continue
@@ -420,11 +535,15 @@ func TestRoundTripRandomDefinitions(t *testing.T) {
 		}
 	}
 	t.Log(tried)
-	require.Greater(t, min(tried[orisun.FunctionDefinedEventType], tried[orisun.RuleDefinedEventType]), 5000, tried)
+	require.Len(t, tried, 3)
+	for eventType, count := range tried {
+		require.Greater(t, count, 5000, eventType)
+	}
 }
 
 // Whatever Read is given, it returns; and whatever it accepts can be printed.
 func TestReadDamagedText(t *testing.T) {
+	t.Parallel()
 	g := &generator{Rand: rand.New(rand.NewSource(2))}
 	source, accepted := "", 0
 	for _, data := range append(storagecontract.DebtFunctions, dataOfRepayments(t)...) {

@@ -352,7 +352,7 @@ The server rejects the entire request with `INVALID_ARGUMENT` before touching
 storage when any of these rules fail:
 
 - `boundary` is empty, `events` is empty, or event JSON is invalid;
-- a `$RuleDefined` or `$FunctionDefined` event is not valid, or metadata contains `$recorded_by`;
+- a `$RuleDefined`, `$FunctionDefined`, or `$TypeDefined` event is not valid, or metadata contains `$recorded_by`;
 - an observation has no query or position;
 - a query has no criteria, a criterion has no tags, or a tag has no key;
 - a position is neither exactly `{-1, -1}` nor a pair of non-negative values;
@@ -364,6 +364,9 @@ PostgreSQL also returns `INVALID_ARGUMENT` for valid JSON that it cannot store,
 such as text with the escape `\u0000`, or a value that does not fit an
 [index](../concepts/indexing) on its field. Nothing in that request is stored, and
 other requests are not affected.
+
+An event without the form of its [event type](../concepts/event-types) is refused with
+`INVALID_ARGUMENT` and the reason `TYPE_VIOLATION`.
 
 Equivalent criteria, repeated identical tags, and duplicate observations with
 the same position are normalized rather than evaluated repeatedly. One request

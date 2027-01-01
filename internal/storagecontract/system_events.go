@@ -93,6 +93,10 @@ func systemEventData(eventType, fields string) string {
 		return `{"function":"f","of":[],"is":1}`
 	case orisun.FunctionRetiredEventType:
 		return `{"function":"f",` + fields + `}`
+	case orisun.TypeDefinedEventType: // nor has this one
+		return `{"type":"T","fields":{}}`
+	case orisun.TypeRetiredEventType:
+		return `{"type":"T",` + fields + `}`
 	}
 	return `{` + fields + `}`
 }

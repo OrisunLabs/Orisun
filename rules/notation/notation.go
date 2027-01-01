@@ -1,4 +1,4 @@
-// Package notation writes rules and functions as short text. Read turns text
+// Package notation writes rules, functions, and types as short text. Read turns text
 // into the events that define them, and Print turns such events back into text.
 //
 // The log holds only the JSON of a definition, which is all that Orisun reads.
@@ -15,7 +15,7 @@ import (
 	"github.com/goccy/go-json"
 )
 
-// Definition is an event that defines a rule or a function.
+// Definition is an event that defines a rule, a function, or a type.
 type Definition struct {
 	EventType string
 	Data      string

@@ -17,7 +17,15 @@ const lineWidth = 96
 // Named steps come after those they use, because a database may have put them in
 // another order.
 func Print(definition Definition) (string, error) {
-	if definition.EventType != orisun.RuleDefinedEventType && definition.EventType != orisun.FunctionDefinedEventType {
+	var print func(*strings.Builder, *node)
+	switch definition.EventType {
+	case orisun.RuleDefinedEventType:
+		print = printRule
+	case orisun.FunctionDefinedEventType:
+		print = printFunction
+	case orisun.TypeDefinedEventType:
+		print = printType
+	default:
 		return "", errNotDefinition
 	}
 	if _, err := rules.ParseChange(definition.EventType, definition.Data); err != nil {
@@ -28,11 +36,7 @@ func Print(definition Definition) (string, error) {
 		return "", err
 	}
 	var out strings.Builder
-	if definition.EventType == orisun.FunctionDefinedEventType {
-		printFunction(&out, &data)
-	} else {
-		printRule(&out, &data)
-	}
+	print(&out, &data)
 	return out.String(), nil
 }
 
@@ -50,12 +54,14 @@ func printFunction(out *strings.Builder, data *node) {
 	out.WriteString(head + is.printBelow(looseLevel, 1) + "\n")
 }
 
+// printPart writes a part of a definition that is an expression.
+func printPart(out *strings.Builder, head string, value *node) {
+	out.WriteString(newLine(1) + head)
+	out.WriteString(after(value.print(looseLevel, 2, 2+width(head)+1)))
+}
+
 func printRule(out *strings.Builder, data *node) {
 	out.WriteString("rule " + quoteTitle(data.member("rule").string()) + " on " + quoteTitle(data.member("on").string()))
-	part := func(head string, value *node) {
-		out.WriteString(newLine(1) + head)
-		out.WriteString(after(value.print(looseLevel, 2, 2+width(head)+1)))
-	}
 	for _, name := range ruleParts {
 		value := data.member(name)
 		if value == nil {
@@ -76,14 +82,13 @@ func printRule(out *strings.Builder, data *node) {
 			}
 		case "let":
 			for _, i := range value.stepOrder() {
-				part("let "+quoteName(value.names[i])+" =", &value.items[i])
+				printPart(out, "let "+quoteName(value.names[i])+" =", &value.items[i])
 			}
 		case "when":
-			part("when", value)
+			printPart(out, "when", value)
 		case "require":
 			for i := range value.items {
-				name := text(value.names[i])
-				part("require "+name.text+":", &value.items[i])
+				printPart(out, "require "+text(value.names[i]).text+":", &value.items[i])
 			}
 		case "record":
 			for _, fact := range value.items {

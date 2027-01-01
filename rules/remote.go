@@ -15,7 +15,7 @@ import (
 
 // Applies reports whether saving an event of this type needs Answer.
 func (s *Set) Applies(eventType string) bool {
-	return IsDefinition(eventType) || len(s.For(eventType)) > 0 || s.CheckSender(eventType) != nil
+	return IsDefinition(eventType) || len(s.For(eventType)) > 0 || s.CheckSender(eventType) != nil || s != nil && s.types[eventType] != nil
 }
 
 // Prefetch calls find for the lookups that Original and Answer can need for a

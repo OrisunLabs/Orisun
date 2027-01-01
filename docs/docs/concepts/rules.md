@@ -8,7 +8,7 @@ Orisun is a log with two operations:
 - **Save** appends events if every check holds.
 - **Query** reads matching events, once or continuously.
 
-Rules, functions, and indexes are events in the same log. A boundary's history therefore
+Rules, functions, [event types](./event-types), and indexes are events in the same log. A boundary's history therefore
 shows what it enforces as well as what happened.
 
 ## Two kinds of check
@@ -333,6 +333,9 @@ The gRPC status is `FAILED_PRECONDITION` with the reason `RULE_VIOLATION`. The
 error's metadata holds `rule` and `event_type`, plus `requirement` when a named
 condition did not hold. Repeating the save does not help unless the state changes.
 
+A request without the form of its [event type](./event-types) is refused with
+`INVALID_ARGUMENT` instead, because no change of state would make it acceptable.
+
 ## What a rule costs
 
 An event type with no rules costs one lookup in memory. Calculations have a
@@ -359,16 +362,17 @@ lacks with [`DryRunRule`](../embedding/go#dry-run-a-rule).
 - See more than one boundary.
 - Count or add up earlier events. Record a running total in each fact instead, as
   `taken` and `balance` do above.
-- Leave a field out of a fact when its value is missing. Give it another value
-  with [`$default`](./rule-expressions#choices-and-missing-values).
+- Leave a field out of a fact when its value is missing, unless the fact has an
+  [event type](./event-types) that makes the field optional. Otherwise, give it another
+  value with [`$default`](./rule-expressions#choices-and-missing-values).
 - Start work by itself. Rules run only when a caller saves an event.
 - Control access. Anyone who can save to a boundary can define and retire its
-  rules and functions. See [Security](../operations/security).
+  rules, functions, and types. See [Security](../operations/security).
 
 ## System events
 
-Rule, function, and index events share the log with application events, but queries do not
-return them by accident. A criterion matches one only when it requires that type
+Rule, function, type, and index events share the log with application events, but
+queries do not return them by accident. A criterion matches one only when it requires that type
 by name:
 
 ```json
@@ -377,8 +381,8 @@ by name:
 
 This applies to reads, subscriptions, and consistency checks alike, and event
 counts leave them out. The hidden types are `$RuleDefined`, `$RuleRetired`,
-`$FunctionDefined`, `$FunctionRetired`, `$IndexDefined`, `$IndexReady`, `$IndexFailed`, `$IndexDropRequested`, and
-`$IndexDropped`.
+`$FunctionDefined`, `$FunctionRetired`, `$TypeDefined`, `$TypeRetired`, `$IndexDefined`,
+`$IndexReady`, `$IndexFailed`, `$IndexDropRequested`, and `$IndexDropped`.
 
 System events do take positions. Every boundary starts with five rules about its
 index events, so the first application event is not at the first position.

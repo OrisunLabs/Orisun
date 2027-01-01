@@ -12,6 +12,9 @@
 //	require  what must be true
 //	record   the facts that follow
 //
+// A rule can call functions, which a $FunctionDefined event defines. The type of an
+// event, which a $TypeDefined event defines, says which fields it has.
+//
 // Rules never see what other rules record for the same request, so their order
 // has no meaning. The package owns the language and its evaluation. Storage
 // backends look up events and store the result.

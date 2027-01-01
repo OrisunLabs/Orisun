@@ -1,9 +1,9 @@
 ---
 title: Writing Rules as Text
-description: A short notation for rules and functions, and the tool that turns it into events.
+description: A short notation for rules, functions, and event types, and the tool that turns it into events.
 ---
 
-Rules and functions are stored as JSON, which gets long. You can write them as text
+Rules, functions, and event types are stored as JSON, which gets long. You can write them as text
 instead, and turn the text into the events to save:
 
 ```text title="courses.rules"
@@ -24,7 +24,7 @@ function daily-interest(principal, rate) = round(principal * rate / 365, 2, half
 ```
 
 Orisun itself reads only the JSON. Text is never stored, and adds nothing that
-[rules](./rules) and [expressions](./rule-expressions) cannot do.
+[rules](./rules), [expressions](./rule-expressions), and [types](./event-types) cannot do.
 
 ## Convert
 
@@ -41,7 +41,8 @@ but comments and your own layout are gone, so keep the text file under version
 control.
 
 Each definition is checked as it would be when saved, and mistakes are reported with
-their line. Whether a called function exists is only checked when you save.
+their line. Whether a called function exists, and whether rules fit their types, is only checked
+when you save.
 
 Go applications can call `notation.Read` and `notation.Print` from
 `github.com/OrisunLabs/Orisun/rules/notation` instead.
@@ -73,6 +74,28 @@ find change = last AccountOpened or AccountClosed where account == event.account
 
 The left side of `==`, `<=`, and `>=` is a field of the event to find. The right side is
 an expression.
+
+## Event types
+
+An [event type](./event-types) lists its fields, then what it requires:
+
+```text
+type JournalPosted {
+  journal: uuid version 7
+  kind: "payment" or "reversal"
+  note: optional text trimmed at most 200
+  lines: list of {
+    account: text at least 1
+    amount: decimal places 2 at least "0.01"
+  } at least 2
+  tags: list of (text at most 20) at most 5
+  rates: map of decimal
+}
+  require "a reversal has a note": event.kind != "reversal" or event.note != ""
+```
+
+Details follow the form they belong to. In `list of text at most 20`, each text has at
+most 20 characters. With parentheses, as for `tags`, what follows them is about the list.
 
 ## Expressions
 
@@ -116,5 +139,5 @@ function late-fee(owed, days) =
   it could be taken for something else. For example, `` `min`(a, b) `` calls your own
   function `min`.
 - The `(` of a call follows its name directly.
-- Retiring a rule or function has no text. Save the
+- Retiring a rule, function, or type has no text. Save the
   [retirement event](./rules#define-a-rule).

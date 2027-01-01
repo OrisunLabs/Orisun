@@ -273,52 +273,55 @@ func TestRulesMatchSerialModel(t *testing.T) {
 
 func BenchmarkSqlite_Rules(b *testing.B) {
 	const batch = 128
-	for _, count := range []int{0, 1, 5} {
-		for _, indexed := range []bool{false, true} {
-			if count == 0 && indexed {
-				continue
+	for _, test := range []struct {
+		rules          int
+		indexed, typed bool
+	}{{0, false, false}, {0, false, true}, {1, false, false}, {1, true, false}, {1, true, true}, {5, false, false}, {5, true, false}} {
+		count, indexed := test.rules, test.indexed
+		b.Run(fmt.Sprintf("rules=%d/indexed=%v/typed=%v", count, indexed, test.typed), func(b *testing.B) {
+			saver, _, admin, teardown := setupBenchmarkPools(b)
+			defer teardown()
+			if indexed {
+				require.NoError(b, admin.CreateBoundaryIndex(b.Context(), benchBoundary, "username", textFields("username", "__eventType"), nil, "AND"))
 			}
-			b.Run(fmt.Sprintf("rules=%d/indexed=%v", count, indexed), func(b *testing.B) {
-				saver, _, admin, teardown := setupBenchmarkPools(b)
-				defer teardown()
-				if indexed {
-					require.NoError(b, admin.CreateBoundaryIndex(b.Context(), benchBoundary, "username", textFields("username", "__eventType"), nil, "AND"))
-				}
-				flush := func(events []eventstore.PreparedEvent) {
-					live := make([]preparedSQLiteSave, len(events))
-					for i, event := range events {
-						var err error
-						live[i], err = prepareSQLiteSave(b.Context(), eventstore.PreparedEventBatch{event}, nil)
-						require.NoError(b, err)
-					}
-					outcomes, err := saver.executeBatch(b.Context(), benchBoundary, live)
+			flush := func(events []eventstore.PreparedEvent) {
+				live := make([]preparedSQLiteSave, len(events))
+				for i, event := range events {
+					var err error
+					live[i], err = prepareSQLiteSave(b.Context(), eventstore.PreparedEventBatch{event}, nil)
 					require.NoError(b, err)
-					for _, outcome := range outcomes {
-						require.NoError(b, outcome.err)
-					}
 				}
-				next := 0
-				users := func(n int) []eventstore.PreparedEvent {
-					events := make([]eventstore.PreparedEvent, n)
-					for i := range events {
-						events[i] = registered(fmt.Sprintf("user-%d", next))
-						next++
-					}
-					return events
+				outcomes, err := saver.executeBatch(b.Context(), benchBoundary, live)
+				require.NoError(b, err)
+				for _, outcome := range outcomes {
+					require.NoError(b, outcome.err)
 				}
-				flush(users(10_000))
-				for i := range count {
-					flush([]eventstore.PreparedEvent{defineRule(fmt.Sprintf(`{"rule":"r%d","on":"UserRegistered",
+			}
+			next := 0
+			users := func(n int) []eventstore.PreparedEvent {
+				events := make([]eventstore.PreparedEvent, n)
+				for i := range events {
+					events[i] = registered(fmt.Sprintf("user-%d", next))
+					next++
+				}
+				return events
+			}
+			flush(users(10_000))
+			if test.typed {
+				flush([]eventstore.PreparedEvent{{EventType: eventstore.TypeDefinedEventType, MetadataJSON: "{}",
+					DataJSON: `{"type":"UserRegistered","fields":{"username":{"is":"text","trimmed":true,"at_least":1,"at_most":40}}}`}})
+			}
+			for i := range count {
+				flush([]eventstore.PreparedEvent{defineRule(fmt.Sprintf(`{"rule":"r%d","on":"UserRegistered",
  "find":{"found":[{"__eventType":"UserRegistered","username":{"$":"event.username"}}]},
  "require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"UserRegistered"]}}}}`, i))})
-				}
-				b.ResetTimer()
-				for range b.N {
-					flush(users(batch))
-				}
-				b.ReportMetric(float64(b.Elapsed().Microseconds())/float64(b.N*batch), "us/save")
-			})
-		}
+			}
+			b.ResetTimer()
+			for range b.N {
+				flush(users(batch))
+			}
+			b.ReportMetric(float64(b.Elapsed().Microseconds())/float64(b.N*batch), "us/save")
+		})
 	}
 }
 

@@ -21,8 +21,12 @@ import (
 
 func BenchmarkPostgres_Rules(b *testing.B) {
 	for _, batch := range []int{1, 128} {
-		for _, count := range []int{0, 1, 5} {
-			b.Run(fmt.Sprintf("batch=%d/rules=%d", batch, count), func(b *testing.B) {
+		for _, test := range []struct {
+			rules int
+			typed bool
+		}{{0, false}, {0, true}, {1, false}, {1, true}, {5, false}} {
+			count := test.rules
+			b.Run(fmt.Sprintf("batch=%d/rules=%d/typed=%v", batch, count, test.typed), func(b *testing.B) {
 				t := &testing.T{}
 				container, err := setupTestContainer(t)
 				require.NoError(b, err)
@@ -56,6 +60,11 @@ func BenchmarkPostgres_Rules(b *testing.B) {
 				}
 				for range 20 {
 					flush(500)
+				}
+				if test.typed {
+					_, _, err := saver.SavePrepared(b.Context(), orisun.PreparedEventBatch{{EventType: orisun.TypeDefinedEventType, MetadataJSON: "{}",
+						DataJSON: `{"type":"UserRegistered","fields":{"username":{"is":"text","trimmed":true,"at_least":1,"at_most":40}}}`}}, "test_boundary", nil)
+					require.NoError(b, err)
 				}
 				for i := range count {
 					_, _, err := saver.SavePrepared(b.Context(), orisun.PreparedEventBatch{{EventType: "$RuleDefined", MetadataJSON: "{}", DataJSON: fmt.Sprintf(`{"rule":"r%d","on":"UserRegistered",

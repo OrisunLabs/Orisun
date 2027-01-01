@@ -17,6 +17,10 @@ const (
 	FunctionDefinedEventType = "$FunctionDefined"
 	FunctionRetiredEventType = "$FunctionRetired"
 
+	// Type events change which fields events must have.
+	TypeDefinedEventType = "$TypeDefined"
+	TypeRetiredEventType = "$TypeRetired"
+
 	// Index events describe a boundary's indexes. See package indexing.
 	IndexDefinedEventType       = "$IndexDefined"
 	IndexReadyEventType         = "$IndexReady"
@@ -32,6 +36,7 @@ const (
 // otherwise a caller could observe one context and be judged against another.
 var systemEventTypes = []string{
 	RuleDefinedEventType, RuleRetiredEventType, FunctionDefinedEventType, FunctionRetiredEventType,
+	TypeDefinedEventType, TypeRetiredEventType,
 	IndexDefinedEventType, IndexReadyEventType, IndexFailedEventType, IndexDropRequestedEventType, IndexDroppedEventType,
 }
 

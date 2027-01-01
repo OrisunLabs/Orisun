@@ -44,6 +44,9 @@ const (
 	// ReasonRuleViolation means a rule does not allow the event in the current
 	// state. Retrying the same request does not help.
 	ReasonRuleViolation = "RULE_VIOLATION"
+	// ReasonTypeViolation means an event does not have the form that its type
+	// defines. The event must change before it can be saved.
+	ReasonTypeViolation = "TYPE_VIOLATION"
 	// ReasonBoundaryNotActive means this node does not serve the boundary, or
 	// not yet. After the catalog reports it active, retrying succeeds.
 	ReasonBoundaryNotActive = "BOUNDARY_NOT_ACTIVE"
