@@ -39,7 +39,7 @@ func TestReactions(t *testing.T) {
 		require.Eventually(t, func() bool { return store.RequireBoundaryActive(boundary) == nil }, 15*time.Second, 10*time.Millisecond)
 	}
 	store := start()
-	for _, boundary := range []string{"contract", "fees", "bank", "ledger", "payments", "books"} {
+	for _, boundary := range []string{"contract", "fees", "bank", "ledger", "payments", "books", "samples", "other"} {
 		_, err := store.CreateBoundary(t.Context(), boundarymodel.Definition{
 			Name: boundary, Description: "Fees", Placement: boundarymodel.Placement{Backend: "postgres", Namespace: "fees"},
 		})
@@ -47,6 +47,8 @@ func TestReactions(t *testing.T) {
 		active(store, boundary)
 	}
 	t.Run("contract", func(t *testing.T) { storagecontract.Reactions(t, store.OrisunServer, store, "contract", clock) })
+
+	t.Run("definitions", func(t *testing.T) { storagecontract.Definitions(t, store.OrisunServer, "samples", "other", clock) })
 
 	t.Run("messages", func(t *testing.T) { storagecontract.Messages(t, store.OrisunServer, store, "bank", "ledger") })
 

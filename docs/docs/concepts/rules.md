@@ -65,6 +65,7 @@ EOF
 ```
 
 You can also write rules as [short text](./rule-notation) and turn it into this JSON.
+[Definition Format](./definition-format) lists every part of it.
 
 - Save `$RuleDefined` with the same name to replace a rule.
 - Save `$RuleRetired` with `{"rule": "username-registered-once"}` to end it.

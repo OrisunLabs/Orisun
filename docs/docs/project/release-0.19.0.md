@@ -24,6 +24,10 @@ All of it is optional. An application that saves no definitions can save, read, 
 subscribe as before. You can write definitions as JSON or as
 [short text](https://orisunlabs.github.io/Orisun/docs/concepts/rule-notation).
 
+Definitions stay in your log, so their
+[format](https://orisunlabs.github.io/Orisun/docs/concepts/definition-format) keeps its meaning
+from this version on.
+
 Also new for Go applications that embed Orisun:
 
 - `Query` covers paged reads, the latest event for each criterion, following new events,

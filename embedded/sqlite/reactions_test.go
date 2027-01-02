@@ -135,3 +135,11 @@ func TestMessagesSurviveKills(t *testing.T) {
 	time.Sleep(time.Second) // for messages that must not be sent
 	storagecontract.RequireEveryMessageOnce(t, store.OrisunServer, "bank", "ledger", messagePostings)
 }
+
+func TestDefinitions(t *testing.T) {
+	clock := &storagecontract.Clock{}
+	clock.Set("2026-01-15T12:00:00Z")
+	store := startWithBoundary(t, viewConfig(t, t.TempDir()), "samples", WithClock(clock.Now))
+	openBoundary(t, store, "other")
+	storagecontract.Definitions(t, store.OrisunServer, "samples", "other", clock)
+}
