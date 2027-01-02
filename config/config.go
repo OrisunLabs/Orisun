@@ -17,49 +17,14 @@ type AppConfig struct {
 	Backend  BackendConfig
 	Postgres PostgresDBConfig
 	Sqlite   SqliteConfig
-	Grpc     struct {
-		Port                         string
-		EnableReflection             bool
-		ConnectionTimeout            time.Duration
-		KeepAliveTime                time.Duration
-		KeepAliveTimeout             time.Duration
-		MaxConcurrentStreams         uint32
-		MaxReceiveMessageSize        int
-		MaxSendMessageSize           int
-		InitialWindowSize            int32
-		InitialConnWindowSize        int32
-		WriteBufferSize              int
-		ReadBufferSize               int
-		KeepaliveMinTime             time.Duration
-		KeepalivePermitWithoutStream bool
-		TLS                          struct {
-			Enabled            bool
-			CertFile           string
-			KeyFile            string
-			CAFile             string
-			ClientAuthRequired bool
-		}
-	}
 
 	SubscriptionIdleThreshold time.Duration
 
 	Logging LoggingConfig
 
 	Nats NatsConfig
-	// Prod bool
 
 	Admin AdminConfig
-
-	Pprof struct {
-		Enabled bool
-		Port    string
-	}
-
-	OpenTelemetry struct {
-		Enabled     bool
-		Endpoint    string
-		ServiceName string
-	}
 }
 
 type LoggingConfig struct {
@@ -110,7 +75,6 @@ type SqliteGroupCommitConfig struct {
 
 // admin
 type AdminConfig struct {
-	Port     string
 	Boundary string
 }
 
@@ -176,7 +140,6 @@ func (p PostgresDBConfig) BootstrapSchemaMapping(adminBoundary string) map[strin
 type NatsConfig struct {
 	URL                    string
 	ServerName             string
-	Port                   int
 	MaxPayload             int32
 	MaxConnections         int
 	StoreDir               string
@@ -207,17 +170,6 @@ func LoadConfig() (AppConfig, error) {
 		return AppConfig{}, fmt.Errorf(
 			"ORISUN_PG_DIALECT was removed in Orisun 0.10.0; the PostgreSQL backend now supports PostgreSQL only",
 		)
-	}
-
-	// Starting anyway would leave an operator who configured credentials with a
-	// server that accepts every caller.
-	for _, name := range []string{"ORISUN_ADMIN_USERNAME", "ORISUN_ADMIN_PASSWORD", "ORISUN_AUTH_SESSION_TTL"} {
-		if _, configured := os.LookupEnv(name); configured {
-			return AppConfig{}, fmt.Errorf(
-				"%s was removed: Orisun no longer has users or authenticates requests; restrict access with the network or mutual TLS, then unset it",
-				name,
-			)
-		}
 	}
 
 	viper.SetConfigType("yaml")

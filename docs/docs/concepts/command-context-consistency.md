@@ -38,9 +38,9 @@ It still produces one observation position because it is one query. Two reads
 that were made independently produce two observations, even if the command
 eventually combines their results into one decision.
 
-`SaveEventsV2` accepts zero or more observations. Before inserting anything, Orisun re-runs every query and compares its latest matching position with the supplied position. All checks and all inserts happen atomically. If one observation is stale, no event is saved and the RPC returns `ALREADY_EXISTS`.
+`SaveEventsV2` accepts zero or more observations. Before inserting anything, Orisun re-runs every query and compares its latest matching position with the supplied position. All checks and all inserts happen atomically. If one observation is stale, no event is saved and the call fails with `CodeAlreadyExists`.
 
-An empty `consistency` list is an unconditional atomic append. Use `{-1, -1}` when a query matched no event and must remain empty.
+Passing no observations is an unconditional atomic append. Use `{-1, -1}` when a query matched no event and must remain empty.
 
 Only a newly committed event that matches an observation's query changes that
 observation. Events outside every observed query do not create a false
@@ -52,7 +52,7 @@ that part of the decision unprotected.
 1. **Read** each context needed by the command.
 2. **Decide** business rules in application code.
 3. **Record** the new events with the observations produced by those reads.
-4. **Retry** from the read if Orisun returns `ALREADY_EXISTS`.
+4. **Retry** from the read if the save fails with `CodeAlreadyExists`.
 
 ## One OR query, one position
 
@@ -68,7 +68,7 @@ Suppose dispatching a shipment depends on either warehouse activity or shipment 
 }
 ```
 
-The unchanged response contains the latest result for each criterion and one `context_position` for the complete read:
+The result contains the latest result for each criterion and one context position for the complete read:
 
 ```json
 {
@@ -80,7 +80,7 @@ The unchanged response contains the latest result for each criterion and one `co
 }
 ```
 
-Construct the `SaveEventsV2` observation by pairing the exact criteria sent in the request, wrapped as one `Query`, with the returned `context_position`. Do not split it into one position per criterion: the read observed the complete OR query as one context.
+Construct the `SaveEventsV2` observation by pairing the exact criteria sent in the request, wrapped as one `Query`, with the returned context position. Do not split it into one position per criterion: the read observed the complete OR query as one context.
 
 ## Multiple independently read contexts
 
@@ -127,26 +127,24 @@ Some commands use different read shapes. A dispatch might use `GetLatestByCriter
 
 The reads do not need to share one snapshot. Each position is tied to its own complete query, so a matching event committed after either read makes that observation stale. `SaveEventsV2` validates both in the write transaction before appending.
 
-When deriving an observation from a complete `GetEvents` read, preserve the exact query and use the greatest position among its matching events. Use `{-1, -1}` if the complete read returned no match. A truncated page is not a complete context read and must not be used as an observation. `WriteResult.log_position` is only a write receipt; it is not a replacement for the position produced by the context read.
+When deriving an observation from a complete `GetEvents` read, preserve the exact query and use the greatest position among its matching events. Use `{-1, -1}` if the complete read returned no match. A truncated page is not a complete context read and must not be used as an observation. The position returned by a save is only a receipt; it is not a replacement for the position produced by the context read.
 
 `GetLatestByCriteria` is safer when a command needs only carried state: it
-returns one latest result per criterion and a single `context_position` for the
-complete criteria list from one server-side snapshot. `GetEvents` is useful
+returns one latest result per criterion and a single context position for the
+complete criteria list from one snapshot. `GetEvents` is useful
 when the decision genuinely requires history, but the application must finish
 paging through the queried context before using its greatest matching
 position.
 
-## Client write methods
+## Write methods
 
-`SaveEventsV2` carries every query observation used by the command. Clients also
-retain `SaveEvents` for decisions based on one query. Its `subsetQuery` and
-`expected_position` become one observation in the canonical write RPC. A missing
-position with a non-empty query means `(-1, -1)`; a missing or empty query means
-an unconditional append. Pair every complete query with its observed position.
+`SaveEventsV2` carries every query observation used by the command.
+[`SaveEvents`](../api/eventstore#saveevents) is shorthand for a decision based on
+one query. Pair every complete query with its observed position.
 
 ## Conflict behavior
 
-When any observed query has changed, Orisun returns gRPC `ALREADY_EXISTS`. This is an expected concurrency signal, not a server failure. The application should re-read all contexts needed by the decision, rebuild its model, re-run business validation, and retry with fresh observations only if the command remains valid.
+When any observed query has changed, the save fails with `CodeAlreadyExists`. This is an expected concurrency signal, not a fault. The application should re-read all contexts needed by the decision, rebuild its model, re-run business validation, and retry with fresh observations only if the command remains valid.
 
 Orisun validates content-query predicates and positions; it does not perform domain decoding or business validation. Those remain the command handler's responsibility.
 
@@ -161,9 +159,9 @@ criteria, and 16,384 total tags.
 
 - Keep each query as narrow as the command's invariant allows.
 - Preserve query-level observations; never attach separate positions to criteria from one OR query.
-- When `GetLatestByCriteria` informs a command, pair its exact request criteria with its returned `context_position`.
+- When `GetLatestByCriteria` informs a command, pair its exact request criteria with its returned context position.
 - Use multiple observations when a command genuinely made multiple complete reads.
 - Create indexes for fields used by high-volume contexts.
-- Treat `ALREADY_EXISTS` as a signal to re-read and decide again.
+- Treat `CodeAlreadyExists` as a signal to re-read and decide again.
 
 If you are comparing terminology, see [CCC and DCB terminology](./dynamic-consistency-boundaries). Orisun product APIs and guidance use CCC.

@@ -1,11 +1,11 @@
 ---
 title: Configuration
-description: Environment variables for Orisun binaries, containers, and embedded deployments.
+description: Environment variables read by an embedded Orisun store.
 ---
 
 Orisun reads environment variables with the `ORISUN_` prefix.
 
-Configuration is shared across release binaries, Docker images, and embedded deployments that call `config.InitializeConfig()`. If you run the binary directly, set these variables in your shell, process supervisor, service manager, or platform secret store. The compiled defaults come from [`config/config.yaml`](https://github.com/OrisunLabs/Orisun/blob/main/config/config.yaml).
+`config.LoadConfig()` reads these variables from the environment of your application and returns a value whose fields you can also set in code. `config.InitializeConfig()` does the same but ends the process if the configuration is invalid. The compiled defaults come from [`config/config.yaml`](https://github.com/OrisunLabs/Orisun/blob/main/config/config.yaml).
 
 ## Bootstrap settings
 
@@ -36,7 +36,7 @@ For SQLite, set:
 
 ## Boundary management
 
-Boundaries are defined through the Admin `CreateBoundary` RPC and stored as
+Boundaries are defined with [`CreateBoundary`](../api/admin) and stored as
 lifecycle events in the admin boundary. They do not require a startup boundary
 list.
 
@@ -60,35 +60,21 @@ use the current or `0.13.0` storage format. Startup upgrades the
 boundary discovery runs. To attach
 restored storage in the current format, call `CreateBoundary` with its placement.
 
-## Server settings
+## General settings
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ORISUN_BACKEND` | `postgres` | All-backends binary selector: `postgres` or `sqlite`. Backend-specific binaries fix their backend. |
-| `ORISUN_GRPC_PORT` | `5005` | gRPC API port. |
-| `ORISUN_GRPC_ENABLE_REFLECTION` | `true` | Enable gRPC reflection for tools such as `grpcurl`. |
-| `ORISUN_GRPC_CONNECTION_TIMEOUT` | `60s` | Server connection timeout. |
-| `ORISUN_GRPC_KEEP_ALIVE_TIME` | `30s` | Server keepalive ping interval. |
-| `ORISUN_GRPC_KEEP_ALIVE_TIMEOUT` | `5s` | Keepalive ping timeout. |
-| `ORISUN_GRPC_MAX_CONCURRENT_STREAMS` | `10000` | Maximum concurrent HTTP/2 streams per connection. |
-| `ORISUN_GRPC_MAX_RECEIVE_MESSAGE_SIZE` | `67108864` | Maximum inbound gRPC message size, 64 MB by default. |
-| `ORISUN_GRPC_MAX_SEND_MESSAGE_SIZE` | `67108864` | Maximum outbound gRPC message size, 64 MB by default. |
-| `ORISUN_GRPC_INITIAL_WINDOW_SIZE` | `1048576` | Fixed HTTP/2 stream flow-control window, 1 MB by default. Automatic window sizing is disabled. |
-| `ORISUN_GRPC_INITIAL_CONN_WINDOW_SIZE` | `1048576` | Fixed HTTP/2 connection flow-control window, 1 MB by default. Automatic window sizing is disabled. |
-| `ORISUN_GRPC_WRITE_BUFFER_SIZE` | `65536` | gRPC write buffer size. |
-| `ORISUN_GRPC_READ_BUFFER_SIZE` | `65536` | gRPC read buffer size. |
-| `ORISUN_GRPC_KEEPALIVE_MIN_TIME` | `5s` | Minimum client keepalive interval accepted by the server. |
-| `ORISUN_GRPC_KEEPALIVE_PERMIT_WITHOUT_STREAM` | `true` | Allow client keepalive pings without active streams. |
-| `ORISUN_ADMIN_PORT` | `8991` | Admin HTTP port. |
 | `ORISUN_LOGGING_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARN`, or `ERROR`. |
 | `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` | `10s` | Positive silence threshold since a subscription last received a hint; its watchdog publishes a NATS hint at expiry. No periodic backend reads. |
 
+The package you import selects the backend, so `ORISUN_BACKEND` has no effect on
+an embedded store.
+
 ## SQLite settings
 
-Set `ORISUN_BACKEND=sqlite` and `ORISUN_SQLITE_IN_MEMORY=true` to keep all SQLite
-boundary databases in RAM, including the admin catalog, event data,
-and projector state. Embedded Go applications can set
-`cfg.Sqlite.InMemory = true` before calling `embedded/sqlite.Start`.
+Set `ORISUN_SQLITE_IN_MEMORY=true`, or `cfg.Sqlite.InMemory = true` in code, to
+keep all SQLite boundary databases in RAM, including the admin catalog, event
+data, and projector state.
 
 This mode is ephemeral: closing the store or restarting the process discards all
 SQLite state. Create application boundaries again after starting a fresh store.
@@ -116,7 +102,7 @@ configured `ORISUN_NATS_STORE_DIR`.
 | `ORISUN_SQLITE_WAL_AUTO_CHECKPOINT` | `0` | WAL auto-checkpoint threshold in pages. `0` leaves the SQLite default unchanged. |
 | `ORISUN_SQLITE_TEMP_STORE` | `MEMORY` | SQLite temp-store mode. |
 | `ORISUN_SQLITE_PUBLISHER_WAKE_DELAY` | `5ms` | Coalesce notification relay wake-ups after SQLite commits. Set `0s` for immediate wake-ups; idle watchdog hints recover missed signals while NATS is healthy. |
-| `ORISUN_SQLITE_GC_MAX_BATCH_REQUESTS` | `128` | Maximum save requests flushed by one SQLite group-commit batch. All SDK save methods use the same V2 RPC. |
+| `ORISUN_SQLITE_GC_MAX_BATCH_REQUESTS` | `128` | Maximum save requests flushed by one SQLite group-commit batch. Every save uses this path. |
 | `ORISUN_SQLITE_GC_MAX_BATCH_EVENTS` | `1024` | Maximum events flushed by one SQLite group-commit batch. A request that would exceed the cap is carried to the next flush. |
 | `ORISUN_SQLITE_GC_MAX_DELAY` | `0s` | Optional wait to fill a SQLite group-commit batch. `0s` keeps batching opportunistic. |
 | `ORISUN_SQLITE_GC_MAX_PENDING` | `4096` | Per-boundary queued save-request capacity before callers block. |
@@ -132,7 +118,7 @@ Orisun uses per-boundary group commit plus separate PostgreSQL pools for writes,
 | `ORISUN_PG_WRITE_MAX_IDLE_CONNS` | `10`    | Write pool idle-connection cap. |
 | `ORISUN_PG_WRITE_CONN_MAX_IDLE_TIME` | `5m`    | Write pool idle lifetime. |
 | `ORISUN_PG_WRITE_CONN_MAX_LIFETIME` | `30m`   | Write pool max connection lifetime. |
-| `ORISUN_PG_GC_MAX_BATCH_REQUESTS` | `512`   | Maximum save requests committed in one PostgreSQL group-commit transaction. All SDK save methods use the same V2 RPC. |
+| `ORISUN_PG_GC_MAX_BATCH_REQUESTS` | `512`   | Maximum save requests committed in one PostgreSQL group-commit transaction. Every save uses this path. |
 | `ORISUN_PG_GC_MAX_BATCH_EVENTS` | `1024`  | Maximum events committed in one PostgreSQL group-commit transaction. A request that would exceed the cap is carried to the next flush. |
 | `ORISUN_PG_GC_MAX_DELAY` | `0s`    | Optional wait to fill a PostgreSQL group-commit batch. `0s` keeps batching opportunistic. |
 | `ORISUN_PG_GC_MAX_PENDING` | `4096`  | Per-boundary queued save-request capacity before callers block. |
@@ -152,7 +138,6 @@ Orisun uses per-boundary group commit plus separate PostgreSQL pools for writes,
 | --- | --- | --- |
 | `ORISUN_NATS_URL` | empty | External JetStream-enabled NATS URL. When set, Orisun connects to it instead of starting embedded NATS. |
 | `ORISUN_NATS_SERVER_NAME` | `orisun-nats-2` | Embedded NATS server name. Use a unique value per clustered node. |
-| `ORISUN_NATS_PORT` | `4224` | Embedded NATS client port. |
 | `ORISUN_NATS_MAX_PAYLOAD` | `1048576` | NATS max payload. |
 | `ORISUN_NATS_STORE_DIR` | `./data/orisun/nats` | NATS data directory. |
 | `ORISUN_NATS_PUBLISH_ASYNC_MAX_PENDING` | `8192` | In-flight JetStream async publish acknowledgements for admin messaging; does not buffer subscription hints. |
@@ -164,26 +149,6 @@ JetStream remains required for leases and admin messaging. Idle watchdog hints
 trigger ordinary backend drains, so tune the threshold against notification and
 backend read load. Healthy NATS is required for ongoing subscription delivery.
 
-## TLS settings
-
-| Variable | Default |
-| --- | --- |
-| `ORISUN_GRPC_TLS_ENABLED` | `false` |
-| `ORISUN_GRPC_TLS_CERT_FILE` | `/etc/orisun/tls/server.crt` |
-| `ORISUN_GRPC_TLS_KEY_FILE` | `/etc/orisun/tls/server.key` |
-| `ORISUN_GRPC_TLS_CA_FILE` | `/etc/orisun/tls/ca.crt` |
-| `ORISUN_GRPC_TLS_CLIENT_AUTH_REQUIRED` | `false` |
-
-## Telemetry and profiling
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `ORISUN_OTEL_ENABLED` | `true` | Enable OpenTelemetry traces and metrics. |
-| `ORISUN_OTEL_ENDPOINT` | `localhost:4317` | OTLP gRPC endpoint. |
-| `ORISUN_OTEL_SERVICE_NAME` | `orisun` | Service name attached to exported telemetry. |
-| `ORISUN_PPROF_ENABLED` | `false` | Enable pprof. |
-| `ORISUN_PPROF_PORT` | `6060` | pprof port. |
-
 ## Cluster settings
 
 | Variable | Default |
@@ -192,9 +157,14 @@ backend read load. Healthy NATS is required for ongoing subscription delivery.
 | `ORISUN_NATS_CLUSTER_NAME` | `orisun-nats-cluster` |
 | `ORISUN_NATS_CLUSTER_HOST` | `0.0.0.0` |
 | `ORISUN_NATS_CLUSTER_PORT` | `6222` |
-| `ORISUN_NATS_CLUSTER_ROUTES` | `nats://0.0.0.0:6223,nats://0.0.0.0:6224` |
 | `ORISUN_NATS_CLUSTER_USERNAME` | `nats` |
-| `ORISUN_NATS_CLUSTER_PASSWORD` | `password@1` |
+| `ORISUN_NATS_CLUSTER_PASSWORD` | empty; required for clustering |
+| `ORISUN_NATS_CLUSTER_ROUTES` | `nats://0.0.0.0:6223,nats://0.0.0.0:6224` |
 | `ORISUN_NATS_CLUSTER_TIMEOUT` | `1800s` |
 
-Clustered Orisun deployments require the PostgreSQL backend. SQLite startup fails when `ORISUN_NATS_CLUSTER_ENABLED=true`.
+These settings cluster the NATS servers that Orisun embeds. Every node needs the
+same username and password; a node with others cannot join. Orisun adds them to the
+routes, so leave them out of `ORISUN_NATS_CLUSTER_ROUTES`. Keep the cluster port on a
+private network; see [Security](./security#network-ports).
+
+Clustering requires the PostgreSQL backend. SQLite startup fails when `ORISUN_NATS_CLUSTER_ENABLED=true`.

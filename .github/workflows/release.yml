@@ -10,11 +10,6 @@ on:
         description: 'Version tag (without v prefix)'
         required: true
         type: string
-      docker_only:
-        description: 'Only build Docker images'
-        required: false
-        type: boolean
-        default: false
       release_notes:
         description: 'Optional release notes markdown. Falls back to tag annotation or commit log.'
         required: false
@@ -119,115 +114,18 @@ jobs:
           echo "::error::Timed out waiting for CI on ${RELEASE_COMMIT}."
           exit 1
 
-  build-binaries:
-    name: Build Binaries
-    needs: validate
-    if: ${{ !inputs.docker_only }}
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - os: linux
-            arch: amd64
-            flavor: pg
-            package: ./cmd/orisun-pg
-            binary: orisun-pg
-          - os: linux
-            arch: arm64
-            flavor: pg
-            package: ./cmd/orisun-pg
-            binary: orisun-pg
-          - os: darwin
-            arch: amd64
-            flavor: pg
-            package: ./cmd/orisun-pg
-            binary: orisun-pg
-          - os: darwin
-            arch: arm64
-            flavor: pg
-            package: ./cmd/orisun-pg
-            binary: orisun-pg
-          - os: windows
-            arch: amd64
-            flavor: pg
-            package: ./cmd/orisun-pg
-            binary: orisun-pg
-            extension: .exe
-          - os: linux
-            arch: amd64
-            flavor: sqlite
-            package: ./cmd/orisun-sqlite
-            binary: orisun-sqlite
-          - os: linux
-            arch: arm64
-            flavor: sqlite
-            package: ./cmd/orisun-sqlite
-            binary: orisun-sqlite
-          - os: darwin
-            arch: amd64
-            flavor: sqlite
-            package: ./cmd/orisun-sqlite
-            binary: orisun-sqlite
-          - os: darwin
-            arch: arm64
-            flavor: sqlite
-            package: ./cmd/orisun-sqlite
-            binary: orisun-sqlite
-          - os: windows
-            arch: amd64
-            flavor: sqlite
-            package: ./cmd/orisun-sqlite
-            binary: orisun-sqlite
-            extension: .exe
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.validate.outputs.commit }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.5'
-          check-latest: true
-
-      - name: Build binary
-        run: |
-          mkdir -p build
-          GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build \
-            -ldflags="-w -s -X 'github.com/OrisunLabs/Orisun/orisun.Version=v${{ needs.validate.outputs.version }}' -X 'github.com/OrisunLabs/Orisun/orisun.BuildTime=$(date -u +'%Y-%m-%dT%H:%M:%SZ')' -X 'github.com/OrisunLabs/Orisun/orisun.GitCommit=${{ needs.validate.outputs.short_commit }}'" \
-            -o build/${{ matrix.binary }}-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.extension || '' }} \
-            ${{ matrix.package }}
-
-      - name: Upload binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.binary }}-${{ matrix.os }}-${{ matrix.arch }}
-          path: build/${{ matrix.binary }}-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.extension || '' }}
-          if-no-files-found: error
-
-
-
   create-release:
     name: Create GitHub Release
-    needs: [validate, build-binaries]
-    if: ${{ !inputs.docker_only }}
+    needs: validate
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      packages: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           ref: ${{ needs.validate.outputs.commit }}
-          submodules: recursive
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
 
       - name: Generate release notes
         id: release_notes
@@ -268,39 +166,9 @@ jobs:
 
           ## Installation
 
-          ### Linux
           \`\`\`bash
-          # PostgreSQL-only binary
-          curl -L https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-pg-linux-amd64 -o orisun-pg
-          chmod +x orisun-pg
-
-          # SQLite-only binary
-          curl -L https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-sqlite-linux-amd64 -o orisun-sqlite
-          chmod +x orisun-sqlite
-
+          go get github.com/OrisunLabs/Orisun@v${VERSION}
           \`\`\`
-
-          ### macOS
-          \`\`\`bash
-          # PostgreSQL-only binary for Apple Silicon
-          curl -L https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-pg-darwin-arm64 -o orisun-pg
-          chmod +x orisun-pg
-
-          # SQLite-only binary for Apple Silicon
-          curl -L https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-sqlite-darwin-arm64 -o orisun-sqlite
-          chmod +x orisun-sqlite
-          \`\`\`
-
-          ### Windows
-          Download the PostgreSQL-only or SQLite-only binary from the assets below.
-
-          ### Docker
-          \`\`\`bash
-          docker pull orisunlabs/orisun:${VERSION}-pg
-          docker pull orisunlabs/orisun:${VERSION}-sqlite
-          \`\`\`
-
-          Channel tags are also available: \`pg\` and \`sqlite\`.
           EOF
 
           echo "path=release-notes.md" >> "$GITHUB_OUTPUT"
@@ -310,74 +178,5 @@ jobs:
         with:
           name: Release v${{ needs.validate.outputs.version }}
           body_path: ${{ steps.release_notes.outputs.path }}
-          files: |
-            artifacts/**/*
           draft: false
           prerelease: false
-
-  docker-release:
-    name: Build and Push Docker Image (${{ matrix.flavor }})
-    needs: validate
-    runs-on: ubuntu-latest
-    if: ${{ needs.validate.result == 'success' }}
-    permissions:
-      packages: write
-    strategy:
-      matrix:
-        include:
-          - flavor: pg
-            channel_tag: pg
-            version_suffix: -pg
-            dockerfile: Dockerfile
-          - flavor: sqlite
-            channel_tag: sqlite
-            version_suffix: -sqlite
-            dockerfile: Dockerfile
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.validate.outputs.commit }}
-          submodules: recursive
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-        # The Docker Hub account/token must have Read & Write access to
-        # https://hub.docker.com/repository/docker/orisunlabs/orisun
-
-      - name: Set Docker build metadata
-        id: docker_meta
-        run: |
-          echo "build_time=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
-          echo "git_commit=${{ needs.validate.outputs.short_commit }}" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push Docker images
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          push: true
-          platforms: linux/amd64,linux/arm64
-          build-args: |
-            VERSION=${{ needs.validate.outputs.version }}
-            FLAVOR=${{ matrix.flavor }}
-            BUILD_TIME=${{ steps.docker_meta.outputs.build_time }}
-            GIT_COMMIT=${{ steps.docker_meta.outputs.git_commit }}
-          tags: |
-            ghcr.io/orisunlabs/orisun:${{ matrix.channel_tag }}
-            ghcr.io/orisunlabs/orisun:${{ needs.validate.outputs.version }}${{ matrix.version_suffix }}
-            orisunlabs/orisun:${{ matrix.channel_tag }}
-            orisunlabs/orisun:${{ needs.validate.outputs.version }}${{ matrix.version_suffix }}

@@ -90,14 +90,14 @@ const flow: FlowStep[] = [
 const backends = [
   {
     name: 'SQLite',
-    href: '/docs/getting-started#run-sqlite-from-a-binary',
-    summary: 'Single-node production, embedded applications, edge services, and local development.',
-    details: ['one active node', 'JSON criteria', 'consumer checkpoints'],
+    href: '/docs/embedding/go',
+    summary: 'One process with no separate database: production, edge services, and local development.',
+    details: ['one process', 'JSON criteria', 'consumer checkpoints'],
   },
   {
     name: 'PostgreSQL',
-    href: '/docs/getting-started#run-postgresql-from-a-binary',
-    summary: 'Multi-node Orisun deployments with mature database operations and shared storage.',
+    href: '/docs/concepts/storage-backends',
+    summary: 'Several processes sharing one event log, with mature database operations.',
     details: ['cluster locks', 'schema boundaries', 'PgBouncer'],
   },
 ];
@@ -114,46 +114,48 @@ const docGroups: {title: string; links: LinkItem[]}[] = [
     title: 'Build with it',
     links: [
       ['Tutorial', '/docs/tutorial', 'Build a two-account ledger and live projector.'],
-      ['EventStore API', '/docs/api/eventstore', 'Save, query, subscribe, and manage indexes.'],
-      ['Admin API', '/docs/api/admin', 'Create, import, and inspect event-backed boundaries.'],
-      ['Client libraries', '/docs/api/clients', 'Integrate with Go, Node.js, Java, or grpcurl.'],
+      ['Store API', '/docs/api/eventstore', 'Save, query, subscribe, and manage indexes.'],
+      ['Boundaries', '/docs/api/admin', 'Create and inspect independent event logs.'],
     ],
   },
   {
     title: 'Run it',
     links: [
-      ['Getting Started', '/docs/getting-started', 'Start a binary, container, or embedded store.'],
+      ['Getting Started', '/docs/getting-started', 'Start a store and save the first event.'],
       ['Storage backends', '/docs/concepts/storage-backends', 'Choose a deployment profile.'],
+      ['Go embedding', '/docs/embedding/go', 'Run the store inside your application.'],
       ['Operations', '/docs/operations/deployment', 'Configure, secure, observe, and scale Orisun.'],
     ],
   },
 ];
 
-const commandExample = `const latest =
-  await client.getLatestByCriteria({
-    boundary: 'accounts',
-    criteria,
-  });
-const expectedPosition = latest.contextPosition;
+const commandExample = `latest, err := store.GetLatestByCriteria(ctx,
+  orisun.LatestByCriteriaQuery{
+    Boundary: "accounts",
+    Criteria: criteria,
+  })
 
-await client.saveEvents({
-  boundary: 'accounts',
-  query: {
-    expectedPosition,
-    subsetQuery: {criteria},
-  },
-  events,
-});`;
+// Decide, then save with what you read.
+_, err = store.SaveEventsV2(ctx, events, "accounts",
+  []*orisun.ConsistencyObservation{{
+    Query: query,
+    Position: &orisun.Position{
+      CommitPosition:  latest.ContextCommitPosition,
+      PreparePosition: latest.ContextPreparePosition,
+    },
+  }})`;
 
-const dockerExample = `docker run --rm \\
-  -p 5005:5005 \\
-  -e ORISUN_BACKEND=sqlite \\
-  -e ORISUN_NATS_STORE_DIR=/var/lib/orisun/nats \\
-  -e ORISUN_SQLITE_DIR=/var/lib/orisun/sqlite \\
-  -e ORISUN_NATS_CLUSTER_ENABLED=false \\
-  -e ORISUN_ADMIN_BOUNDARY=orisun_admin \\
-  -v orisun-data:/var/lib/orisun \\
-  orisunlabs/orisun:0.13.0-sqlite`;
+const startExample = `cfg, err := config.LoadConfig()
+if err != nil {
+  log.Fatal(err)
+}
+
+logger := logging.InitializeDefaultLogger(cfg.Logging)
+store, err := sqlite.Start(ctx, cfg, logger)
+if err != nil {
+  log.Fatal(err)
+}
+defer store.Close()`;
 
 export default function Home(): ReactNode {
   const diagramUrl = useBaseUrl('/img/orisun-flow.svg');
@@ -300,7 +302,7 @@ export default function Home(): ReactNode {
                     <i aria-hidden="true" />
                     <strong>Rejected</strong>
                   </div>
-                  <p><code>ALREADY_EXISTS</code>: re-read the context and decide again.</p>
+                  <p><code>CodeAlreadyExists</code>: re-read the context and decide again.</p>
                 </article>
               </div>
               <div className={styles.raceResult}>
@@ -387,17 +389,16 @@ export default function Home(): ReactNode {
               <p>
                 Command Context Consistency lets each decision declare the exact event subset it
                 relies on. Query that context, remember its position, then save only if it remains
-                unchanged. Define and activate the application boundary through the Admin API
-                before entering this command loop.
+                unchanged.
               </p>
               <div className={styles.mechanismLinks}>
                 <Link to="/docs/concepts/command-context-consistency">Understand CCC</Link>
-                <Link to="/docs/api/eventstore">Use the EventStore API</Link>
+                <Link to="/docs/api/eventstore">Use the Store API</Link>
               </div>
             </div>
             <div className={styles.codePanel} data-scale-reveal>
               <div className={styles.codePanelHeader}>
-                <span>Node.js</span>
+                <span>Go</span>
                 <strong>Read and save with the same criteria</strong>
               </div>
               <pre><code>{commandExample}</code></pre>
@@ -424,7 +425,7 @@ export default function Home(): ReactNode {
                 <li>Runtime boundary creation through a durable event-backed catalog</li>
                 <li>Subscription cursors and consumer checkpoints</li>
                 <li>Ordered backend reads for catch-up and new events</li>
-                <li>gRPC, indexes, telemetry, and admin APIs</li>
+                <li>Indexes you define for the queries you make</li>
               </ul>
               <aside
                 className={styles.guaranteeCarousel}
@@ -474,10 +475,10 @@ export default function Home(): ReactNode {
           <div className="container">
             <div className={styles.sectionHeader}>
               <span className={styles.eyebrow}>Deploy your way</span>
-              <h2>Keep the API. Change the operational shape.</h2>
+              <h2>Keep your code. Change the operational shape.</h2>
               <p>
-                Start with a complete SQLite server, then use PostgreSQL
-                when the deployment needs multiple nodes or shared database operations.
+                Start with SQLite inside your process, then use PostgreSQL when several
+                processes need to share one event log.
               </p>
             </div>
             <div className={styles.backendGrid}>
@@ -506,26 +507,26 @@ export default function Home(): ReactNode {
           <div className={clsx('container', styles.startGrid)}>
             <div className={styles.startCopy}>
               <span className={styles.eyebrow}>Start locally</span>
-              <h2>A complete event database in one SQLite container.</h2>
+              <h2>A complete event database inside your Go application.</h2>
               <p>
-                Run the event log, context checks, subscriptions, admin state, and embedded
-                NATS together. The same EventStore API carries forward to every backend.
+                Import a package and call it. The event log, context checks, and subscriptions
+                run in your process, with no server to deploy. Both backends have the same methods.
               </p>
               <div className={styles.actions}>
                 <Link className="button button--primary button--lg" to="/docs/getting-started">
                   Follow getting started
                 </Link>
-                <a className="button button--secondary button--lg" href="https://hub.docker.com/repository/docker/orisunlabs/orisun">
-                  View Docker images
-                </a>
+                <Link className="button button--secondary button--lg" to="/docs/embedding/go">
+                  Read the embedding guide
+                </Link>
               </div>
             </div>
             <div className={styles.terminal}>
               <div className={styles.terminalHeader}>
                 <span>SQLite</span>
-                <strong>localhost:5005</strong>
+                <strong>embedded/sqlite</strong>
               </div>
-              <pre><code>{dockerExample}</code></pre>
+              <pre><code>{startExample}</code></pre>
             </div>
           </div>
         </section>

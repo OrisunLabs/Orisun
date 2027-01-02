@@ -36,7 +36,6 @@ func RunDbScripts(db *sql.DB, boundary string, schema string, ctx context.Contex
 
 	// Initialize boundary-specific tables by calling the PostgreSQL functions
 	if err := initializeBoundaryTables(db, boundary, schema, ctx); err != nil {
-		fmt.Printf("Error: %v", err)
 		return fmt.Errorf("failed to initialize tables for boundary %s: %w", boundary, err)
 	}
 
@@ -78,11 +77,30 @@ func isDigit(c byte) bool {
 	return c >= '0' && c <= '9'
 }
 
-// createSchemaIfNotExists creates a PostgreSQL schema if it doesn't already exist
-func createSchemaIfNotExists(db *sql.DB, schema string, ctx context.Context) error {
+// migrationLockKey is taken in the two-integer advisory lock space, which is
+// separate from the single-integer one that holds the write function's locks.
+const migrationLockKey = 0x4f524953 // "ORIS"
+
+// beginMigration starts a transaction that holds the database's migration lock
+// until it ends. Nodes that start together would otherwise collide in the system
+// catalogs, where IF NOT EXISTS and OR REPLACE do not serialize concurrent creators.
+func beginMigration(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1, 0)", migrationLockKey); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("failed to take the migration lock: %w", err)
+	}
+	return tx, nil
+}
+
+// createSchemaIfNotExists creates a PostgreSQL schema if it doesn't already exist
+func createSchemaIfNotExists(db *sql.DB, schema string, ctx context.Context) error {
+	tx, err := beginMigration(ctx, db)
+	if err != nil {
+		return err
 	}
 	defer tx.Rollback()
 
@@ -119,9 +137,9 @@ func ensureFunctionsDefined(db *sql.DB, schema string, ctx context.Context) erro
 
 // executeSQLScripts loads and executes the embedded SQL scripts
 func executeSQLScripts(db *sql.DB, schema string, ctx context.Context) error {
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := beginMigration(ctx, db)
 	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
+		return err
 	}
 	defer tx.Rollback()
 
@@ -151,9 +169,9 @@ func executeSQLScripts(db *sql.DB, schema string, ctx context.Context) error {
 // initializeBoundaryTables calls the PostgreSQL initialization functions
 // to create all boundary-prefixed tables for a given boundary
 func initializeBoundaryTables(db *sql.DB, boundary string, schema string, ctx context.Context) error {
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := beginMigration(ctx, db)
 	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
+		return err
 	}
 	defer tx.Rollback()
 

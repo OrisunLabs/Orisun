@@ -14,39 +14,16 @@ import (
 
 const modulePath = "github.com/OrisunLabs/Orisun"
 
-func TestAdminSlicesAndEmbeddedPackagesDoNotDependOnGRPCOrProtobuf(t *testing.T) {
-	root := repositoryRoot(t)
-	testCases := []struct {
-		name string
-		args []string
-	}{
-		{
-			name: "admin slices",
-			args: []string{"./admin/slices/..."},
-		},
-		{
-			name: "embedded packages",
-			args: []string{"./embedded/..."},
-		},
+// Orisun is embedded in other programs, so no package or test may bring in an RPC stack.
+func TestModuleDoesNotDependOnGRPCOrProtobuf(t *testing.T) {
+	var forbidden []string
+	for _, dependency := range listDependencies(t, repositoryRoot(t), "./...") {
+		if isGRPCOrProtobufPackage(dependency) {
+			forbidden = append(forbidden, dependency)
+		}
 	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			dependencies := listDependencies(t, root, testCase.args...)
-			var forbidden []string
-			for _, dependency := range dependencies {
-				if isGRPCOrProtobufPackage(dependency) {
-					forbidden = append(forbidden, dependency)
-				}
-			}
-			if len(forbidden) != 0 {
-				t.Fatalf(
-					"transport dependencies leaked into %s:\n%s",
-					testCase.name,
-					strings.Join(forbidden, "\n"),
-				)
-			}
-		})
+	if len(forbidden) != 0 {
+		t.Fatalf("RPC dependencies found:\n%s", strings.Join(forbidden, "\n"))
 	}
 }
 

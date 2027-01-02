@@ -1,17 +1,15 @@
 ---
 title: Benchmarks
-description: Run and publish Orisun end-to-end throughput and latency benchmarks.
+description: Historical throughput and latency results, and how to run the storage benchmarks.
 ---
 
 import BenchmarkCharts from '@site/src/components/BenchmarkCharts';
 
-Orisun includes a small external gRPC benchmark runner in `cmd/orisun-bench`.
-It measures the same path used by an application: client serialization, gRPC,
-server processing, durable storage, and the response.
-
-The runner must be a compiled binary, and it refuses to measure a server that
-reports development build metadata. This prevents accidentally publishing
-numbers from `go run`.
+The results below were recorded on July 30, 2026 with version
+`v0.9.3-9-g53e5578`, when Orisun ran as a server. They include client
+serialization, gRPC, and network round trips, which an embedded store does not
+have. Treat them as history, not as numbers for this version; no embedded results
+have been published yet.
 
 ## Results at a glance
 
@@ -135,130 +133,29 @@ concurrency increased from 1 to 256.
 These results describe the single-node SQLite backend; SQLite clustering is
 not supported.
 
-## Default benchmark
+## Measured workload
 
-The default run pre-populates one clean boundary with 1,000,000 events spread
-over 100,000 indexed `benchmark_context` values. Events are approximately 256
-bytes. Each point has a 5-second warm-up and a 30-second measurement at 1, 4,
-16, 64, and 256 concurrent clients.
+Each run loaded one boundary with 1,000,000 events of about 256 bytes, spread over
+100,000 indexed contexts. Each point had a 5-second warm-up and a 30-second
+measurement.
 
-It covers six representative workloads:
+## Run the storage benchmarks
 
-| Workload | What it represents |
-| --- | --- |
-| Conditional append, 1 event | A normal command using CCC |
-| Conditional append, 100 events | A large command using CCC |
-| Unconditional append, 1 event | An ingestion-style write |
-| Conditional read | Building a decision model from a content query |
-| Unconditional read | Rebuilding a projection |
-| Append with four readers | Read/write interference |
-
-Every point reports requests/second, events/second, request errors, and p50,
-p95, p99, and maximum latency. Mixed workloads also report the background
-read rate and errors.
-
-## Build the server
-
-Do not start the server with `go run`. Build a backend-specific binary with
-version, commit, and build-time metadata:
+The repository has Go benchmarks for both backends. They call storage code
+directly. The PostgreSQL ones start a database in Docker:
 
 ```bash
-./build.sh \
-  "$(go env GOOS)" \
-  "$(go env GOARCH)" \
-  "$(git describe --tags --always)" \
-  pg
+go test -run '^$' -bench . ./sqlite
+go test -run '^$' -bench . ./postgres
 ```
 
-Start the generated binary in `build/` with the production configuration you
-want to measure. Use `sqlite` instead of `pg` for the SQLite binary.
-
-Release binaries and immutable release container images already contain the
-required build metadata.
-
-## Run
-
-Use a unique boundary and namespace so the runner starts with a clean dataset:
+Select some of them with a pattern, for example concurrent saves with consistency
+checks:
 
 ```bash
-./collect_benchmarks.sh \
-  --address 127.0.0.1:5005 \
-  --boundary benchmark_20260730 \
-  --backend postgres \
-  --namespace benchmark_20260730 \
-  --create-boundary \
-  --label 'machine=MacBook Pro M4 Pro, 48 GB' \
-  --label 'database=PostgreSQL 18, synchronous_commit=on' \
-  --label 'topology=client, server, and database on one host'
+go test -run '^$' -bench 'GroupCommitBatchSize_CCC' ./sqlite
 ```
 
-`collect_benchmarks.sh` compiles the benchmark runner and then executes that
-binary. It never uses `go run`.
-
-The run writes two portable files:
-
-```text
-benchmark-results/<UTC timestamp>/
-├── results.json
-└── results.csv
-```
-
-`results.json` contains the full method, server and runner build metadata,
-machine information, optional labels, and results. `results.csv` is convenient
-for plotting.
-
-The command exits non-zero if any foreground or background request fails, but
-still writes the results collected up to that point.
-
-## Smoke test
-
-Use the same compiled server binary and add `--smoke`:
-
-```bash
-./collect_benchmarks.sh \
-  --address 127.0.0.1:5005 \
-  --boundary benchmark_smoke_20260730 \
-  --backend postgres \
-  --namespace benchmark_smoke_20260730 \
-  --create-boundary \
-  --smoke
-```
-
-Smoke mode uses 1,000 seed events, two workloads, two concurrency points, and a
-one-second measurement. It checks the harness; its results are not suitable for
-performance claims.
-
-## Optional workloads
-
-The runner also includes conditional and unconditional append sizes of 1, 10,
-100, and (for unconditional writes) 1,000 events, a rate-limited projection
-read, and read-with-writers. Run the complete set with:
-
-```bash
-./collect_benchmarks.sh --scenarios all <connection and boundary arguments>
-```
-
-Or select individual workloads:
-
-```bash
-./collect_benchmarks.sh \
-  --scenarios write-conditional-1,write-conditional-10,read-conditional \
-  --concurrency 1,8,32,128 \
-  <connection and boundary arguments>
-```
-
-Use `./collect_benchmarks.sh --help` for all configuration flags.
-
-## Publishing results
-
-Keep the chart and its setup together. At minimum, state the Orisun version,
-backend and database version, durability settings, machine, storage, topology,
-dataset size, payload size, warm-up, measurement duration, and error count.
-The report captures most of this automatically; use repeatable `--label`
-arguments for the deployment details it cannot discover.
-
-For comparisons, keep durability, consistency, dataset, payload, transport,
-and concurrency identical. If you need confidence intervals or run-to-run
-variance, repeat the same command and calculate them from the CSV files. The
-runner deliberately does not turn that publication workflow into another
-benchmark profile.
+Use them to compare two versions on the same machine. When you publish numbers,
+state the Orisun version, backend and database version, durability settings,
+machine, dataset size, and event size.

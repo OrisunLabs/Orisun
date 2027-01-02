@@ -18,10 +18,10 @@ For the public contracts, start with
 ## The system at a glance
 
 ```text
-gRPC or embedded API
+your application
         |
         v
-transport adapter + EventStore core
+embedded store + EventStore core
         |
         v
 active-boundary gate + backend-neutral ports
@@ -63,23 +63,20 @@ Several invariants shape the implementation:
 
 ## Runtime composition
 
-`server.Run` is the shared composition root. A backend initializer supplies
+`embedded/postgres` and `embedded/sqlite` are the composition roots. A backend
+initializer supplies
 narrow implementations for saving, reading, locking, admin state, projector
-checkpoints, wake-up signals, and boundary provisioning. The server then wires
+checkpoints, wake-up signals, and boundary provisioning. The store then wires
 those ports into:
 
 1. embedded or caller-supplied NATS with JetStream enabled;
 2. the transport-neutral EventStore core;
 3. the admin boundary and boundary lifecycle slices;
-4. one notification relay per locally installed boundary;
-5. internal projectors and catch-up subscriptions; and
-6. the gRPC transport.
+4. one notification relay per locally installed boundary; and
+5. subscriptions.
 
-The backend-specific binaries and embedding packages select the initializer.
-`cmd/orisun-pg` and `embedded/postgres` do not depend on SQLite, and the
-equivalent SQLite entry points remain backend-specific. The
-generated protobuf messages and gRPC adapters live under `orisun/grpcapi`;
-domain slices and storage packages exchange transport-neutral values.
+`embedded/postgres` does not depend on SQLite, and `embedded/sqlite` does not
+depend on PostgreSQL.
 
 ## Boundaries are catalog-driven
 
@@ -91,8 +88,8 @@ runtime resource. Creation deliberately separates those two concerns.
 1. `CreateBoundary` validates the immutable placement and appends one
    `BoundaryCreated` event to the admin boundary using CCC.
 2. The request returns the event-rebuilt definition in `PROVISIONING`.
-   Physical DDL, files, or key ranges are not created in the RPC transaction.
-3. Every server establishes the same exclusive `boundary-provisioning`
+   Physical DDL, files, or key ranges are not created in that transaction.
+3. Every process establishes the same exclusive `boundary-provisioning`
    catch-up subscription. Its distributed subscription lease elects one active
    provisioning controller.
 4. That controller validates and initializes storage. Notification
@@ -100,8 +97,7 @@ runtime resource. Creation deliberately separates those two concerns.
    `BoundaryProvisioningFailed`.
 5. Every process also owns a uniquely named runtime subscription. On an
    activation event it installs the boundary into that process's backend
-   registry and signal provider, starts the local notification relay and
-   dynamic projectors, and only then opens the local request gate.
+   registry and signal provider, starts the local notification relay, and only then opens the local request gate.
 6. `ListBoundaries` and `GetBoundary` rebuild catalog state from the durable
    lifecycle events.
 
@@ -110,7 +106,7 @@ after a crash or partial attempt. A replacement controller replays the catalog
 while holding the same subscription lease. Active definitions are initialized and installed locally at startup; notifications
 require no stream provisioning.
 
-Startup replays activation state before gRPC is exposed. Live subscription
+`Start` replays activation state before it returns the store. Live subscription
 gaps cause another replay. A boundary may therefore be durably `ACTIVE` before
 a particular process has completed its local installation; that process
 continues to reject application requests for the boundary until installation
@@ -142,7 +138,7 @@ gate.
 Each consistency observation owns one complete OR query and one position. The
 backend finds the latest event matching every observation's query and compares
 its complete position with the observation position. A missing match is the
-empty position. If any comparison differs, Orisun returns `ALREADY_EXISTS`
+empty position. If any comparison differs, Orisun returns `CodeAlreadyExists`
 and writes none of that request's events. An empty observation list is an
 unconditional append.
 
@@ -197,11 +193,11 @@ writes in that SQL batch. Examples include a database constraint violation, a
 failed numeric cast in an index expression, statement cancellation due to a
 timeout, a deadlock, or an unexpected exception from a database function. These
 errors differ from a CCC conflict, which rejects only the affected request with
-`ALREADY_EXISTS`, and invalid requests caught by Go validation, which are excluded
+`CodeAlreadyExists`, and invalid requests caught by Go validation, which are excluded
 before the SQL batch executes.
 
-A client-side error does not always prove rollback. If the connection drops
-while PostgreSQL commits, the client may not know whether the batch committed.
+An error from a save does not always prove rollback. If the connection drops
+while PostgreSQL commits, the caller may not know whether the batch committed.
 
 Group-commit settings control batching and waiting time; they do not select a
 different persistence implementation.
@@ -285,19 +281,16 @@ guarantee.
 ### Read batches
 
 Backend reads return packed, contiguous event batches with value positions and
-timestamps. Internal subscriptions and projectors can consume those values
-without constructing a protobuf object graph for every row. The gRPC adapter
-materializes generated response objects only at the transport boundary.
+timestamps, and `GetEvents` hands them to the caller as they are.
 
-The gRPC API rejects counts outside 1–10,000; embedded backend reads default
-a zero count to 1,000 and clamp larger counts to 10,000. Forward reads are
+Reads default a zero count to 1,000 and clamp larger counts to 10,000. Forward reads are
 inclusive. Internal drainers discard only the first row equal to their cursor
 and advance from the last successfully delivered position.
 
 ## Content-query indexes
 
-Indexes are explicit, boundary-scoped resources managed through the EventStore
-index API:
+Indexes are explicit, boundary-scoped resources managed through the store's
+index methods:
 
 - PostgreSQL creates targeted JSON expression indexes concurrently and records
   their definitions in boundary metadata.
@@ -312,7 +305,7 @@ broad automatic GIN index.
 The PostgreSQL criterion-state group-commit path builds shape-specific,
 indexable predicates. Production workloads should still create indexes for the
 fields used by their CCC contexts and reads. See [Indexing](./concepts/indexing)
-and the [`CreateIndex` API](./api/eventstore#createindex).
+and the [index methods](./api/eventstore#createindex).
 
 ## Boundary notification relays
 
@@ -366,8 +359,7 @@ live delivery. There is no periodic backend polling, timestamp handoff, or local
 payload matcher.
 
 Handlers receive transport-neutral events synchronously and provide
-backpressure. A successful gRPC send is not an application transaction
-acknowledgement. Consumers persist their own checkpoint after durable side
+backpressure. Consumers persist their own checkpoint after durable side
 effects and deduplicate replay after reconnecting or crashing. This remains
 at-least-once delivery.
 
@@ -382,7 +374,6 @@ at-least-once delivery.
 | Core NATS notification listener | Process memory | One pending hint; recovery comes from subscription backend reads |
 | Active-boundary gate | Process memory | Rebuilt from activation replay before requests are admitted |
 | Backend boundary registry and commit signals | Process memory | Reinstalled from the catalog on every process |
-| User lookup and other hot-path caches | Process memory | Disposable accelerators; durable admin state remains authoritative |
 | Wake-up notifications | Process channels and Core NATS | Ephemeral hints backed by a NATS idle watchdog |
 
 This separation is intentional: a process may lose every local cache and
@@ -393,7 +384,7 @@ durable event history or advancing a checkpoint incorrectly.
 
 | Failure | Result |
 | --- | --- |
-| Any CCC observation no longer equals the latest position of its query | That request returns `ALREADY_EXISTS`; none of its events are appended |
+| Any CCC observation no longer equals the latest position of its query | That request returns `CodeAlreadyExists`; none of its events are appended |
 | CCC conflict in a group flush | Only that request is rejected; later requests continue in queue order |
 | SQLite request-local validation or insert failure | Its savepoint rolls back; later requests continue |
 | PostgreSQL SQL statement failure | The outer transaction rolls back every accepted request in that flush |
@@ -409,18 +400,16 @@ durable event history or advancing a checkpoint incorrectly.
 
 | Package | Responsibility |
 | --- | --- |
-| `server/` | Backend-neutral runtime composition, lifecycle wiring, projectors, and gRPC hosting |
+| `embedded/` | The public stores: runtime composition and lifecycle for each backend |
 | `orisun/` | EventStore core, reads, subscriptions, notification relays, locks, and public domain values |
 | `boundary/` and `admin/slices/` | Event-backed catalog model and use-case slices |
 | `postgres/` | PostgreSQL storage, group commit, migrations, indexing, checkpoints, and notifications |
 | `sqlite/` | SQLite storage, group commit, per-boundary files, indexing, checkpoints, and signals |
 | `nats/` | Embedded NATS and JetStream lifecycle |
-| `orisun/grpcapi/` | Generated protobuf code and domain-to-transport adapters |
-| `cmd/` and `embedded/` | Executable and in-process composition roots |
+| `eventstore/` | Public value types for positions and subscriptions, and error codes |
 
 Hot-path PostgreSQL SQL strings are precomputed when a boundary is installed,
 and boundary lookup is a registry map read rather than per-call identifier
-formatting. Go runtime CPU limits are detected through `automaxprocs`;
-`GOMEMLIMIT` and `GOGC` retain their standard Go meanings. See
+formatting. See
 [Configuration](./operations/configuration) and
 [Observability](./operations/observability) for operational controls.

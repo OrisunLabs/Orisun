@@ -1,113 +1,10 @@
 version: "3"
 
-vars:
-  BIN_DIR: tmp/bin
-
-env:
-  ORISUN_LOGGING_LEVEL: INFO
-  ORISUN_PG_SSLMODE: disable
-  ORISUN_NATS_STORE_DIR: ./data/orisun/nats
-  ORISUN_SQLITE_DIR: ./data/orisun/sqlite
-  ORISUN_BACKEND: "postgres"
-  ORISUN_NATS_PORT: 4223
-  ORISUN_GRPC_PORT: 5007
-  ORISUN_PG_PASSWORD: password@1
-
-
 tasks:
-  tools:
-    desc: Install local development tools
-    cmds:
-      - go install github.com/air-verse/air@latest
-      - go install github.com/go-delve/delve/cmd/dlv@1.25.2
-
   build:
-    desc: Build the PostgreSQL-only server
+    desc: Build every package
     cmds:
-      - mkdir -p {{.BIN_DIR}}
-      - go build -o {{.BIN_DIR}}/orisun-pg ./cmd/orisun-pg
-
-  build:pg:
-    desc: Build the PostgreSQL-only server
-    cmds:
-      - mkdir -p {{.BIN_DIR}}
-      - go build -o {{.BIN_DIR}}/orisun-pg ./cmd/orisun-pg
-
-  build:sqlite:
-    desc: Build the SQLite-only server
-    cmds:
-      - mkdir -p {{.BIN_DIR}}
-      - go build -o {{.BIN_DIR}}/orisun-sqlite ./cmd/orisun-sqlite
-
-  build:release:
-    desc: Build release binaries for the current platform
-    cmds:
-      - ./build.sh "$(go env GOOS)" "$(go env GOARCH)" dev pg
-      - ./build.sh "$(go env GOOS)" "$(go env GOARCH)" dev sqlite
-
-  run:
-    desc: Run the PostgreSQL-only server
-    deps: [build]
-    env:
-      ORISUN_BACKEND: postgres
-    cmds:
-      - ./{{.BIN_DIR}}/orisun-pg
-
-  run:pg:
-    desc: Run the PostgreSQL-only server
-    deps: [build:pg]
-    env:
-      ORISUN_BACKEND: postgres
-    cmds:
-      - ./{{.BIN_DIR}}/orisun-pg
-
-  run:sqlite:
-    desc: Run the SQLite-only server
-    deps: [build:sqlite]
-    env:
-      ORISUN_BACKEND: sqlite
-    cmds:
-      - ./{{.BIN_DIR}}/orisun-sqlite
-
-  live:
-    desc: Run the PostgreSQL-only server with Go live reload
-    env:
-      ORISUN_BACKEND: postgres
-    cmds:
-      - |
-        air \
-          -build.cmd "go build -o {{.BIN_DIR}}/orisun-pg ./cmd/orisun-pg" \
-          -build.bin "{{.BIN_DIR}}/orisun-pg" \
-          -build.delay "100" \
-          -build.exclude_dir "build,data,node_modules,tmp,clients" \
-          -build.include_ext "go" \
-          -build.stop_on_error "false" \
-          -build.send_interrupt "true" \
-          -build.kill_delay "200" \
-          -misc.clean_on_exit "true"
-
-  live:sqlite:
-    desc: Run the SQLite-only server with Go live reload
-    env:
-      ORISUN_BACKEND: sqlite
-    cmds:
-      - |
-        air \
-          -build.cmd "go build -o {{.BIN_DIR}}/orisun-sqlite ./cmd/orisun-sqlite" \
-          -build.bin "{{.BIN_DIR}}/orisun-sqlite" \
-          -build.delay "100" \
-          -build.exclude_dir "build,data,node_modules,tmp,clients" \
-          -build.include_ext "go" \
-          -build.stop_on_error "false" \
-          -build.send_interrupt "true" \
-          -build.kill_delay "200" \
-          -misc.clean_on_exit "true"
-
-  debug:
-    desc: Debug the PostgreSQL-only server with Delve
-    deps: [build]
-    cmds:
-      - dlv exec ./{{.BIN_DIR}}/orisun-pg --check-go-version=false
+      - go build ./...
 
   test:
     desc: Run Go tests
@@ -120,9 +17,9 @@ tasks:
       - go vet ./...
 
   benchmark:
-    desc: Build and run the benchmark client against a compiled Orisun server
+    desc: Run the storage benchmarks
     cmds:
-      - ./collect_benchmarks.sh {{.CLI_ARGS}}
+      - go test -run '^$' -bench . {{.CLI_ARGS}} ./sqlite ./postgres
 
   check:
     desc: Run formatting, vet, and tests

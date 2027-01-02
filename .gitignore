@@ -35,20 +35,11 @@ src/orisun/data/
 
 ./bin
 .project
-clients/java/.gradle/
 node_modules/
-clients/node_modules/
 dist/
-clients/dist/
-clients/php/grpc/
 
-cmd/data
 */.idea/*.xml
-clients/java/.idea/
-clients/php/.idea/
 orisun/main
-/orisun/cmd
-/cmd/cmd
 /CLAUDE.md
 
 # Local planning artifacts

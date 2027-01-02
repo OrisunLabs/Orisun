@@ -1,6 +1,6 @@
 ---
 title: Releases
-description: Publish binaries, Docker images, and curated release notes.
+description: Tag a Go module version and publish curated release notes.
 ---
 
 Create a normal release from `main`:
@@ -12,8 +12,9 @@ Create a normal release from `main`:
 The script is the release path for this repository. It validates the tree,
 creates and builds a Docusaurus snapshot for the release, commits and pushes
 that snapshot to `main`, then creates and pushes the annotated tag. The docs
-push triggers GitHub Pages, while the tag triggers the workflow that publishes
-binaries, Docker images, and the GitHub release. The script also asks the Go
+push triggers GitHub Pages, while the tag triggers the workflow that validates
+the code and publishes the GitHub release. The tag is the release: applications
+fetch it with `go get`. The script also asks the Go
 module proxy and pkg.go.dev to fetch the new version.
 
 Attach curated release notes to the GitHub release:
@@ -39,7 +40,7 @@ The GitHub release workflow uses release notes in this order:
 Before tagging:
 
 1. Run the Go test suite.
-2. Confirm release notes describe user-facing behavior, migrations, and image tags.
+2. Confirm release notes describe user-facing behavior, and migrations.
 3. Run `scripts/release.sh`; it creates and validates the versioned docs before tagging.
 4. Confirm the Pages and Release workflows both completed successfully.
 5. Confirm pkg.go.dev has rendered the new version.
@@ -60,31 +61,3 @@ Breaking release notes should include:
 - backup and rollback expectations,
 - the required stop-all-old-nodes, then start-one-upgraded-node sequence for clustered deployments,
 - whether external consumers need to remap stored positions.
-
-## Binary Assets
-
-Each release publishes standalone binaries for Linux, macOS, and Windows. Use these when deploying Orisun directly as a process instead of through Docker.
-
-| Asset pattern | Backend |
-| --- | --- |
-| `orisun-pg-<os>-<arch>` | PostgreSQL |
-| `orisun-sqlite-<os>-<arch>` | SQLite only |
-
-Linux and macOS binaries should be marked executable after download:
-
-```bash
-chmod +x ./orisun-sqlite
-```
-
-## Docker Tags
-
-The release workflow publishes the same tags to Docker Hub (`orisunlabs/orisun`) and GitHub Container Registry (`ghcr.io/orisunlabs/orisun`).
-
-| Tag | Backend |
-| --- | --- |
-| `orisunlabs/orisun:pg` | PostgreSQL |
-| `orisunlabs/orisun:sqlite` | SQLite only |
-| `orisunlabs/orisun:<version>-pg` | PostgreSQL release version |
-| `orisunlabs/orisun:<version>-sqlite` | SQLite-only release version |
-
-Use the same suffixes with `ghcr.io/orisunlabs/orisun` when you prefer GHCR.

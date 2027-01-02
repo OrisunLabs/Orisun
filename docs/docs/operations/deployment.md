@@ -1,87 +1,30 @@
 ---
 title: Deployment
-description: Run Orisun as SQLite, PostgreSQL, or a PostgreSQL-backed cluster.
+description: Run an application with an embedded SQLite or PostgreSQL store, in one process or several.
 ---
 
-Orisun can run as a standalone release binary, a Docker image, or an embedded Go package. The same `ORISUN_` environment variables configure each mode; choose the packaging model that fits your platform.
+Orisun is part of your application, so you deploy it by deploying your
+application. This page covers what the store adds: data to keep, one process or
+several, and how to scale.
 
-## Binary deployments
+Whatever the platform:
 
-Use the release binary when you want Orisun supervised like any other server process. This is a good fit for systemd, Nomad, Kubernetes containers built from your own base image, VM deployments, and PaaS platforms that run a command directly.
+- keep `ORISUN_SQLITE_DIR` on persistent local storage when using SQLite
+- keep `ORISUN_NATS_STORE_DIR` on persistent storage
+- keep the cluster port private if you cluster embedded NATS; see [Security](./security)
+- give the process time to call `Close` before it is killed
 
-Release assets are backend-specific:
+## One process with SQLite
 
-| Binary | Use when |
-| --- | --- |
-| `orisun-pg-<os>-<arch>` | The deployment only uses PostgreSQL. |
-| `orisun-sqlite-<os>-<arch>` | The deployment only uses SQLite. |
+SQLite is the simplest production setup. It needs no separate database.
 
-For direct binary deployment:
-
-- run the process under a supervisor that restarts it on failure
-- persist `ORISUN_NATS_STORE_DIR`
-- persist `ORISUN_SQLITE_DIR` when using SQLite
-- inject secrets through the platform's secret manager
-- expose `ORISUN_GRPC_PORT` only to trusted clients, or require client certificates; Orisun does not authenticate requests
-
-Example systemd unit:
-
-```ini
-[Unit]
-Description=Orisun event store
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-User=orisun
-Group=orisun
-EnvironmentFile=/etc/orisun/orisun.env
-ExecStart=/usr/local/bin/orisun-sqlite
-Restart=always
-RestartSec=3
-LimitNOFILE=65535
-
-[Install]
-WantedBy=multi-user.target
-```
-
-The environment file contains the same settings shown in [Getting Started](../getting-started).
-
-## Container deployments
-
-Use the published Docker images when your platform already standardizes on containers, or when you want the simplest way to run the official release artifact.
-
-Images are published to both Docker Hub and GitHub Container Registry. The Docker Hub tags mirror the binary flavors:
-
-| Image | Backend |
-| --- | --- |
-| `orisunlabs/orisun:pg` | PostgreSQL |
-| `orisunlabs/orisun:sqlite` | SQLite only |
-
-The same tags are also available under `ghcr.io/orisunlabs/orisun`.
-
-Persist the same directories you would persist for a binary deployment. Containers do not change the storage model.
-
-## Standalone SQLite
-
-SQLite is the simplest production-capable single-node setup. It does not need a separate database container.
-
-Use this profile when:
-
-- one active Orisun node is enough
-- deployment simplicity matters
-- the event store should be embedded or edge-friendly
-
-SQLite must run with `ORISUN_NATS_CLUSTER_ENABLED=false`.
-
-Operational notes:
-
-- Persist `/var/lib/orisun` or the configured `ORISUN_SQLITE_DIR`.
-- Run exactly one active Orisun writer node.
-- Back up every `{boundary}.db` file, every `{boundary}_metadata.db` file using a consistent backup of both databases for each boundary. Persist the configured NATS store separately; notifications have no retained event history.
-- Treat the admin boundary files as mandatory: its event log contains the
-  boundary catalog. Restoring application files without the matching admin
-  boundary requires an explicit `CreateBoundary` call before those files are usable.
+- Run exactly one process against the files. During a deployment, stop the old
+  process before the new one starts. `Start` fails while another store uses the
+  directory, but it cannot detect a server from `0.18.0` or earlier.
+- Back up every `{boundary}.db` and `{boundary}_metadata.db` file, using a backup
+  that is consistent across each pair.
+- Treat the admin boundary files as mandatory: they record which boundaries exist.
+  Without them, call `CreateBoundary` for each restored boundary before using it.
 
 ## Scaling SQLite
 
@@ -95,7 +38,7 @@ historical measurements are not a capacity guarantee for this release. Before ad
 
 - batch writes, because the per-transaction cost dominates the per-event cost
 - keep `ORISUN_SQLITE_DIR` on local NVMe, never on NFS or other network filesystems (file locking is unreliable there)
-- raise `LimitNOFILE` and give the node enough memory for the page cache
+- raise the open-file limit and give the machine enough memory for the page cache
 
 The per-boundary write ceiling is fundamental: one writer per file, and subscription reads require stable position order per boundary. This same per-boundary ordering ceiling exists in PostgreSQL mode; the measured ceiling depends on storage, durability, and workload.
 
@@ -103,11 +46,11 @@ The per-boundary write ceiling is fundamental: one writer per file, and subscrip
 
 A boundary is a complete, independent event-log unit: its own database file, metadata file, and position counter. Orisun has no cross-boundary transactions, so boundaries shard cleanly across nodes with no coordination:
 
-- run N independent single-node Orisun deployments
+- run N independent copies of the application
 - place a disjoint set of `{boundary}.db` files in each node's `ORISUN_SQLITE_DIR`
-- route client requests by boundary to the owning node (client-side routing table, or a gRPC proxy that switches on the boundary field)
+- route your application's requests by boundary to the process that owns it
 
-Each node remains a normal standalone SQLite deployment. There is no shared storage, consensus, or rebalancing protocol. Moving a boundary to another node is a maintenance operation:
+Each remains a normal single-process SQLite deployment. There is no shared storage, consensus, or rebalancing protocol. Moving a boundary to another node is a maintenance operation:
 
 1. Stop the source node and run a final WAL checkpoint.
 2. Copy `{boundary}.db` and `{boundary}_metadata.db` into the target node's
@@ -118,7 +61,7 @@ Each node remains a normal standalone SQLite deployment. There is no shared stor
 
 The source catalog still contains its old immutable definition; do not restart
 the source against its old copy after traffic moves. Orisun does not currently
-provide a delete or ownership-transfer RPC.
+provide a way to delete a boundary or transfer its ownership.
 
 If one boundary alone outgrows a node, sharding cannot help. Split the domain into more boundaries or move that deployment to PostgreSQL.
 
@@ -133,7 +76,7 @@ and verify consistency between each event file and its metadata file. This
 repository does not provide a tested Litestream deployment profile.
 
 **[LiteFS](https://fly.io/docs/litefs/)** replicates the files to warm standby machines with lease-based primary election. Failover time depends on the host deployment.
-This repository does not provide a tested LiteFS deployment profile. Run Orisun only on the current primary: Orisun is not read-only-aware (event and projector writes require an active writer), so a second Orisun process must not run against a replica copy. Standbys hold warm files; on failover, the new primary starts Orisun. LiteFS adds operational moving parts (FUSE, a lease backend), so adopt it only when restore-time recovery is too slow.
+This repository does not provide a tested LiteFS deployment profile. Start the store only on the current primary: it always needs to write, so a second process must not open a replica copy. Standbys hold warm files; on failover, the new primary starts the store. LiteFS adds operational moving parts (FUSE, a lease backend), so adopt it only when restore-time recovery is too slow.
 
 Do not copy live database files with `cp` or filesystem snapshots alone; under WAL a bare file copy can be torn. Use Litestream, the SQLite backup API, or stop the node first.
 
@@ -147,19 +90,44 @@ When a deployment needs multi-node availability or write scale beyond boundary s
 
 SQLite boundary files are readable by [DuckDB's sqlite extension](https://duckdb.org/docs/extensions/sqlite), so a restored backup or standby copy doubles as a zero-ETL analytics source. Point DuckDB at a copy of `{boundary}.db` and run columnar SQL over the event log without touching the write path. Always use a copy or a Litestream restore, never the live file.
 
-## Standalone PostgreSQL
+## One process with PostgreSQL
 
-Use one Orisun node with PostgreSQL when you want the event log in PostgreSQL but do not need Orisun clustering.
+Use PostgreSQL with a single process when the database is already part of your
+platform, when you want its backup and operational tools, or when you expect to add
+processes later.
 
-This profile is useful when:
+Keep the NATS store directory. Leases and admin messaging live in memory, so it
+does not replace database backups or hold your consumers' positions.
 
-- PostgreSQL is already part of the platform
-- the database needs independent backup and operational controls
-- you may later add more Orisun nodes
+## Several processes
 
-Persist the configured NATS store directory. The lease bucket and the admin
-messaging stream are currently memory-backed; NATS persistence does not replace
-PostgreSQL backups or preserve application checkpoints.
+Any number of processes may embed a store against the same PostgreSQL database.
+Saves, consistency checks, and subscriptions stay correct across all of them, and
+each subscriber name is active in one process at a time.
+
+They should also share NATS, so that a commit in one process wakes subscriptions in
+the others. Processes with separate NATS servers still see each other's events, but
+only after the idle threshold (10 seconds by default), and **leases do not cover
+both**: the same subscriber name can then run twice.
+
+Choose one:
+
+- **A NATS server you run.** Give every process the same `ORISUN_NATS_URL`. This is
+  the simplest choice when processes come and go.
+- **Embedded NATS, clustered.** Set `ORISUN_NATS_CLUSTER_ENABLED=true` and the same
+  `ORISUN_NATS_CLUSTER_NAME` and `ORISUN_NATS_CLUSTER_PASSWORD` everywhere. Each
+  process needs a unique `ORISUN_NATS_SERVER_NAME` and its own
+  `ORISUN_NATS_STORE_DIR`. List the other processes' cluster addresses in
+  `ORISUN_NATS_CLUSTER_ROUTES`. On one machine, `ORISUN_NATS_CLUSTER_PORT` must also
+  differ. Start at least a majority together, because each waits for the cluster to
+  form.
+
+The lease bucket has one in-memory replica. Losing the NATS node that holds it
+interrupts leases until it recovers, so test that failure before you rely on a
+cluster for availability.
+
+If a process stops between a commit and its wake-up hint, other subscriptions still
+deliver the event after their idle threshold.
 
 ## PostgreSQL Major Upgrades
 
@@ -172,52 +140,19 @@ event-store positions and do not store PostgreSQL's internal transaction IDs.
 
 Recommended upgrade sequence:
 
-1. Stop all Orisun nodes cleanly.
+1. Stop every process that embeds the store.
 2. Back up PostgreSQL and the NATS store directory.
-3. Confirm Orisun storage is current or from `0.13.0`. Older formats require
-   the [export/import procedure](./upgrading-event-envelope), not a direct startup upgrade.
+3. Confirm Orisun storage is current or from `0.13.0` or later. Older formats
+   require the [export/import procedure](./upgrading-event-envelope).
 4. Upgrade PostgreSQL using your platform's normal process.
-5. Start one Orisun node first and wait for every catalogued boundary to
-   initialize.
-6. Confirm notification relays and projectors are healthy, then start the rest of the Orisun nodes.
+5. Start one process and wait for every boundary to become active.
+6. Start the rest.
 
 PostgreSQL transaction IDs do not need to be preserved for Orisun correctness. The supported
 preceding storage versions upgrade automatically at startup, preserving positions
 and projector checkpoints; see the
 [storage upgrade policy](./upgrading-event-envelope) for the event rewrite this
 release performs. Older formats are rejected.
-
-## Clustered PostgreSQL
-
-Clustered mode uses PostgreSQL, embedded NATS clustering, and a notification relay on every node.
-
-Each node should share:
-
-- PostgreSQL database and schemas
-- `ORISUN_PG_ADMIN_SCHEMA`
-- `ORISUN_NATS_CLUSTER_NAME`
-- NATS cluster credentials
-
-Each node should have unique:
-
-- `ORISUN_GRPC_PORT`
-- `ORISUN_NATS_PORT`
-- `ORISUN_NATS_CLUSTER_HOST`
-- `ORISUN_NATS_SERVER_NAME`
-- `ORISUN_NATS_STORE_DIR`
-
-Core NATS routes transient hints across the cluster without notification replicas.
-JetStream remains enabled for leases and admin messaging. The runtime currently
-creates the `ORISUN_LOCKS` KV bucket with memory storage and **one replica**;
-adding three nodes does not replicate that lease state. Do not assume automatic
-lease availability after losing its hosting node. Test NATS recovery before relying
-on a clustered deployment for availability.
-
-Expected notification relay behavior:
-
-- Each node publishes a hint for its own commits, and NATS carries it to every node.
-- If a node exits between a commit and its hint, subscription idle watchdogs trigger delivery after the idle threshold; healthy NATS is required.
-- Processes that share a database but use separate NATS servers do not wake each other. They see each other's events only after the idle threshold.
 
 ## PgBouncer
 
@@ -233,57 +168,28 @@ For transaction mode:
 - Orisun does not use `LISTEN/NOTIFY`, so notifications need no persistent
   session.
 
-## Runtime Tuning
-
-| Variable | Recommendation |
-| --- | --- |
-| `GOMAXPROCS` | Auto-set from cgroup CPU quota through `automaxprocs`. |
-| `GOMEMLIMIT` | Set to about 80 percent of container memory. |
-| `GOGC` | Tune upward for lower GC frequency if memory allows. |
-
-Effective values are logged at startup.
-
 ## Limits and sizing
 
-| Limit | Value | Notes |
-| --- | --- | --- |
-| gRPC request message size | `ORISUN_GRPC_MAX_RECEIVE_MESSAGE_SIZE` (default 64 MB) | Caps one gRPC request, including `SaveEventsV2`; it therefore bounds event payload plus consistency observations. Split very large batches. |
-| Event `data` / `metadata` | JSON string per field | No separate field cap; the whole request must fit the message-size limit above. |
-| Subscription read batch | 100 events | Inclusive forward reads discard the cursor event; memory remains bounded per subscription. |
-| `GetEvents` page | `count` per request, valid range 1–10,000; larger counts are rejected | Page with `from_position`; see [Positions and Ordering](../concepts/positions#positions-and-paging). |
-| Notification buffering (per subscription) | NATS client defaults; one pending drain wake-up | Core NATS retains no history. Recovery reads the backend. |
-| Subscription idle watchdog | `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` (default 10s) | Positive silence threshold since the last received hint. At expiry publish a NATS hint, which triggers a backend drain. |
+| Limit | Value |
+| --- | --- |
+| Events in one save | No fixed limit. Split very large imports into ordered saves. |
+| Observations in one save | 1,024, with at most 4,096 criteria and 16,384 tags |
+| `GetEvents` page | 10,000 events; see [paging](../concepts/positions#positions-and-paging) |
+| Subscription read batch | 100 events |
+| Idle watchdog | `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD`, 10 seconds by default |
 
-Sizing guidance:
-
-- Keep batches comfortably under the configured gRPC receive limit. For bulk imports, chunk into many ordered, unconditional `SaveEventsV2` calls.
-- Reuse one official client/channel per target for hot writes. The Node and Java clients set Orisun's high-throughput gRPC defaults.
-- For bursty writers, use bounded concurrency and measure throughput and tail latency.
-  More requests in flight can add HTTP/2 stream and scheduler overhead after the
-  per-boundary write path is saturated.
-- Measure backend read load as subscription counts grow. Every event is read
-  from storage, whether historical or newly committed; notifications have no live
-  retention window.
-- Tune indexes, read pools, subscriber throughput, and the idle threshold against
-  the actual workload. A shorter idle threshold increases NATS hint and backend
-  read traffic even on quiet boundaries.
-
-## Security Checklist
-
-- Restrict the gRPC port to trusted clients. Orisun does not authenticate requests; see [Security](./security).
-- Enable gRPC TLS in production-facing deployments.
-- Protect PostgreSQL credentials and NATS cluster credentials.
-- Use network policy or firewall rules for PostgreSQL, gRPC, and NATS cluster routes.
+- The store shares CPU, memory, and garbage collection with your application. Set
+  `GOMEMLIMIT` to about 80 percent of the container's memory.
+- Every process opens its own PostgreSQL pools. Multiply the
+  [pool sizes](./configuration#postgresql-settings) by the number of processes when
+  you set the database's connection limit.
+- Concurrent saves from one process are grouped into shared commits. More
+  concurrency raises latency once a boundary's write path is saturated.
+- Every subscription reads its events from storage, so measure read load as you add
+  subscriptions.
 
 ## Notification transport
 
-Deploy one server version across a cluster. Stop older subscriptions and publishers
-before starting this runtime. Core NATS carries transient boundary hints; subscriptions
-read ordered events from durable storage and retain their own cursors. There is no
-notification JetStream event stream, publisher checkpoint, or backup polling loop.
-
-Fresh storage initializes directly. The immediately preceding storage version
-upgrades automatically; older formats are rejected. Follow the
-[storage upgrade policy](./upgrading-event-envelope) for the supported source versions
-and the export/import procedure for older deployments. A current-format backup preserves positions and write contexts;
-reconnect subscriptions using those retained positions after restoring the catalog.
+Run one Orisun version across all processes that share storage. Stop every old
+process before starting the new version, and follow the
+[storage upgrade policy](./upgrading-event-envelope).

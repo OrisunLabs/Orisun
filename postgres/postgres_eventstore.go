@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/groupcommit"
@@ -740,69 +741,75 @@ type DatabaseRuntime struct {
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
 }
 
+// connectionString quotes every value. Unquoted, a password with a space or a quote
+// would add settings or fail to parse, and the parse error would repeat part of it.
+func connectionString(cfg config.PostgresDBConfig) string {
+	escape := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+	settings := make([]string, 0, 6)
+	for _, setting := range [][2]string{
+		{"host", cfg.Host}, {"port", cfg.Port}, {"user", cfg.User},
+		{"password", cfg.Password}, {"dbname", cfg.Name}, {"sslmode", cfg.SSLMode},
+	} {
+		settings = append(settings, setting[0]+"='"+escape.Replace(setting[1])+"'")
+	}
+	return strings.Join(settings, " ")
+}
+
+// InitializePostgresDatabaseRuntime connects to PostgreSQL and prepares the admin
+// boundary's storage. The runtime releases its connections when ctx ends; if it
+// returns an error, it has already released them.
 func InitializePostgresDatabaseRuntime(
 	ctx context.Context,
 	postgresDBConfig config.PostgresDBConfig,
 	adminConfig config.AdminConfig,
 	js jetstream.JetStream,
 	logger logging.Logger,
-) *DatabaseRuntime {
-	// Create database connection string
-	connStr := fmt.Sprintf(
-		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
-		postgresDBConfig.Host,
-		postgresDBConfig.Port,
-		postgresDBConfig.User,
-		postgresDBConfig.Password,
-		postgresDBConfig.Name,
-		postgresDBConfig.SSLMode,
-	)
+) (_ *DatabaseRuntime, err error) {
+	connStr := connectionString(postgresDBConfig)
 
-	// Create write database pool (optimized for write operations)
-	writeDB, err := sql.Open("pgx", connStr)
+	// The write pool has fewer connections and shorter lifetimes for consistency,
+	// the read pool more connections and longer lifetimes, and the admin pool
+	// moderate numbers of both.
+	pools := make([]*sql.DB, 0, 3)
+	closePools := func() {
+		for _, pool := range pools {
+			_ = pool.Close()
+		}
+	}
+	defer func() {
+		if err != nil {
+			closePools()
+		}
+	}()
+	openPool := func(name string, maxOpen, maxIdle int, maxIdleTime, maxLifetime time.Duration) (*sql.DB, error) {
+		pool, err := sql.Open("pgx", connStr)
+		if err != nil {
+			return nil, fmt.Errorf("open PostgreSQL %s pool: %w", name, err)
+		}
+		pools = append(pools, pool)
+		pool.SetMaxOpenConns(maxOpen)
+		pool.SetMaxIdleConns(maxIdle)
+		pool.SetConnMaxIdleTime(maxIdleTime)
+		pool.SetConnMaxLifetime(maxLifetime)
+		if err := pool.PingContext(ctx); err != nil {
+			return nil, fmt.Errorf("connect to PostgreSQL with the %s pool: %w", name, err)
+		}
+		return pool, nil
+	}
+	writeDB, err := openPool("write", postgresDBConfig.WriteMaxOpenConns, postgresDBConfig.WriteMaxIdleConns,
+		postgresDBConfig.WriteConnMaxIdleTime, postgresDBConfig.WriteConnMaxLifetime)
 	if err != nil {
-		logger.Fatalf("Failed to connect to write database: %v", err)
+		return nil, err
 	}
-
-	// Configure write pool - fewer connections, shorter lifetimes for consistency
-	writeDB.SetMaxOpenConns(postgresDBConfig.WriteMaxOpenConns)
-	writeDB.SetMaxIdleConns(postgresDBConfig.WriteMaxIdleConns)
-	writeDB.SetConnMaxIdleTime(postgresDBConfig.WriteConnMaxIdleTime)
-	writeDB.SetConnMaxLifetime(postgresDBConfig.WriteConnMaxLifetime)
-
-	// Create read database pool (optimized for read operations)
-	readDB, err := sql.Open("pgx", connStr)
+	readDB, err := openPool("read", postgresDBConfig.ReadMaxOpenConns, postgresDBConfig.ReadMaxIdleConns,
+		postgresDBConfig.ReadConnMaxIdleTime, postgresDBConfig.ReadConnMaxLifetime)
 	if err != nil {
-		logger.Fatalf("Failed to connect to read database: %v", err)
+		return nil, err
 	}
-
-	// Configure read pool - more connections, longer lifetimes for performance
-	readDB.SetMaxOpenConns(postgresDBConfig.ReadMaxOpenConns)
-	readDB.SetMaxIdleConns(postgresDBConfig.ReadMaxIdleConns)
-	readDB.SetConnMaxIdleTime(postgresDBConfig.ReadConnMaxIdleTime)
-	readDB.SetConnMaxLifetime(postgresDBConfig.ReadConnMaxLifetime)
-
-	// Create admin database pool (optimized for admin operations)
-	adminDBPool, err := sql.Open("pgx", connStr)
+	adminDBPool, err := openPool("admin", postgresDBConfig.AdminMaxOpenConns, postgresDBConfig.AdminMaxIdleConns,
+		postgresDBConfig.AdminConnMaxIdleTime, postgresDBConfig.AdminConnMaxLifetime)
 	if err != nil {
-		logger.Fatalf("Failed to connect to admin database: %v", err)
-	}
-
-	// Configure admin pool - moderate connections, longer lifetimes for admin tasks
-	adminDBPool.SetMaxOpenConns(postgresDBConfig.AdminMaxOpenConns)
-	adminDBPool.SetMaxIdleConns(postgresDBConfig.AdminMaxIdleConns)
-	adminDBPool.SetConnMaxIdleTime(postgresDBConfig.AdminConnMaxIdleTime)
-	adminDBPool.SetConnMaxLifetime(postgresDBConfig.AdminConnMaxLifetime)
-
-	// Test all connections
-	if err = writeDB.PingContext(ctx); err != nil {
-		logger.Fatalf("Failed to ping write database: %v", err)
-	}
-	if err = readDB.PingContext(ctx); err != nil {
-		logger.Fatalf("Failed to ping read database: %v", err)
-	}
-	if err = adminDBPool.PingContext(ctx); err != nil {
-		logger.Fatalf("Failed to ping admin database: %v", err)
+		return nil, err
 	}
 
 	logger.Info("Database connections established with separate read/write/admin pools")
@@ -812,14 +819,6 @@ func InitializePostgresDatabaseRuntime(
 		postgresDBConfig.ReadMaxOpenConns, postgresDBConfig.ReadMaxIdleConns)
 	logger.Infof("AdminConfig pool: %d max open, %d max idle connections",
 		postgresDBConfig.AdminMaxOpenConns, postgresDBConfig.AdminMaxIdleConns)
-
-	go func() {
-		<-ctx.Done()
-		logger.Info("Shutting down database connections")
-		writeDB.Close()
-		readDB.Close()
-		adminDBPool.Close()
-	}()
 
 	postgesBoundarySchemaMappings := postgresDBConfig.BootstrapSchemaMapping(adminConfig.Boundary)
 	adminSchema := postgesBoundarySchemaMappings[adminConfig.Boundary]
@@ -831,7 +830,7 @@ func InitializePostgresDatabaseRuntime(
 	for schema := range uniqueSchemas {
 		if schema != "public" {
 			if err := createSchemaIfNotExists(writeDB, schema, ctx); err != nil {
-				logger.Fatalf("Failed to create schema %s: %v", schema, err)
+				return nil, fmt.Errorf("create schema %s: %w", schema, err)
 			}
 		}
 	}
@@ -840,7 +839,7 @@ func InitializePostgresDatabaseRuntime(
 	for boundary, mapping := range postgesBoundarySchemaMappings {
 		// Use write pool for database migrations (schema changes)
 		if err = RunDbScripts(writeDB, boundary, mapping.Schema, ctx); err != nil {
-			logger.Fatalf("Failed to run database migrations for boundary %s in schema %s: %v", boundary, mapping.Schema, err)
+			return nil, fmt.Errorf("run database migrations for boundary %s in schema %s: %w", boundary, mapping.Schema, err)
 		}
 
 		logger.Infof("Database migrations for boundary %s in schema %s completed successfully", boundary, mapping.Schema)
@@ -851,6 +850,12 @@ func InitializePostgresDatabaseRuntime(
 	// one atomic in-memory registration.
 	boundaryRegistry := NewBoundaryRegistry(postgesBoundarySchemaMappings)
 
+	lockProvider, err := eventstore.NewJetStreamLockProvider(ctx, js, logger)
+	if err != nil {
+		return nil, fmt.Errorf("create lock provider: %w", err)
+	}
+
+	// Saving starts the group commit worker, so nothing after it may fail.
 	// Use write pool for save operations and read pool for get operations
 	saveEvents, err := newPostgresSaveEventsWithRegistry(
 		ctx,
@@ -860,16 +865,16 @@ func InitializePostgresDatabaseRuntime(
 		postgresDBConfig.GroupCommit,
 	)
 	if err != nil {
-		logger.Fatalf("Invalid PostgreSQL group commit configuration: %v", err)
+		return nil, fmt.Errorf("invalid PostgreSQL group commit configuration: %w", err)
 	}
+	go func() {
+		<-ctx.Done()
+		logger.Info("Shutting down database connections")
+		closePools()
+	}()
 	notifier := eventstore.NewCommitNotifier(0)
 	saveEvents.notifier = notifier
 	getEvents := NewPostgresGetEventsWithRegistry(readDB, logger, boundaryRegistry)
-	lockProvider, err := eventstore.NewJetStreamLockProvider(ctx, js, logger)
-	if err != nil {
-		logger.Fatalf("Failed to create lock provider: %v", err)
-	}
-	// lockProvider := postgres.NewPGLockProvider(db, AppLogger)
 	// Use admin pool for checkpoints, event counts, and index management
 	adminDB := NewPostgresAdminDBWithRegistry(
 		adminDBPool,
@@ -889,5 +894,5 @@ func InitializePostgresDatabaseRuntime(
 		SignalProvider:    notifier.Signal,
 		ProvisionBoundary: provisioner.ProvisionBoundary,
 		InstallBoundary:   provisioner.InstallBoundary,
-	}
+	}, nil
 }

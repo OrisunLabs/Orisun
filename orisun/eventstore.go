@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
-	c "github.com/OrisunLabs/Orisun/config"
 
 	"runtime/debug"
 	"time"
@@ -137,28 +136,14 @@ func (s *EventStore) EnsureBoundary(ctx context.Context, boundary string) error 
 }
 
 func prepareRequestedEventsForSave(events []*EventToSave) (PreparedEventBatch, error) {
-	prepared := make(PreparedEventBatch, len(events))
+	input := make([]EventWithMapTags, len(events))
 	for i, event := range events {
 		if event == nil {
-			return nil, fmt.Errorf("event %d is nil", i)
+			return nil, statuscode.Errorf(statuscode.InvalidArgument, "event %d is nil", i)
 		}
-		dataJSON, err := prepareEventDataJSON(event.Data)
-		if err != nil {
-			return nil, fmt.Errorf("event %d data: %w", i, err)
-		}
-		// The gRPC contract historically accepts metadata objects (or null), not
-		// arbitrary JSON scalars. Keep that validation at the transport edge.
-		metadataJSON, err := prepareJSONObjectJSON(event.Metadata, false)
-		if err != nil {
-			return nil, fmt.Errorf("event %d metadata: %w", i, err)
-		}
-		prepared[i] = PreparedEvent{
-			EventType:    event.EventType,
-			DataJSON:     dataJSON,
-			MetadataJSON: metadataJSON,
-		}
+		input[i] = EventWithMapTags{EventType: event.EventType, Data: event.Data, Metadata: event.Metadata}
 	}
-	return prepared, nil
+	return PrepareEventsForSave(input)
 }
 
 func (s *EventStore) Ping(ctx context.Context) error {
@@ -329,7 +314,7 @@ func (s *EventStore) saveEvents(
 
 	prepared, prepareErr := prepareRequestedEventsForSave(events)
 	if prepareErr != nil {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid event JSON: %v", prepareErr)
+		return nil, prepareErr
 	}
 	transactionID, globalID, err := s.savePreparedWithMetrics(
 		ctx,
@@ -541,34 +526,6 @@ func validateSaveEventsV2Request(req *SaveEventsV2Request) error {
 		return statuscode.New(statuscode.InvalidArgument, "Invalid request: no events provided")
 	}
 	return nil
-}
-
-func InitializeEventStore(
-	ctx context.Context,
-	config c.AppConfig,
-	saveEvents EventsSaver,
-	getEvents EventsRetriever,
-	lockProvider LockProvider,
-	indexManager BoundaryIndexManager,
-	js jetstream.JetStream,
-	logger logging.Logger) *EventStore {
-
-	logger.Info("Initializing EventStore")
-	eventStore := NewEventStoreServer(
-		js,
-		saveEvents,
-		getEvents,
-		lockProvider,
-		indexManager,
-		logger,
-	)
-	if err := eventStore.EnsureBoundary(ctx, config.Admin.Boundary); err != nil {
-		logger.Fatalf("failed to validate admin boundary %s: %v", config.Admin.Boundary, err)
-	}
-	eventStore.subscriptionIdleThreshold = config.SubscriptionIdleThreshold
-	logger.Info("EventStore initialized")
-
-	return eventStore
 }
 
 type Backoff struct {

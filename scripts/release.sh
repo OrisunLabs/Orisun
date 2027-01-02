@@ -248,5 +248,5 @@ if [ -n "$NOTES_FILE" ]; then
 else
     echo "No release notes file was provided; the workflow will generate notes from commits."
 fi
-echo "The GitHub Actions workflow will now build and publish the release."
+echo "The GitHub Actions workflow will now publish the release."
 echo "You can monitor the progress at: https://github.com/$(git config --get remote.origin.url | sed 's/.*github.com[:\/]\(.*\)\.git/\1/')/actions"

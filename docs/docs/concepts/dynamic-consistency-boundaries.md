@@ -20,11 +20,11 @@ and does not expose a separate DCB mode or API.
 | Tags | Queryable JSON fields in event `data` |
 | Query | `Query.criteria` used by `GetEvents` or `GetLatestByCriteria` |
 | Append condition | One or more `SaveEventsV2.consistency` query/position observations |
-| Condition failure | `ALREADY_EXISTS` |
+| Condition failure | `CodeAlreadyExists` |
 
 This mapping is terminology for comparison, not a second implementation path.
 Use the [CCC workflow](./command-context-consistency) and the
-[EventStore API](../api/eventstore) when building an Orisun application.
+[Store API](../api/eventstore) when building an Orisun application.
 
 ## Important differences
 

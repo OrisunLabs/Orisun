@@ -5,7 +5,7 @@ description: How Orisun differs from Kafka, EventStoreDB, PostgreSQL LISTEN/NOTI
 slug: /comparison
 ---
 
-Orisun sits at a specific point on a tradeoff curve: an event database for decisions that must stay correct as facts change, where the durable log, content-scoped consistency, and live delivery ship in one server. This page is for evaluators deciding between Orisun and adjacent tools. It is not a claim that Orisun is universally better; every tool below is the right choice for some workload.
+Orisun sits at a specific point on a tradeoff curve: an event database for decisions that must stay correct as facts change, where the durable log, content-scoped consistency, and live delivery ship in one library. This page is for evaluators deciding between Orisun and adjacent tools. It is not a claim that Orisun is universally better; every tool below is the right choice for some workload.
 
 ## What makes Orisun different
 
@@ -24,7 +24,7 @@ Most adjacent tools optimize one of consistency, throughput, simplicity, or deco
 
 | Tool | Consistency model | Source of truth | Delivery | Ops model |
 | --- | --- | --- | --- | --- |
-| Orisun | Content-scoped optimistic (CCC) | PostgreSQL or SQLite | Ordered backend replay and subscriptions, hints plus idle watchdog | One deployable server |
+| Orisun | Content-scoped optimistic (CCC) | PostgreSQL or SQLite | Ordered backend replay and subscriptions, hints plus idle watchdog | A Go library in your application |
 | Kafka | Partition order; no command consistency check | Kafka log (retention-bounded) | Log tailing by offset | Broker cluster (KRaft) |
 | EventStoreDB | Stream / aggregate optimistic (expected revision) | EventStoreDB store | Subscriptions + projections | Dedicated server |
 | PostgreSQL `LISTEN/NOTIFY` | None | Your tables | Best-effort notifications (≤ 8 KB, not durable, no replay) | Existing Postgres |
@@ -47,7 +47,7 @@ The core difference is the consistency boundary. EventStoreDB asks you to choose
 
 Choose EventStoreDB when your domain maps cleanly to aggregate streams and you want a mature, stream-focused tool with a broad ecosystem.
 
-Choose Orisun when consistency spans a subset of events that does not map to one fixed stream, or when you want the store, delivery, indexes, and API in one server.
+Choose Orisun when consistency spans a subset of events that does not map to one fixed stream, or when you want the store, delivery, and indexes inside your application.
 
 ## Orisun vs PostgreSQL LISTEN/NOTIFY
 
@@ -64,7 +64,7 @@ Choose Orisun when you need a durable, ordered, replayable event log with consis
 Choose JetStream directly when you need durable messaging and streaming across services, and the consistency model lives in your application or another system.
 
 Choose Orisun when you want ordered event subscriptions backed by a durable
-event store and CCC in one server. Its EventStore API does not expose JetStream
+event store and CCC in one library. Its API does not expose JetStream
 work queues, message acknowledgements, or retention controls. Orisun can also connect to an external JetStream-enabled NATS server with `ORISUN_NATS_URL`.
 
 ## When to choose Orisun
@@ -73,7 +73,7 @@ Choose Orisun when:
 
 - commands read event history and commit conditionally on it,
 - consistency spans a subset of events rather than always a fixed stream,
-- you want the store, subscriptions, API, indexes, and telemetry in one deployable server,
+- your application is written in Go and you want the store, subscriptions, and indexes inside it,
 - projectors must recover from downtime without depending only on broker retention.
 
 Reach for another tool when:

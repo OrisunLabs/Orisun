@@ -1173,6 +1173,9 @@ type DatabaseRuntime struct {
 	SignalProvider    func(string) eventstore.EventSignal
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
+	// Closed is closed once the runtime's context has ended and its files are
+	// released, so that another store may open them.
+	Closed <-chan struct{}
 }
 
 func InitializeSqliteDatabaseRuntimeWithLockProvider(
@@ -1181,17 +1184,26 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	adminCfg config.AdminConfig,
 	lockProvider eventstore.LockProvider,
 	logger logging.Logger,
-) (*DatabaseRuntime, error) {
+) (_ *DatabaseRuntime, err error) {
 	if !sqliteCfg.InMemory && sqliteCfg.Dir == "" {
 		return nil, errors.New("sqlite dir is empty")
 	}
 	if lockProvider == nil {
 		return nil, errors.New("sqlite lock provider is nil")
 	}
+	unlock := func() error { return nil }
 	if !sqliteCfg.InMemory {
 		if err := os.MkdirAll(sqliteCfg.Dir, 0o755); err != nil {
 			return nil, fmt.Errorf("create sqlite dir: %w", err)
 		}
+		if unlock, err = lockDirectory(sqliteCfg.Dir); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err != nil {
+				_ = unlock()
+			}
+		}()
 	}
 
 	adminBoundary := adminCfg.Boundary
@@ -1223,7 +1235,9 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	admin := newSqliteAdminDBWithRegistry(registry, adminCfg.Boundary, logger)
 	provisioner := NewSqliteBoundaryProvisioner(sqliteCfg, adminCfg, registry, saver)
 
+	closed := make(chan struct{})
 	go func() {
+		defer close(closed)
 		<-ctx.Done()
 		// Stop the group-commit workers before the pools close so no flush
 		// runs against a closed pool.
@@ -1231,6 +1245,9 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		eventPools, metadataPools := registry.snapshots()
 		closeAll(eventPools)
 		closeAll(metadataPools)
+		if err := unlock(); err != nil {
+			logger.Warnf("release sqlite directory lock: %v", err)
+		}
 	}()
 
 	return &DatabaseRuntime{
@@ -1238,6 +1255,7 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		AdminDB: admin, SignalProvider: notifier.Signal,
 		ProvisionBoundary: provisioner.ProvisionBoundary,
 		InstallBoundary:   provisioner.InstallBoundary,
+		Closed:            closed,
 	}, nil
 }
 

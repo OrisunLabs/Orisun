@@ -40,13 +40,12 @@ Backend query latency and handler speed also affect delivery latency.
 
 ## At-least-once delivery
 
-The server cursor advances after its handler returns successfully. A backend
+The cursor advances after your handler returns successfully. A backend
 read or handler error ends that subscription; failed delivery leaves the event
-eligible for replay when the consumer reconnects with its checkpoint. A successful gRPC send is not acknowledgement of
-an application's transaction or side effects.
+eligible for replay when the consumer subscribes again from its checkpoint.
 
 Consumers must persist their own checkpoint after durable side effects and
-resume with that position after reconnecting. A crash between delivery and that
+resume with that position after a restart. A crash between delivery and that
 checkpoint can replay events. Deduplicate by event position, which identifies an
 event within its boundary, or by a domain ID carried in event data. Idempotent
 projector writes also work. Notification message IDs are not event identities.
@@ -66,15 +65,15 @@ record one coalesced pending wake-up in the drain channel. Lost or dropped hints
 are recovered through idle watchdog hints while NATS is healthy. JetStream remains in
 use for PostgreSQL/SQLite leases and admin messaging.
 
-Notification outages and server restarts do not supply delivery progress.
+Notification outages and restarts do not supply delivery progress.
 The old event-stream retention and polling-publisher batch settings have been
 removed. Configure the notification idle watchdog with
 `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD`.
 
 ## Subscriber catch-up
 
-`CatchUpSubscribeToEvents` uses one backend drain throughout its lifetime.
-An explicit `after_position` is exclusive. When omitted, the latest stored
+`SubscribeToEvents` uses one backend drain throughout its lifetime.
+An explicit `AfterPosition` is exclusive. When omitted, the latest stored
 matching event is delivered once, followed by newer matches in ascending order.
 If no initial match exists, subsequent drains read future matches ascending.
 
@@ -82,11 +81,3 @@ For filtered subscriptions, only the last successfully delivered matching event
 becomes the cursor. Empty reads and nonmatching events do not advance it.
 Publisher checkpoint APIs and provisioning have been removed. Application and
 projector checkpoints remain required.
-
-## Breaking release deployment
-
-Stop older server nodes before deploying this release. Notification subjects
-carry empty Core NATS hints; event streams and publisher checkpoints are no
-longer provisioned or consumed. Existing storage must use the supported format.
-See the [deployment procedure](../operations/deployment#notification-transport)
-and [storage upgrade policy](../operations/upgrading-event-envelope).

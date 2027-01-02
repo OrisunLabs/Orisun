@@ -8,9 +8,7 @@ import (
 	"github.com/OrisunLabs/Orisun/internal/storagecontract"
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
-	"github.com/OrisunLabs/Orisun/orisun/grpcapi"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -32,25 +30,25 @@ func TestWriteContextContract(t *testing.T) {
 	}}))
 }
 
-func TestWriteContextRPCAndRestart(t *testing.T) {
+func TestWriteContextSurvivesRestart(t *testing.T) {
 	dir := t.TempDir()
 	pool, err := OpenBoundaryPools(t.Context(), dir, "test")
 	require.NoError(t, err)
 	logger, _ := logging.ZapLogger("error")
 	saver := NewSqliteSaveEvents(map[string]*BoundaryPools{"test": pool}, logger)
 	getter := NewSqliteGetEvents(map[string]*BoundaryPools{"test": pool}, logger)
-	api := grpcapi.AdaptEventStore(orisun.NewEventStoreServer(nil, saver, getter, nil, nil, logger))
-	observation := &grpcapi.ConsistencyObservation{
-		Query:    &grpcapi.Query{Criteria: []*grpcapi.Criterion{{Tags: []*grpcapi.Tag{{Key: "key", Value: "value"}}}}},
-		Position: &grpcapi.Position{CommitPosition: -1, PreparePosition: -1},
+	api := orisun.NewEventStoreServer(nil, saver, getter, nil, nil, logger)
+	observation := &orisun.ConsistencyObservation{
+		Query:    &orisun.Query{Criteria: []*orisun.Criterion{{Tags: []*orisun.Tag{{Key: "key", Value: "value"}}}}},
+		Position: &orisun.Position{CommitPosition: -1, PreparePosition: -1},
 	}
-	saved, err := api.SaveEventsV2(t.Context(), &grpcapi.SaveEventsV2Request{Boundary: "test", Consistency: []*grpcapi.ConsistencyObservation{observation}, Events: []*grpcapi.EventToSave{{EventType: "Created", Data: `{"key":"value"}`}}})
+	saved, err := api.SaveEventsV2(t.Context(), &orisun.SaveEventsV2Request{Boundary: "test", Consistency: []*orisun.ConsistencyObservation{observation}, Events: []*orisun.EventToSave{{EventType: "Created", Data: `{"key":"value"}`}}})
 	require.NoError(t, err)
 	require.NotEmpty(t, saved.WriteId)
-	recorded, err := api.GetWriteContext(t.Context(), &grpcapi.GetWriteContextRequest{Boundary: "test", WriteId: saved.WriteId})
+	recorded, err := api.GetWriteContext(t.Context(), &orisun.GetWriteContextRequest{Boundary: "test", WriteId: saved.WriteId})
 	require.NoError(t, err)
-	require.True(t, proto.Equal(observation, recorded.Consistency[0]))
-	rows, err := api.GetEvents(t.Context(), &grpcapi.GetEventsRequest{Boundary: "test", Count: 10})
+	require.Equal(t, observation, recorded.Consistency[0])
+	rows, err := api.GetEvents(t.Context(), &orisun.GetEventsRequest{Boundary: "test", Count: 10})
 	require.NoError(t, err)
 	require.Equal(t, saved.WriteId, rows.Events[0].WriteId)
 	saver.close()

@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Removed
+
+- **Breaking:** the gRPC server, its `orisun-pg` and `orisun-sqlite` binaries, its
+  Docker images, the protobuf definitions, and the Go, Node.js, and Java clients.
+  Orisun is now a Go library: use `embedded/postgres` or `embedded/sqlite`.
+  Applications that need the server or a client stay on `0.18.0`.
+- **Breaking:** `ORISUN_NATS_PORT` and `NatsConfig.Port`. The embedded NATS server no
+  longer opens a client port for other processes.
+- **Breaking:** `InitializeNATS` and `InitializeEventStore`.
+
+### Added
+
+- `EnableOpenTelemetryMetrics` on embedded stores.
+
+### Changed
+
+- **Breaking:** clustering embedded NATS requires `ORISUN_NATS_CLUSTER_PASSWORD`, the
+  same on every node. Earlier releases ignored the cluster username and password and
+  accepted any node.
+- **Breaking:** embedded saves reject an empty batch, an event without a type, and
+  metadata that is not a JSON object. These and malformed data return
+  `CodeInvalidArgument`.
+- **Breaking:** only one store can use a SQLite directory at a time. `Start` returns
+  `CodeFailedPrecondition` for a second one.
+- `Close` on a SQLite store returns once its files are released.
+- The embedded NATS server writes to the store's logger instead of standard error.
+
+### Fixed
+
+- `Start` returns an error when PostgreSQL is unreachable, a migration fails, or a
+  NATS cluster port or route is unusable. These ended the host process.
+- The embedded NATS server no longer exits the host process on `SIGINT` or `SIGTERM`
+  before the application can close the store.
+- PostgreSQL connection settings may contain spaces, quotes, and backslashes. Such a
+  password failed to connect, and the error repeated part of it.
+- Nodes that start together on an empty PostgreSQL database no longer collide while
+  creating the schema.
+
 ## 0.18.0 - 2026-12-31
 
 ### Removed

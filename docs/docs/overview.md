@@ -7,17 +7,17 @@ slug: /
 
 Orisun is an open-source event database for decisions that must stay correct as facts change. It preserves complete event history and lets applications declare the events a command depends on. Orisun commits the resulting events only if that declared context is still current, then delivers matching committed events sequentially within each subscription.
 
-These pages describe the breaking changes after `0.13.0`: notifications use
-Core NATS hints and storage upgrades automatically
-from `0.13.0`; older storage formats are rejected. If you are reading **Next**,
-these changes are unreleased. Select **0.13.0** in the version menu when running
-that preceding release.
+Orisun runs inside your application. You import a Go package and call it
+directly; there is no server to deploy and no network API. Release `0.18.0` and
+earlier also shipped a gRPC server with client libraries. To keep using that
+server, stay on `0.18.0` and select it in the version menu; to leave it, see
+[Moving from the server](operations/moving-from-the-server.md).
 
 The mechanism behind that promise is **Command Context Consistency**: commands query the exact events they depend on, and writes succeed only if that context has not changed.
 
 It stores the event log transactionally in PostgreSQL or SQLite, and delivers committed events from backend reads with Core NATS wake-ups, including
 catch-up replay and live subscriptions. Storage, consistency checks,
-notification relays, indexes, and gRPC APIs ship as one deployable server.
+notification relays, and indexes ship as one library.
 
 ## Guarantees
 
@@ -26,10 +26,11 @@ notification relays, indexes, and gRPC APIs ship as one deployable server.
 - **Replay from durable progress.** Each subscription reads matching events from its backend cursor. Missed hints are recovered through a subscription-owned idle watchdog while NATS is healthy. Consumers persist their own checkpoints and handle at-least-once replay.
 - **Ordered subscriptions.** Each subscription delivers matching events in ascending boundary position order.
 - **Runtime boundary management.** New and imported physical boundaries are
-  durable lifecycle events, provisioned without restarting the server or
+  durable lifecycle events, provisioned without restarting the application or
   maintaining a startup boundary list.
 - **Same API on every backend.** SQLite and PostgreSQL expose the
-  identical gRPC surface, so deployments can grow without client changes.
+  same Go methods, so an application can change backends without changing its
+  event code.
 
 ## How it works
 
@@ -40,30 +41,24 @@ notification relays, indexes, and gRPC APIs ship as one deployable server.
 
 ## Quick start
 
-SQLite is the fastest local loop. Event log, admin state, indexes, projector checkpoints, and embedded JetStream run from one binary with no separate database.
+SQLite is the fastest way to start: the event log, indexes, and embedded NATS all
+run in your process, with no separate database. Follow
+[Getting Started](getting-started.md#run-with-sqlite) for a complete program.
 
-1. Download `orisun-sqlite` from [GitHub Releases](https://github.com/OrisunLabs/Orisun/releases).
-2. Start it with the [SQLite binary example](getting-started.md#run-sqlite-from-a-binary).
-3. Verify gRPC with [Verify the API](getting-started.md#verify-the-api).
-4. Define the application log with
-   [Create the application boundary](getting-started.md#create-the-application-boundary)
-   and wait for it to become active.
-5. Save an event with [Save your first event](getting-started.md#save-your-first-event).
-
-Move to PostgreSQL when you need multiple Orisun nodes or
-database-managed operations. SQLite is single-node only and requires NATS
-clustering disabled.
+Move to PostgreSQL when several processes must share one event log, or when you
+want database-managed operations. SQLite supports one process only.
 
 ## Pick your path
 
 | Goal | Read first | Then read |
 | --- | --- | --- |
 | Try Orisun locally | [Getting Started](getting-started.md) | [Tutorial](tutorial.md) |
-| Embed Orisun in a Go service | [Go Embedding](embedding/go.md) | [Storage Backends](concepts/storage-backends.md) |
+| Add Orisun to a Go service | [Go Embedding](embedding/go.md) | [Storage Backends](concepts/storage-backends.md) |
+| Move an application off the gRPC server | [Moving from the server](operations/moving-from-the-server.md) | [Go Embedding](embedding/go.md) |
 | Model a business invariant | [Command Context Consistency](concepts/command-context-consistency.md) | [Positions](concepts/positions.md) |
-| Save, query, and subscribe | [EventStore API](api/eventstore.md) | [Clients](api/clients.md) |
+| Save, query, and subscribe | [Store API](api/eventstore.md) | [Delivery Guarantees](concepts/delivery-guarantees.md) |
 | Upgrade existing storage | [Storage upgrade policy](operations/upgrading-event-envelope.md) | [Deployment](operations/deployment.md#notification-transport) |
-| Create or import boundaries | [Admin API](api/admin.md#boundary-lifecycle) | [Boundary configuration](operations/configuration.md#boundary-management) |
+| Create or attach boundaries | [Boundaries](api/admin.md#boundary-lifecycle) | [Boundary configuration](operations/configuration.md#boundary-management) |
 | Prepare production settings | [Configuration](operations/configuration.md) | [Deployment](operations/deployment.md) |
 | Debug a running node | [Troubleshooting](operations/troubleshooting.md) | [Observability](operations/observability.md) |
 
@@ -75,6 +70,6 @@ Use Orisun when:
 - stale context would make an otherwise valid command unsafe,
 - consistency depends on a subset of events, not always a fixed stream,
 - projectors need to recover from downtime without relying only on broker retention,
-- you want the event store, subscriptions, gRPC API, indexes, and telemetry in one server.
+- you want the event store, subscriptions, and indexes inside your application instead of in another service.
 
 Choose another tool when you only need transient messaging or a general-purpose queue with no durable event-log semantics. See [Comparing Orisun](comparison.md) for how Orisun differs from Kafka, EventStoreDB, PostgreSQL `LISTEN/NOTIFY`, and NATS JetStream.
