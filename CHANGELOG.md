@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Added
+
+- Rules, functions, event types, views, and reactions, which applications define by
+  saving events. Rules can check what callers save and record facts for a request,
+  event types state the form of an event, views keep rows up to date, and reactions save
+  requests that are due. `cmd/orisun-rules` converts between short text and JSON.
+- Go embedding API: `Query`, `DryRunRule`, `PreviewView`, `PreviewReaction`,
+  `WithClock`, and `NeedsRule` on events to save.
+- Errors carry a reason: `RULE_VIOLATION`, `RULE_MISSING`, `TYPE_VIOLATION`, or
+  `BOUNDARY_NOT_ACTIVE`. gRPC clients receive it as `ErrorInfo`.
+
+### Changed
+
+- **Breaking:** index definitions are events in their boundary instead of rows in a
+  metadata table. `CreateIndex` and `DropIndex` no longer adopt or remove an index that
+  Orisun did not create. Storage upgrades to PostgreSQL schema version `7` and SQLite
+  event version `12`, which earlier releases cannot open.
+- **Breaking:** every boundary starts with five rules about its index events, so the
+  first application event is not at the first position.
+- **Breaking:** the event types of definitions and indexes, such as `$RuleDefined`, are
+  reserved. Queries return them only when they name the type.
+- **Breaking:** only one process can open a SQLite directory.
+
+### Fixed
+
+- PostgreSQL: a save whose data the database refuses, such as text with `\u0000`, no
+  longer fails other saves in the same batch.
+
 ## 0.18.0 - 2026-12-31
 
 ### Removed
