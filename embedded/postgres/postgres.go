@@ -70,7 +70,12 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		return nil, err
 	}
 	js := natsRuntime.JetStream
-	database := pg.InitializePostgresDatabaseRuntime(runCtx, config.Postgres, config.Admin, js, logger)
+	database, err := pg.InitializePostgresDatabaseRuntime(runCtx, config.Postgres, config.Admin, js, logger)
+	if err != nil {
+		cancel()
+		natsRuntime.Close()
+		return nil, err
+	}
 	saveEvents := database.SaveEvents
 	getEvents := database.GetEvents
 	lockProvider := database.LockProvider

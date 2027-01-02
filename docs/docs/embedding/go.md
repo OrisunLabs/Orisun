@@ -74,11 +74,8 @@ clustering enabled.
 upgrades storage from `0.13.0` and later; see the
 [upgrade policy](../operations/upgrading-event-envelope).
 
-:::warning
-With PostgreSQL, a failure while connecting to the database or preparing its
-schema ends the whole process instead of returning an error from `Start`. Check
-that the database is reachable first if your application must survive that.
-:::
+If `Start` returns an error, it releases its connections and ports, and you can
+call it again. It does not retry an unreachable database itself.
 
 ## Shutdown
 

@@ -36,7 +36,6 @@ func RunDbScripts(db *sql.DB, boundary string, schema string, ctx context.Contex
 
 	// Initialize boundary-specific tables by calling the PostgreSQL functions
 	if err := initializeBoundaryTables(db, boundary, schema, ctx); err != nil {
-		fmt.Printf("Error: %v", err)
 		return fmt.Errorf("failed to initialize tables for boundary %s: %w", boundary, err)
 	}
 

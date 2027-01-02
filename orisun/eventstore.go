@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
-	c "github.com/OrisunLabs/Orisun/config"
 
 	"runtime/debug"
 	"time"
@@ -540,34 +539,6 @@ func validateSaveEventsV2Request(req *SaveEventsV2Request) error {
 		return statuscode.New(statuscode.InvalidArgument, "Invalid request: no events provided")
 	}
 	return nil
-}
-
-func InitializeEventStore(
-	ctx context.Context,
-	config c.AppConfig,
-	saveEvents EventsSaver,
-	getEvents EventsRetriever,
-	lockProvider LockProvider,
-	indexManager BoundaryIndexManager,
-	js jetstream.JetStream,
-	logger logging.Logger) *EventStore {
-
-	logger.Info("Initializing EventStore")
-	eventStore := NewEventStoreServer(
-		js,
-		saveEvents,
-		getEvents,
-		lockProvider,
-		indexManager,
-		logger,
-	)
-	if err := eventStore.EnsureBoundary(ctx, config.Admin.Boundary); err != nil {
-		logger.Fatalf("failed to validate admin boundary %s: %v", config.Admin.Boundary, err)
-	}
-	eventStore.subscriptionIdleThreshold = config.SubscriptionIdleThreshold
-	logger.Info("EventStore initialized")
-
-	return eventStore
 }
 
 type Backoff struct {

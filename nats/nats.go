@@ -14,14 +14,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-func InitializeNATS(ctx context.Context, config c.NatsConfig, logger l.Logger) (jetstream.JetStream, *natsgo.Conn, *server.Server) {
-	runtime, err := Start(ctx, config, logger)
-	if err != nil {
-		logger.Fatalf("Failed to initialize NATS: %v", err)
-	}
-	return runtime.JetStream, runtime.Conn, runtime.Server
-}
-
 type Runtime struct {
 	JetStream jetstream.JetStream
 	Conn      *natsgo.Conn
@@ -143,7 +135,10 @@ func Start(ctx context.Context, config c.NatsConfig, logger l.Logger, runtimeOpt
 		return &Runtime{JetStream: js, Conn: nc, ownsConn: true}, nil
 	}
 
-	natsOptions := createNATSOptions(config, logger)
+	natsOptions, err := createNATSOptions(config, logger)
+	if err != nil {
+		return nil, err
+	}
 	natsServer, err := startNATSServer(natsOptions, natsStartupTimeout(config.Cluster.Timeout), logger)
 	if err != nil {
 		return nil, err
@@ -169,7 +164,7 @@ func Start(ctx context.Context, config c.NatsConfig, logger l.Logger, runtimeOpt
 	return &Runtime{JetStream: js, Conn: nc, Server: natsServer, ownsConn: true}, nil
 }
 
-func createNATSOptions(config c.NatsConfig, logger l.Logger) server.Options {
+func createNATSOptions(config c.NatsConfig, logger l.Logger) (server.Options, error) {
 	options := server.Options{
 		ServerName: config.ServerName,
 		Port:       config.Port,
@@ -184,7 +179,11 @@ func createNATSOptions(config c.NatsConfig, logger l.Logger) server.Options {
 			Host: config.Cluster.Host,
 			Port: config.Cluster.Port,
 		}
-		options.Routes = convertToURLSlice(config.Cluster.GetRoutes(), logger)
+		routes, err := parseRoutes(config.Cluster.GetRoutes())
+		if err != nil {
+			return server.Options{}, err
+		}
+		options.Routes = routes
 		logger.Info("Nats cluster is enabled, running in clustered mode")
 		logger.Info(
 			"Cluster configuration: Name=%v, Host=%v, Port=%v, Routes=%v",
@@ -197,7 +196,7 @@ func createNATSOptions(config c.NatsConfig, logger l.Logger) server.Options {
 		logger.Info("Nats cluster is disabled, running in standalone mode")
 	}
 
-	return options
+	return options, nil
 }
 
 func startNATSServer(options server.Options, timeout time.Duration, logger l.Logger) (*server.Server, error) {
@@ -284,15 +283,15 @@ func waitForJetStream(ctx context.Context, js jetstream.JetStream, logger l.Logg
 	}
 }
 
-func convertToURLSlice(routes []string, logger l.Logger) []*url.URL {
-	var urls []*url.URL
-	for _, route := range routes {
+func parseRoutes(routes []string) ([]*url.URL, error) {
+	urls := make([]*url.URL, 0, len(routes))
+	for i, route := range routes {
 		u, err := url.Parse(route)
 		if err != nil {
-			logger.Fatalf("Warning: invalid route URL %q: %v", route, err)
-			continue
+			// The parse error quotes the route, which may carry credentials.
+			return nil, fmt.Errorf("NATS cluster route %d is not a valid URL", i+1)
 		}
 		urls = append(urls, u)
 	}
-	return urls
+	return urls, nil
 }

@@ -7,7 +7,7 @@ Start with the symptom table, then use the focused sections below.
 
 | Symptom | Check |
 | --- | --- |
-| The process exits during startup | Look for a `FATAL` log line. The PostgreSQL backend ends the process when it cannot connect or prepare its schema. |
+| `Start` fails with a PostgreSQL error | The error says whether connecting, creating the schema, or a migration failed. Check the address and credentials, and that the user may create schemas. |
 | `Start` fails with a NATS error | Another store already uses `ORISUN_NATS_PORT`, or the other cluster members are not running. |
 | `CodeAlreadyExists` from a save | Expected conflict: read the context again and retry only if the command is still valid. |
 | `CodeAlreadyExists` from `SubscribeToEvents` | Another subscription holds that subscriber name. After a crash, it is released within 15 seconds. |
