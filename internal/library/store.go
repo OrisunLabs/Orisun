@@ -98,7 +98,7 @@ func (s *store) begin() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closing {
-		return statuscode.New(statuscode.Unavailable, "the store is closed")
+		return errClosed
 	}
 	s.calls.Add(1)
 	return nil

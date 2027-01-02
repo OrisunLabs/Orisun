@@ -111,6 +111,36 @@ function run(script, dir) {
   return { child, exited: new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal, output }))) };
 }
 
+test('closing ends a loop that is busy with an event', async (t) => {
+  const store = await openStore(t);
+  await store.append({ boundary: 'orders', events: [placed('1'), placed('2')] });
+  let handled = 0;
+  for await (const _ of store.subscribe({ boundary: 'orders', name: 'projector', after: BEGINNING })) {
+    handled++;
+    await store.close();
+  }
+  assert.equal(handled, 1);
+});
+
+test('a directory belongs to one store until it closes', async (t) => {
+  const dir = tempDir(t);
+  const inUse = { code: 'FAILED_PRECONDITION', message: /already in use/ };
+  const openElsewhere = () => run(`
+    require('.').open({ dir: process.argv[1], logLevel: 'error' })
+      .then((store) => store.close())
+      .then(() => console.log('opened'), (error) => console.log(error.code));`, dir).exited;
+
+  let store = await openStore(t, dir);
+  await assert.rejects(open({ dir, logLevel: 'error' }), inUse);
+  assert.equal((await openElsewhere()).output, 'FAILED_PRECONDITION\n');
+  await store.append({ boundary: 'orders', events: [placed('1')] }); // The refused stores did no harm.
+
+  await store.close();
+  assert.equal((await openElsewhere()).output, 'opened\n');
+  store = await openStore(t, dir);
+  assert.equal((await store.read({ boundary: 'orders' })).length, 1);
+});
+
 test('the application handles its own signals', async (t) => {
   const { child, exited } = run(`
     const { open } = require('.');

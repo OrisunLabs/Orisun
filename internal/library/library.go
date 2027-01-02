@@ -25,6 +25,8 @@ func New() *Library {
 	return &Library{stores: make(map[uint64]*store)}
 }
 
+var errClosed = statuscode.New(statuscode.Unavailable, "the store is closed")
+
 type request struct {
 	Store  uint64          `json:"store"`
 	Method string          `json:"method"`
@@ -74,10 +76,20 @@ func (l *Library) dispatch(payload []byte) (result any, err error) {
 		return nil, l.close(req.Store)
 	}
 	s, err := l.store(req.Store)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		result, err = s.dispatch(req.Method, req.Params)
 	}
-	return s.dispatch(req.Method, req.Params)
+	if err == errClosed {
+		// Closing ended the store's subscriptions. A host that was busy with an
+		// event meanwhile must see the same end as one that was waiting.
+		switch req.Method {
+		case "next":
+			return nextResult{}, nil
+		case "unsubscribe":
+			return nil, nil
+		}
+	}
+	return result, err
 }
 
 func (l *Library) open(options openOptions) (any, error) {
@@ -95,9 +107,12 @@ func (l *Library) open(options openOptions) (any, error) {
 func (l *Library) store(id uint64) (*store, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if id == 0 || id > l.nextID {
+		return nil, statuscode.Errorf(statuscode.NotFound, "store %d was never opened", id)
+	}
 	s, ok := l.stores[id]
 	if !ok {
-		return nil, statuscode.New(statuscode.Unavailable, "the store is closed")
+		return nil, errClosed
 	}
 	return s, nil
 }

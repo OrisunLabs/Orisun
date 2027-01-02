@@ -41,7 +41,7 @@ func TestInvalidRequestsReturnCodes(t *testing.T) {
 		method, params, code string
 	}{
 		"unknown method":   {id, "nope", `{}`, "UNIMPLEMENTED"},
-		"unknown store":    {id + 1, "read", `{}`, "UNAVAILABLE"},
+		"unknown store":    {id + 1, "read", `{}`, "NOT_FOUND"},
 		"misspelled field": {id, "append", `{"boundary":"orders","events":[{"event_type":"A"}],"consistancy":[]}`, "INVALID_ARGUMENT"},
 		"wrong type":       {id, "read", `{"boundary":7}`, "INVALID_ARGUMENT"},
 		"no directory":     {0, "open", `{}`, "INVALID_ARGUMENT"},
@@ -75,4 +75,10 @@ func TestCloseEndsWaitingCallsAndRejectsLaterOnes(t *testing.T) {
 	require.Nil(t, got.Error)
 	require.JSONEq(t, `{"event":null}`, string(got.Result))
 	require.Equal(t, "UNAVAILABLE", send(t, l, id, "read", `{"boundary":"orders"}`).Error.Code)
+
+	// A host that was not waiting sees the same end.
+	got = send(t, l, id, "next", `{"subscription":1}`)
+	require.Nil(t, got.Error)
+	require.JSONEq(t, `{"event":null}`, string(got.Result))
+	require.Nil(t, send(t, l, id, "unsubscribe", `{"subscription":1}`).Error)
 }

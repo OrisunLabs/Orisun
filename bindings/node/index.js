@@ -104,9 +104,7 @@ class Store {
         yield fromEvent(event);
       }
     } finally {
-      await request(this.#id, 'unsubscribe', subscription).catch((error) => {
-        if (error.code !== 'UNAVAILABLE') throw error; // Closing the store already did it.
-      });
+      await request(this.#id, 'unsubscribe', subscription);
     }
   }
 
