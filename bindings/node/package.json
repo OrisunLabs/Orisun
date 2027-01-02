@@ -1,8 +1,8 @@
 {
-  "name": "@orisun/embedded-proof",
+  "name": "@orisun/embedded",
   "version": "0.0.0",
   "private": true,
-  "description": "Proof that Orisun can be embedded in Node.js",
+  "description": "Orisun event store, embedded in Node.js",
   "main": "index.js",
   "types": "index.d.ts",
   "engines": { "node": ">=22" },
