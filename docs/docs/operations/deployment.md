@@ -19,7 +19,8 @@ Whatever the platform:
 SQLite is the simplest production setup. It needs no separate database.
 
 - Run exactly one process against the files. During a deployment, stop the old
-  process before the new one starts; do not let them overlap.
+  process before the new one starts. `Start` fails while another store uses the
+  directory, but it cannot detect a server from `0.18.0` or earlier.
 - Back up every `{boundary}.db` and `{boundary}_metadata.db` file, using a backup
   that is consistent across each pair.
 - Treat the admin boundary files as mandatory: they record which boundaries exist.

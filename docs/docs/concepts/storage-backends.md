@@ -56,7 +56,7 @@ fsync until checkpointing, so an OS crash or power loss can lose commits that
 callers already saw as successful. Choose `NORMAL` only when that durability
 window is acceptable for the deployment.
 
-SQLite is rejected at startup when NATS clustering is enabled. Exactly one process may open the files.
+SQLite is rejected at startup when NATS clustering is enabled. Only one store may use the directory at a time; `Start` returns an error for a second one, in the same process or another.
 
 Choose SQLite when a single active node is acceptable and simplicity matters. It is a production single-node backend, not a reduced local-development mode. For throughput, durability, and failover options such as boundary sharding, Litestream, and LiteFS, see [Scaling SQLite](../operations/deployment#scaling-sqlite).
 
