@@ -262,7 +262,7 @@ func TestEventStoreAdapterReturnsServerInfoCopy(t *testing.T) {
 			ServerCapability_SERVER_CAPABILITY_GRPC_HEALTH,
 		},
 	}
-	adapter := AdaptEventStoreWithServerInfo(nil, info)
+	adapter := AdaptEventStoreWithServerInfo(nil, info, Proposals{})
 	info.Capabilities[0] = ServerCapability_SERVER_CAPABILITY_UNSPECIFIED
 
 	response, err := adapter.GetServerInfo(t.Context(), &GetServerInfoRequest{})

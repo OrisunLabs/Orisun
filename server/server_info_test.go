@@ -33,8 +33,8 @@ func TestNewServerRuntimeInfo(t *testing.T) {
 		if _, err := uuid.Parse(info.NodeID); err != nil {
 			t.Errorf("%s node ID %q is not a UUID: %v", backend, info.NodeID, err)
 		}
-		if len(info.Capabilities) != 5 {
-			t.Errorf("%s capabilities = %v, want 5 entries", backend, info.Capabilities)
+		if len(info.Capabilities) != 7 {
+			t.Errorf("%s capabilities = %v, want 7 entries", backend, info.Capabilities)
 		}
 	}
 }

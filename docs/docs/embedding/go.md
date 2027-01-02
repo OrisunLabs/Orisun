@@ -505,14 +505,14 @@ rule := map[string]any{
 			"username":    map[string]any{"$": "event.username"},
 		}},
 	},
-	"require": map[string]any{
+	"require": []any{map[string]any{
 		"username is free": map[string]any{
 			"$not": map[string]any{"$equal": []any{
 				map[string]any{"$": "earlier.username"},
 				map[string]any{"$": "event.username"},
 			}},
 		},
-	},
+	}},
 }
 ```
 

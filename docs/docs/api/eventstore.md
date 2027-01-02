@@ -13,6 +13,10 @@ The EventStore service owns event operations:
 - `GetWriteContext`
 - `GetLatestByCriteria`
 - `CatchUpSubscribeToEvents`
+- `Query`
+- `DryRunRule`
+- `PreviewView`
+- `PreviewReaction`
 - `Ping`
 - `GetServerInfo`
 - `CreateIndex`
@@ -97,13 +101,14 @@ grpcurl -plaintext localhost:5005 orisun.EventStore/Ping
 
 ## Data model
 
-Events have three caller-supplied fields:
+Events have these caller-supplied fields:
 
 | Field | Description |
 | --- | --- |
 | `event_type` | Event type name, for example `OrderPlaced`. |
 | `data` | JSON object encoded as a string. Criteria queries match this JSON object. |
 | `metadata` | JSON object encoded as a string for tracing or non-domain metadata. Omission or JSON null becomes `{}`; arrays and scalars are rejected over gRPC. |
+| `needs_rule` | Optional. If `true`, the save is refused unless a [rule applies to the event](../concepts/rules#requests-that-need-a-rule). It is not stored. |
 
 Orisun also stores a durable `position`, `date_created`, and `write_id` on committed events.
 An event's identity within its boundary is its `position` (`commit_position`,
@@ -1197,6 +1202,118 @@ EOF
   </TabItem>
 </Tabs>
 
+## Query
+
+`Query` covers every read: pages, the latest match of each criterion, and following new
+events. It is also the only way to read the rows of a [view](../concepts/views). The server
+streams the answer, so a long read needs no paging.
+
+The official clients do not wrap this call yet. Use it with
+[generated stubs](./clients#generate-stubs-for-another-language) or `grpcurl`:
+
+```bash
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/Query <<'EOF'
+{
+  "boundary": "orders",
+  "query": {"criteria": [{"tags": [{"key": "orderId", "value": "o-1"}]}]}
+}
+EOF
+```
+
+| Request field | Meaning |
+| --- | --- |
+| `query` | Criteria to match. None selects every application event. |
+| `after_position` | Exclusive start. A descending read continues with the events before it. |
+| `direction` | `ASC` by default. |
+| `limit` | The most events or rows. `0` reads every match. |
+| `latest_per_criterion` | Only the newest match of each criterion, from one snapshot. |
+| `follow` | Keep delivering new events until the call ends. Cannot be combined with `DESC`, `limit`, or `latest_per_criterion`. |
+| `subscriber_name` | With `follow`, allow one follower with this name in the boundary at a time. |
+| `view` | Read the rows of a view instead. |
+
+Each response holds one of these:
+
+- `event` is one matching event.
+- `latest` is the result for one criterion, in request order. Its `event` is unset if nothing
+  matches.
+- `context_position` is the newest matching position, or `{-1, -1}`. It arrives after every
+  existing match. Use it with the same query as an observation of the next
+  [save](#saveeventsv2). It is left out when `limit` ended the read, or when a descending read
+  started at a position, because newer matches may then be unseen.
+- `row` and `total` answer a read of a view.
+
+With `follow`, existing events come first, then `context_position`, then new events. Delivery
+is at least once across reconnects: store the position of the last event you handled, and pass
+it as `after_position`.
+
+### Read a view
+
+This reads the 20 newest accounts of a customer, and the balance of all of them:
+
+```bash
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/Query <<'EOF'
+{
+  "boundary": "bank",
+  "query": {"criteria": [{"tags": [{"key": "customer", "value": "c-1"}]}]},
+  "limit": 20,
+  "view": {
+    "name": "accounts",
+    "order_by": [{"field": "opened_on", "descending": true}],
+    "totals": [{"sum": "balance"}]
+  }
+}
+EOF
+```
+
+`query` selects rows by their fields, and `limit` bounds them. The other request fields cannot be
+used with `view`.
+
+| Field of `view` | Meaning |
+| --- | --- |
+| `name` | The view to read. |
+| `order_by` | The order of the rows. Equal rows follow the key. |
+| `after_row` | Continue after the row with this `cursor`. `order_by` must have the same fields. |
+| `reached` | Wait until the rows include every event up to this position, such as the `log_position` of a save. |
+| `totals` | Counts, and sums of a field, over every row that `query` selects, whatever `limit` is. `by` gives one total for each value of a field. |
+
+Rows come first, then totals, then `context_position`, which is the last event that the rows
+include. Do not use it as an observation. Rows order and compare as
+[described for Go](../embedding/go#reading-a-view), with the same errors. Set a deadline when you
+use `reached`.
+
+## Try a definition
+
+Three calls show what a definition would do. They save nothing. `definition` is the data of the
+event that would define it, as JSON text:
+
+| Call | Shows |
+| --- | --- |
+| `DryRunRule` | How a [rule](../concepts/rules) would have judged the events already in the boundary |
+| `PreviewView` | The first rows of a [view](../concepts/views), and how many there are |
+| `PreviewReaction` | The first requests that a [reaction](../concepts/reactions) would save now, and how many rows are due |
+
+```bash
+grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/DryRunRule <<'EOF'
+{
+  "boundary": "users",
+  "definition": "{\"rule\":\"has-name\",\"on\":\"UserRegistered\",\"require\":[{\"name is given\":{\"$not\":{\"$equal\":[{\"$default\":[{\"$\":\"event.name\"},\"\"]},\"\"]}}}]}",
+  "limit": 10
+}
+EOF
+```
+
+- `limit` bounds the violations, rows, or requests that are returned. All are counted.
+- `missing_indexes`, for rules and views, lists the event indexes that the definition needs.
+  Create them with [`CreateIndex`](#createindex) before you save it.
+- `definitions`, from both previews, is an observation. Put it in the `consistency` of the save to
+  adopt exactly what you previewed. If a definition has changed meanwhile, the save is refused
+  with `ALREADY_EXISTS`.
+
+These calls can read the whole log, so run them on demand, not on a request path, and set a long
+deadline. If it passes, you get no partial result. The fields are explained for Go under
+[Dry-run a rule](../embedding/go#dry-run-a-rule) and
+[Preview views and reactions](../embedding/go#preview-views-and-reactions).
+
 ## Ping
 
 `Ping` is a liveness check that takes no arguments:
@@ -1290,8 +1407,10 @@ The response contains:
 | `capabilities` | Typed features supported by the connected server. |
 
 Capabilities currently report Command Context Consistency, catch-up
-subscriptions, index management, the boundary catalog, and standard gRPC
-health. Clients should check for the capability they need instead of inferring
+subscriptions, index management, the boundary catalog, standard gRPC
+health, [`Query`](#query), and definitions. The last one,
+`SERVER_CAPABILITY_DEFINITIONS`, covers rules, functions, event types, views, and
+reactions, the calls to [try them](#try-a-definition), and `needs_rule`. Clients should check for the capability they need instead of inferring
 support from the version string.
 
 ## CreateIndex
@@ -1525,5 +1644,5 @@ The EventStore protobuf source lives at [`proto/eventstore.proto`](https://githu
 | --- | --- |
 | `INVALID_ARGUMENT` | The request is malformed, uses invalid JSON, or references invalid index fields. |
 | `ALREADY_EXISTS` | One or more observations changed during `SaveEventsV2`; re-query and retry if still valid. |
-| `FAILED_PRECONDITION` | A [rule](../concepts/rules) refuses an event, or only rules may save its type (reason `RULE_VIOLATION`), an index could not be built, or the boundary is not active. |
+| `FAILED_PRECONDITION` | A [rule](../concepts/rules) refuses an event, or only rules may save its type (reason `RULE_VIOLATION`), no rule applies to an event with `needs_rule` (reason `RULE_MISSING`), an index could not be built, or the boundary is not active. |
 | `INTERNAL` | Storage, publishing, or unexpected server failure. |

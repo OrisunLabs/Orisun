@@ -323,7 +323,13 @@ times; a missing one refuses the save.
 
 Orisun cannot tell a request from any other event. If a boundary lacks the rule for
 `Enroll`, it stores the request, and nobody gets enrolled. To have the save refused
-instead, set `NeedsRule` when you [embed Orisun in Go](../embedding/go):
+instead, set `needs_rule` on the event in [`SaveEventsV2`](../api/eventstore#saveeventsv2):
+
+```json
+{"event_type": "Enroll", "data": "{\"course\":\"go\",\"student\":\"ada\"}", "needs_rule": true}
+```
+
+When you [embed Orisun in Go](../embedding/go), it is `NeedsRule`:
 
 ```go
 _, err := store.SaveEventsV2(ctx, []orisun.EventWithMapTags{{
@@ -334,8 +340,12 @@ _, err := store.SaveEventsV2(ctx, []orisun.EventWithMapTags{{
 ```
 
 The error has the code `FAILED_PRECONDITION` and the reason `RULE_MISSING`. A rule whose
-`when` is false, or whose `each` list is empty, does not count. The gRPC API does not
-have this option.
+`when` is false, or whose `each` list is empty, does not count.
+
+:::warning Check the server first
+Servers before v0.19.0 ignore `needs_rule` and store the request. Make sure that
+[`GetServerInfo`](../api/eventstore#getserverinfo) reports `SERVER_CAPABILITY_DEFINITIONS`.
+:::
 
 ## Safe retries
 
@@ -434,8 +444,8 @@ lookups, and requests that depend on an earlier save in the same group. If a
 PostgreSQL index has a [condition](./indexing#partial-index), put the condition on the event
 type. An index with a condition on another looked-up field may not be used.
 
-Go applications can test a rule against existing events and list the indexes it
-lacks with [`DryRunRule`](../embedding/go#dry-run-a-rule).
+Test a rule against existing events, and list the indexes it lacks, with `DryRunRule` over
+[gRPC](../api/eventstore#try-a-definition) or [in Go](../embedding/go#dry-run-a-rule).
 
 ## What a rule cannot do
 

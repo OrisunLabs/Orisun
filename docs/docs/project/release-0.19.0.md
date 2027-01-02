@@ -28,17 +28,22 @@ Definitions stay in your log, so their
 [format](https://orisunlabs.github.io/Orisun/docs/concepts/definition-format) keeps its meaning
 from this version on.
 
-Also new for Go applications that embed Orisun:
+Also new, over gRPC and for Go applications that embed Orisun:
 
 - `Query` covers paged reads, the latest event for each criterion, following new events,
   and reading views.
 - `DryRunRule` judges a boundary's history by a rule before you enable it, and lists the
   indexes it needs. `PreviewView` and `PreviewReaction` show what a definition would do.
-- `NeedsRule` on an event refuses the save unless a rule applies to it.
-- `WithClock` supplies the time that Orisun gives to events.
+- `needs_rule` on an event refuses the save unless a rule applies to it. In Go, it is
+  `NeedsRule`.
 
-The gRPC API has no new methods. Any client can save definitions, and rules apply to
-every client. Reading views, dry runs, previews, and `NeedsRule` are only available in Go.
+`GetServerInfo` reports `SERVER_CAPABILITY_QUERY` and `SERVER_CAPABILITY_DEFINITIONS` if a server
+has them. Check before you rely on `needs_rule`, because earlier servers ignore it. The official
+clients do not wrap the new calls yet; use generated stubs until they do. See the
+[EventStore API](https://orisunlabs.github.io/Orisun/docs/api/eventstore#query).
+
+Applications that embed Orisun can also supply the time that it gives to events, with
+`WithClock`.
 
 Fixed on PostgreSQL: a save whose data the database refuses, such as text with the escape
 `\u0000`, no longer fails other saves in the same batch.
@@ -63,7 +68,7 @@ Fixed on PostgreSQL: a save whose data the database refuses, such as text with t
 - Index the fields that a rule looks up first. Rules run while the boundary's write lock
   is held.
 - If a boundary lacks the rule for a request, the request is stored and nothing else
-  happens. Go callers can set `NeedsRule` to have it refused.
+  happens. Set `needs_rule` to have it refused.
 
 ## Upgrade
 

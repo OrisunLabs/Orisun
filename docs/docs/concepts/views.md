@@ -8,8 +8,8 @@ every account with its balance. You save a definition, and Orisun builds the row
 the whole history, then keeps them up to date. There is no projector to run and no
 checkpoint to store.
 
-Any client can define a view. For now, only Go applications that
-[embed Orisun](../embedding/go#reading-a-view) can read one.
+Any client can define a view, and read it with `Query` over [gRPC](../api/eventstore#read-a-view)
+or [in Go](../embedding/go#reading-a-view).
 
 ## Define a view
 
@@ -77,7 +77,7 @@ The text becomes the data of a `$ViewDefined` event:
 
 - Save `$ViewDefined` with the same name to replace a view.
 - Save `$ViewRetired` with `{"view": "accounts"}` to remove it.
-- [Preview](../embedding/go#preview-views-and-reactions) a view to see its rows, and the
+- [Preview](../api/eventstore#try-a-definition) a view to see its rows, and the
   event indexes it lacks, before you save it.
 - A definition that cannot work is refused when you save it, for example if it reads a
   field that an [event type](./event-types) does not have.
@@ -147,7 +147,7 @@ the view can scan the boundary's history once for every event.
 
 Saves never wait for views. Events that save successfully reach the rows shortly
 afterwards, in order, and each one is applied exactly once. A reader that needs its own
-write can [wait for it](../embedding/go#reading-a-view).
+write can [wait for it](../api/eventstore#read-a-view).
 
 When you save a definition, Orisun builds its rows beside those of the earlier one.
 Readers see the earlier rows until the new ones are complete. Then `$ViewReady` is saved

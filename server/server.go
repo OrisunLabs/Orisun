@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"github.com/OrisunLabs/Orisun/admin"
 	boundaryprovisioning "github.com/OrisunLabs/Orisun/admin/slices/boundary_provisioning"
@@ -18,6 +19,7 @@ import (
 	nats2 "github.com/OrisunLabs/Orisun/nats"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/orisun/grpcapi"
+	"github.com/OrisunLabs/Orisun/rules"
 	"github.com/OrisunLabs/Orisun/views"
 	"github.com/goccy/go-json"
 	"github.com/google/uuid"
@@ -84,6 +86,7 @@ type Backend struct {
 	BootstrapBoundary *boundarymodel.Definition
 	Indexes           indexing.Physical
 	Views             views.Storage
+	DryRunRule        rules.DryRunner
 }
 
 type BackendInitializer func(context.Context, c.AppConfig, jetstream.JetStream, l.Logger) (Backend, error)
@@ -299,6 +302,8 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 	}
 	provisionedBoundariesMu.Unlock()
 
+	previewer := views.NewPreviewer(backend.Views, backend.GetEvents, eventStore.RequireBoundaryActive)
+
 	// Start gRPC server
 	startGRPCServer(
 		ctx,
@@ -307,6 +312,7 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 		backend.AdminDB,
 		backend.SaveEvents,
 		backend.GetEvents,
+		grpcapi.Proposals{DryRunRule: backend.DryRunRule, PreviewView: previewer.View, PreviewReaction: previewer.Reaction},
 		natsRuntime.HealthCheck,
 		AppLogger,
 	)
@@ -388,6 +394,10 @@ func streamErrorInterceptor(logger l.Logger) grpc.StreamServerInterceptor {
 		handler grpc.StreamHandler) error {
 		err := handler(srv, ss)
 		if err != nil {
+			// Streams that follow the log end when the client leaves.
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return status.FromContextError(err).Err()
+			}
 			logger.Errorf("Error in streaming RPC %s: %v", info.FullMethod, err)
 			if _, ok := status.FromError(err); ok {
 				return err
@@ -500,6 +510,7 @@ func startGRPCServer(
 	adminDB common.DB,
 	boundarySaver orisun.EventsSaver,
 	boundaryReader orisun.EventsRetriever,
+	proposals grpcapi.Proposals,
 	natsHealthCheck func(context.Context) error,
 	logger l.Logger,
 ) {
@@ -585,7 +596,7 @@ func startGRPCServer(
 	grpcServer := grpc.NewServer(serverOpts...)
 	grpcapi.RegisterEventStoreServer(
 		grpcServer,
-		grpcapi.AdaptEventStoreWithServerInfo(eventStore, newServerRuntimeInfo(config)),
+		grpcapi.AdaptEventStoreWithServerInfo(eventStore, newServerRuntimeInfo(config), proposals),
 	)
 	healthServer := newGRPCHealthServer()
 	healthpb.RegisterHealthServer(grpcServer, healthServer)
@@ -674,6 +685,8 @@ func newServerRuntimeInfo(config c.AppConfig) grpcapi.ServerRuntimeInfo {
 			grpcapi.ServerCapability_SERVER_CAPABILITY_INDEX_MANAGEMENT,
 			grpcapi.ServerCapability_SERVER_CAPABILITY_BOUNDARY_CATALOG,
 			grpcapi.ServerCapability_SERVER_CAPABILITY_GRPC_HEALTH,
+			grpcapi.ServerCapability_SERVER_CAPABILITY_QUERY,
+			grpcapi.ServerCapability_SERVER_CAPABILITY_DEFINITIONS,
 		},
 	}
 }

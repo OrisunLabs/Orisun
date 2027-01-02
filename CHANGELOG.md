@@ -8,8 +8,10 @@
   saving events. Rules can check what callers save and record facts for a request,
   event types state the form of an event, views keep rows up to date, and reactions save
   requests that are due. `cmd/orisun-rules` converts between short text and JSON.
-- Go embedding API: `Query`, `DryRunRule`, `PreviewView`, `PreviewReaction`,
-  `WithClock`, and `NeedsRule` on events to save.
+- gRPC and Go embedding APIs: `Query`, which also reads views, `DryRunRule`, `PreviewView`,
+  `PreviewReaction`, and `needs_rule` on events to save. `GetServerInfo` reports them as
+  `SERVER_CAPABILITY_QUERY` and `SERVER_CAPABILITY_DEFINITIONS`.
+- Go embedding API: `WithClock`.
 - Errors carry a reason: `RULE_VIOLATION`, `RULE_MISSING`, `TYPE_VIOLATION`, or
   `BOUNDARY_NOT_ACTIVE`. gRPC clients receive it as `ErrorInfo`.
 
@@ -27,6 +29,8 @@
 
 ### Fixed
 
+- gRPC streams that end because of a deadline or cancellation report `DEADLINE_EXCEEDED` or
+  `CANCELLED` instead of `INTERNAL`.
 - PostgreSQL: a save whose data the database refuses, such as text with `\u0000`, no
   longer fails other saves in the same batch.
 

@@ -199,6 +199,6 @@ comes next.
 
 ## Preview
 
-Go applications that embed Orisun can see what a reaction would do before it does it:
-which requests it would save now, and how many. See
-[Preview views and reactions](../embedding/go#preview-views-and-reactions).
+You can see what a reaction would do before it does it: which requests it would save now, and
+how many. Call `PreviewReaction` over [gRPC](../api/eventstore#try-a-definition) or
+[in Go](../embedding/go#preview-views-and-reactions).
