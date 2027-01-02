@@ -33,7 +33,7 @@ func TestEmbeddedDryRunThenEnableRule(t *testing.T) {
 	rule := map[string]any{
 		"rule": "username-registered-once", "on": "UserRegistered",
 		"find":    map[string]any{"username": []any{map[string]any{"__eventType": "UserRegistered", "username": map[string]any{"$": "event.username"}}}},
-		"require": map[string]any{"username is free": map[string]any{"$not": map[string]any{"$equal": []any{map[string]any{"$": "username.__eventType"}, "UserRegistered"}}}},
+		"require": []any{map[string]any{"username is free": map[string]any{"$not": map[string]any{"$equal": []any{map[string]any{"$": "username.__eventType"}, "UserRegistered"}}}}},
 	}
 	definition, err := json.Marshal(rule)
 	require.NoError(t, err)
@@ -50,6 +50,8 @@ func TestEmbeddedDryRunThenEnableRule(t *testing.T) {
 		_, err := store.SaveEventsV2(ctx, []orisun.EventWithMapTags{{EventType: eventType, Data: data}}, "users", nil)
 		return err
 	}
+	_, err = store.SaveEventsV2(ctx, []orisun.EventWithMapTags{{EventType: "UserRegistered", Data: map[string]any{}, NeedsRule: true}}, "users", nil)
+	require.ErrorContains(t, err, "UserRegistered needs a rule")
 	ada := map[string]any{"username": "ada"}
 	require.NoError(t, save("UserRegistered", ada))
 	require.NoError(t, save("UserRegistered", ada))
@@ -104,8 +106,8 @@ func TestEmbeddedApplicationInRules(t *testing.T) {
 	for _, rule := range []string{
 		`{"rule":"open","on":"Open","id":"account","record":[{"__eventType":"Opened","account":{"$":"event.account"},"balance":{"$":"event.balance"}}]}`,
 		`{"rule":"transfer","on":"Transfer","find":{` + account("from") + `,` + account("to") + `},
-		  "require":{"amount is positive":{"$less_than":[0,{"$":"event.amount"}]},"accounts differ":{"$not":{"$equal":[{"$":"event.from"},{"$":"event.to"}]}},
-		    "enough money":{"$at_most":[{"$":"event.amount"},{"$":"from.balance"}]}},
+		  "require":[{"amount is positive":{"$less_than":[0,{"$":"event.amount"}]}},{"accounts differ":{"$not":{"$equal":[{"$":"event.from"},{"$":"event.to"}]}}},
+		    {"enough money":{"$at_most":[{"$":"event.amount"},{"$":"from.balance"}]}}],
 		  "record":[{"__eventType":"Debited","account":{"$":"event.from"},"balance":{"$subtract":[{"$":"from.balance"},{"$":"event.amount"}]}},
 		    {"__eventType":"Credited","account":{"$":"event.to"},"balance":{"$add":[{"$":"to.balance"},{"$":"event.amount"}]}}]}`,
 	} {

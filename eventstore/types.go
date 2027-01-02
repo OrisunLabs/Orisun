@@ -124,6 +124,10 @@ type EventToAppend struct {
 	EventType string `json:"event_type"`
 	Data      string `json:"data"`
 	Metadata  string `json:"metadata"`
+	// NeedsRule refuses the append unless a rule applies to the event. Set it on
+	// requests: without their rules, they would be stored and nothing would
+	// answer them. It is not stored.
+	NeedsRule bool `json:"needs_rule,omitempty"`
 }
 
 // AppendRequest describes one atomic append and its consistency condition.

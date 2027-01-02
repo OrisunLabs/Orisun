@@ -25,7 +25,7 @@ func TestIndexNeeds(t *testing.T) {
 		{"several criteria", `{"x":{"$":"event.x"}},{"__eventType":"A"},{"y":{"$":"event.x"}}`, []string{"x|x", "y|y"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rule, err := Parse(`{"rule":"r","on":"A","find":{"l":[` + tc.criteria + `]},"require":{"allowed":{"$equal":[{"$":"l.a"},1]}}}`)
+			rule, err := Parse(`{"rule":"r","on":"A","find":{"l":[` + tc.criteria + `]},"require":[{"allowed":{"$equal":[{"$":"l.a"},1]}}]}`)
 			require.NoError(t, err)
 			var got []string
 			for _, need := range rule.IndexNeeds() {

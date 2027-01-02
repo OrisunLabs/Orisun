@@ -16,12 +16,13 @@ type preparedEventRow struct {
 	metadata  string
 	data      string
 	err       error
+	needsRule bool
 	// ruleChange is set only for a readable rule event.
 	ruleChange *rules.Change
 }
 
 func prepareEventRow(event eventstore.PreparedEvent) preparedEventRow {
-	row := preparedEventRow{eventType: event.EventType, data: event.DataJSON}
+	row := preparedEventRow{eventType: event.EventType, data: event.DataJSON, needsRule: event.NeedsRule}
 	row.metadata, row.err = compactMetadata(event.MetadataJSON)
 	if row.err == nil {
 		row.err = rules.ValidateMetadata(row.metadata)

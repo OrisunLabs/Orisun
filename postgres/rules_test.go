@@ -20,7 +20,7 @@ import (
 const usernameRule = `{"rule":"username-registered-once","on":"UserRegistered",
  "find":{"found":[{"__eventType":"UserRegistered","username":{"$":"event.username"}},
    {"__eventType":"UserDeregistered","username":{"$":"event.username"}}]},
- "require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"UserRegistered"]}}}}`
+ "require":[{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"UserRegistered"]}}}]}`
 
 const retireUsernameRule = `{"rule":"username-registered-once"}`
 
@@ -138,20 +138,20 @@ func (l memoryLog) find(criteria []orisun.ReadCriterion) (*rules.FoundEvent, err
 func TestPostgresRulesMatchSerialModel(t *testing.T) {
 	_, saver, _ := newExecutionTest(t)
 	definitions := []string{
-		`{"rule":"once","on":"A","find":{"found":[{"__eventType":"A","x":{"$":"event.x"}},{"__eventType":"B","x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"A"]}}}}`,
-		`{"rule":"after","on":"B","find":{"found":[{"__eventType":"A","x":{"$":"event.x"}},{"__eventType":"B","x":{"$":"event.x"}}]},"require":{"allowed":{"$equal":[{"$":"found.__eventType"},"A"]}}}`,
-		`{"rule":"any","on":"C","find":{"found":[{"x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.y"},{"$":"event.y"}]},{"$equal":[{"$":"found.y"},"1"]}]}}}}`,
-		`{"rule":"cross","on":"C","find":{"found":[{"x":{"$":"event.x"}},{"y":{"$":"event.x"}}]},"require":{"allowed":{"$any":[{"$equal":[{"$":"found.x"},{"$":"event.y"}]},{"$equal":[{"$":"found.__eventType"},"A"]}]}}}`,
+		`{"rule":"once","on":"A","find":{"found":[{"__eventType":"A","x":{"$":"event.x"}},{"__eventType":"B","x":{"$":"event.x"}}]},"require":[{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"A"]}}}]}`,
+		`{"rule":"after","on":"B","find":{"found":[{"__eventType":"A","x":{"$":"event.x"}},{"__eventType":"B","x":{"$":"event.x"}}]},"require":[{"allowed":{"$equal":[{"$":"found.__eventType"},"A"]}}]}`,
+		`{"rule":"any","on":"C","find":{"found":[{"x":{"$":"event.x"}}]},"require":[{"allowed":{"$not":{"$any":[{"$equal":[{"$":"found.y"},{"$":"event.y"}]},{"$equal":[{"$":"found.y"},"1"]}]}}}]}`,
+		`{"rule":"cross","on":"C","find":{"found":[{"x":{"$":"event.x"}},{"y":{"$":"event.x"}}]},"require":[{"allowed":{"$any":[{"$equal":[{"$":"found.x"},{"$":"event.y"}]},{"$equal":[{"$":"found.__eventType"},"A"]}]}}]}`,
 		// Rule events carry an "on" field, but only the second rule names their type.
-		`{"rule":"unnamed","on":"A","find":{"found":[{"on":"B"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.on"},"B"]}}}}`,
-		`{"rule":"named","on":"D","find":{"found":[{"__eventType":"$RuleDefined","on":"B"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.on"},"B"]}}}}`,
+		`{"rule":"unnamed","on":"A","find":{"found":[{"on":"B"}]},"require":[{"allowed":{"$not":{"$equal":[{"$":"found.on"},"B"]}}}]}`,
+		`{"rule":"named","on":"D","find":{"found":[{"__eventType":"$RuleDefined","on":"B"}]},"require":[{"allowed":{"$not":{"$equal":[{"$":"found.on"},"B"]}}}]}`,
 		// Limits, and a function that can be missing or change.
-		`{"rule":"limits","on":"D","find":{"found":[{"__eventType":"A","n":{"$at_most":{"$default":[{"$":"event.n"},8]}}},{"__eventType":"C","y":{"$":"event.y"},"n":{"$at_least":5}}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.n"},9]}}}}`,
-		`{"rule":"calls","on":"B","let":{"limit":{"$call":["limit",{"$default":[{"$":"event.n"},1]}]}},"find":{"found":[{"__eventType":"D","n":{"$at_most":{"$":"limit"}}}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.n"},{"$":"event.n"}]}}}}`,
+		`{"rule":"limits","on":"D","find":{"found":[{"__eventType":"A","n":{"$at_most":{"$default":[{"$":"event.n"},8]}}},{"__eventType":"C","y":{"$":"event.y"},"n":{"$at_least":5}}]},"require":[{"allowed":{"$not":{"$equal":[{"$":"found.n"},9]}}}]}`,
+		`{"rule":"calls","on":"B","let":{"limit":{"$call":["limit",{"$default":[{"$":"event.n"},1]}]}},"find":{"found":[{"__eventType":"D","n":{"$at_most":{"$":"limit"}}}]},"require":[{"allowed":{"$not":{"$equal":[{"$":"found.n"},{"$":"event.n"}]}}}]}`,
 		// Reads within a field, whose repeated fields JSONB drops as well.
-		`{"rule":"nested","on":"D","find":{"found":[{"__eventType":"D","x":{"$":"event.x"}}]},"require":{"allowed":{"$not":{"$equal":[{"$default":[{"$":"found.o.a"},{"$":"event.n"}]},{"$sum":"event.o.b.c"}]}}}}`,
+		`{"rule":"nested","on":"D","find":{"found":[{"__eventType":"D","x":{"$":"event.x"}}]},"require":[{"allowed":{"$not":{"$equal":[{"$default":[{"$":"found.o.a"},{"$":"event.n"}]},{"$sum":"event.o.b.c"}]}}}]}`,
 		// Replaces an earlier rule of the same name.
-		`{"rule":"once","on":"B","find":{"found":[{"y":{"$":"event.y"}}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"C"]}}}}`,
+		`{"rule":"once","on":"B","find":{"found":[{"y":{"$":"event.y"}}]},"require":[{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"C"]}}}]}`,
 	}
 	functions := []string{
 		`{"function":"limit","of":["n"],"is":{"$add":[{"$":"n"},1]}}`, `{"function":"limit","of":["n"],"is":{"$multiply":[{"$":"n"},2]}}`,
@@ -442,6 +442,11 @@ func TestPostgresSystemEvents(t *testing.T) {
 	storagecontract.SystemEvents(t, saver, getter, "test_boundary")
 }
 
+func TestPostgresNeedsRule(t *testing.T) {
+	_, saver, getter := newExecutionTest(t)
+	storagecontract.NeedsRule(t, saver, getter, "test_boundary")
+}
+
 func TestPostgresSystemEventsWithinSave(t *testing.T) {
 	_, saver, _ := newExecutionTest(t)
 	storagecontract.SystemEventsWithinSave(t, saver, "test_boundary")
@@ -459,7 +464,7 @@ func TestPostgresRulesReadPendingEventsAsStored(t *testing.T) {
 	_, saver, _ := newExecutionTest(t)
 	require.NoError(t, saver.saveRuleTest(t, ruleTestEvent(rules.DefinedEventType, `{"rule":"r","on":"Ask",
 		"find":{"state":[{"__eventType":"State","key":{"$":"event.key"}}]},
-		"require":{"field":{"$equal":[{"$":"state.n.a"},3]},"items":{"$equal":[{"$sum":"state.list.b"},4]}}}`)))
+		"require":[{"field":{"$equal":[{"$":"state.n.a"},3]}},{"items":{"$equal":[{"$sum":"state.list.b"},4]}}]}`)))
 	for i, fields := range []string{
 		`"n":{"a":1,"a":3},"list":[{"b":4}]`, `"n":{"a":3e0},"list":[{"b":4}]`,
 		`"n":{"a":3},"list":[{"b":1},{"b":1,"b":3}]`, `"n":{"a":3},"list":[{"b":4e0}]`,

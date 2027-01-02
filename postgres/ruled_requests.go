@@ -16,7 +16,7 @@ import (
 
 func (a activeRules) applyTo(request preparedPostgresSave) bool {
 	for _, event := range request.events {
-		if a.set.Applies(event.EventType) {
+		if event.NeedsRule || a.set.Applies(event.EventType) {
 			return true
 		}
 	}
@@ -48,7 +48,7 @@ type ruledWrite struct {
 }
 
 // executeRuledRequests runs one transaction for requests of which rules apply to
-// at least one. It reports rulesChanged, having written nothing, when active is
+// at least one, or have to. It reports rulesChanged, having written nothing, when active is
 // not the boundary's current rules.
 func (s *PostgresSaveEvents) executeRuledRequests(
 	ctx context.Context,
@@ -105,7 +105,7 @@ func (s *PostgresSaveEvents) executeRuledRequests(
 func ruleRequests(events eventstore.PreparedEventBatch) ([]rules.Request, error) {
 	requests := make([]rules.Request, len(events))
 	for i, event := range events {
-		requests[i] = rules.Request{EventType: event.EventType, Data: event.DataJSON}
+		requests[i] = rules.Request{EventType: event.EventType, Data: event.DataJSON, NeedsRule: event.NeedsRule}
 		if rules.IsDefinition(event.EventType) {
 			change, err := rules.ParseChange(event.EventType, event.DataJSON)
 			if err != nil {

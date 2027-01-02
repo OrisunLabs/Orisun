@@ -158,6 +158,7 @@ func prepareRequestedEventsForSave(events []*EventToSave) (PreparedEventBatch, e
 			EventType:    event.EventType,
 			DataJSON:     dataJSON,
 			MetadataJSON: metadataJSON,
+			NeedsRule:    event.NeedsRule,
 		}
 	}
 	return prepared, nil

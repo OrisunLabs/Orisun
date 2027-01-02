@@ -139,9 +139,9 @@ func TestPostgresRuledGroupMatchesSingleSaves(t *testing.T) {
 		`{"rule":"copy","on":"A","find":{"b":[{"x":{"$":"event.x"}}]},
 		  "record":[{"__eventType":"Copied","x":{"$":"event.x"},"y":{"$":"b.y"}}]}`,
 		`{"rule":"add","on":"B","find":{"first":[{"__eventType":["A","B"],"x":{"$":"event.x"}}],"second":[{"__eventType":["Copied","Added"],"y":{"$":"first.y"}},{"__eventType":"Added","x":{"$":"event.x"}}]},
-		  "when":{"$equal":[{"$":"first.x"},{"$":"event.x"}]},"require":{"changed":{"$not":{"$equal":[{"$":"second.y"},{"$":"event.y"}]}}},
+		  "when":{"$equal":[{"$":"first.x"},{"$":"event.x"}]},"require":[{"changed":{"$not":{"$equal":[{"$":"second.y"},{"$":"event.y"}]}}}],
 		  "record":[{"__eventType":"Added","x":{"$":"event.x"},"y":{"$add":[{"$":"first.y"},1]}}]}`,
-		`{"rule":"once","on":"C","id":"x","require":{"small":{"$less_than":[{"$":"event.y"},100]}}}`,
+		`{"rule":"once","on":"C","id":"x","require":[{"small":{"$less_than":[{"$":"event.y"},100]}}]}`,
 	}
 	values := []string{`1`, `"1"`, `2`, `1e2`, `100`, `1.0`, `-0`, `"100"`, `true`, `null`, `{"a": 1}`, `"\u0061"`, `"a"`}
 	rng := rand.New(rand.NewSource(20261231))

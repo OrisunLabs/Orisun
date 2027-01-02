@@ -31,6 +31,8 @@ type Request struct {
 	Data      string
 	// Change is set for definitions.
 	Change *Change
+	// NeedsRule refuses the save unless a rule applies to the event.
+	NeedsRule bool
 }
 
 // Fact is an event that a rule records because of a request.
@@ -61,6 +63,7 @@ func (s *Set) Answer(requests []Request, dateCreated string, find Find) ([][]Fac
 		if request.Change != nil {
 			changes = append(changes, *request.Change)
 		}
+		applied := false
 		if active := s.For(request.EventType); len(active) > 0 || s != nil && s.types[request.EventType] != nil {
 			judged, err := newRecord(request.EventType, dateCreated, request.Data)
 			if err != nil {
@@ -72,9 +75,13 @@ func (s *Set) Answer(requests []Request, dateCreated string, find Find) ([][]Fac
 			if err := save.checkIdentity(active, judged); err != nil {
 				return nil, err
 			}
-			if answers[i], err = answer(active, judged, save.lookup, work); err != nil {
+			if answers[i], applied, err = answer(active, judged, save.lookup, work); err != nil {
 				return nil, err
 			}
+		}
+		if request.NeedsRule && !applied {
+			return nil, statuscode.WithReason(statuscode.FailedPrecondition, statuscode.ReasonRuleMissing, map[string]string{"event_type": request.EventType},
+				fmt.Sprintf("%s needs a rule, and no rule of this boundary applies to it", request.EventType))
 		}
 		for _, fact := range answers[i] {
 			if fact.Change != nil {
@@ -202,21 +209,24 @@ type run struct {
 	rule    *Rule
 	lookups [][]criterion // aligned with rule.find
 	facts   []Fact
+	applied bool // false if when left the request out
 }
 
-func answer(active []*Rule, request *record, find finder, work *work) ([]Fact, error) {
+// answer also reports whether any rule applied.
+func answer(active []*Rule, request *record, find finder, work *work) (facts []Fact, applied bool, err error) {
 	var runs []run
 	recording := 0
 	for _, rule := range active {
 		groups, err := rule.groups(request)
 		if err != nil {
-			return nil, rule.violation("", err.Error())
+			return nil, false, rule.violation("", err.Error())
 		}
 		for _, item := range groups {
 			next, err := rule.run(rule.scope(request, item, work), find)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
+			applied = applied || next.applied
 			if len(next.facts) > 0 {
 				recording++
 			}
@@ -224,18 +234,17 @@ func answer(active []*Rule, request *record, find finder, work *work) ([]Fact, e
 		}
 	}
 	if recording == 0 {
-		return nil, nil
+		return nil, applied, nil
 	}
 	if recording > 1 {
 		if err := checkConflicts(runs); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	var facts []Fact
 	for _, r := range runs {
 		facts = append(facts, r.facts...)
 	}
-	return facts, nil
+	return facts, applied, nil
 }
 
 // groups lists what the rule runs for. A nil group is the request itself.
@@ -323,6 +332,7 @@ func (r *Rule) run(s *scope, find finder) (run, error) {
 			return result, nil
 		}
 	}
+	result.applied = true
 	for _, requirement := range r.require {
 		held, err := requirement.condition.holds(s)
 		if err != nil {

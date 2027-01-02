@@ -69,7 +69,7 @@ func BenchmarkPostgres_Rules(b *testing.B) {
 				for i := range count {
 					_, _, err := saver.SavePrepared(b.Context(), orisun.PreparedEventBatch{{EventType: "$RuleDefined", MetadataJSON: "{}", DataJSON: fmt.Sprintf(`{"rule":"r%d","on":"UserRegistered",
  "find":{"found":[{"__eventType":"UserRegistered","username":{"$":"event.username"}}]},
- "require":{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"UserRegistered"]}}}}`, i)}}, "test_boundary", nil)
+ "require":[{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"UserRegistered"]}}}]}`, i)}}, "test_boundary", nil)
 					require.NoError(b, err)
 				}
 				_, err = db.Exec(`ANALYZE public.test_boundary_orisun_es_event`)

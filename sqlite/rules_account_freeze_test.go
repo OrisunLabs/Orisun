@@ -18,17 +18,17 @@ var accountFreezeRules = []string{
 	    "change":[{"__eventType":["CustomerAccountFrozen","CustomerAccountUnfrozen"],
 	               "scopes.customerAccountOpenedId":{"$":"event.customerAccountOpenedId"}}],
 	    "closure":[{"__eventType":"CustomerAccountClosed","scopes.customerAccountOpenedId":{"$":"event.customerAccountOpenedId"}}]},
-	  "require":{
-	    "effect is known":{"$any":[{"$equal":[{"$":"event.effect"},"debit_block"]},{"$equal":[{"$":"event.effect"},"full_block"]}]},
-	    "account exists":{"$equal":[{"$":"account.customerAccountOpenedId"},{"$":"event.customerAccountOpenedId"}]},
-	    "account is not closed":{"$not":{"$equal":[{"$":"closure.__eventType"},"CustomerAccountClosed"]}},
-	    "account is not frozen":{"$not":{"$equal":[{"$":"change.__eventType"},"CustomerAccountFrozen"]}}},
+	  "require":[
+	    {"effect is known":{"$any":[{"$equal":[{"$":"event.effect"},"debit_block"]},{"$equal":[{"$":"event.effect"},"full_block"]}]}},
+	    {"account exists":{"$equal":[{"$":"account.customerAccountOpenedId"},{"$":"event.customerAccountOpenedId"}]}},
+	    {"account is not closed":{"$not":{"$equal":[{"$":"closure.__eventType"},"CustomerAccountClosed"]}}},
+	    {"account is not frozen":{"$not":{"$equal":[{"$":"change.__eventType"},"CustomerAccountFrozen"]}}}],
 	  "record":[{"__eventType":"CustomerAccountFrozen","customerAccountFrozenId":{"$":"event.customerAccountFrozenId"},"effect":{"$":"event.effect"},
 	    "reason":{"$":"event.reason"},"frozenBy":{"$":"event.staff"},"frozenAt":{"$":"event.__dateCreated"},"scopes.customerAccountOpenedId":{"$":"event.customerAccountOpenedId"}}]}`,
 	`{"rule":"unfreeze-account","on":"UnfreezeCustomerAccount","id":"customerAccountUnfrozenId","find":{
 	    "freeze":[{"__eventType":"CustomerAccountFrozen","customerAccountFrozenId":{"$":"event.customerAccountFrozenId"}}],
 	    "ended":[{"__eventType":"CustomerAccountUnfrozen","scopes.customerAccountFrozenId":{"$":"event.customerAccountFrozenId"}}]},
-	  "require":{"freeze has not ended":{"$not":{"$equal":[{"$":"ended.scopes.customerAccountFrozenId"},{"$":"event.customerAccountFrozenId"}]}}},
+	  "require":[{"freeze has not ended":{"$not":{"$equal":[{"$":"ended.scopes.customerAccountFrozenId"},{"$":"event.customerAccountFrozenId"}]}}}],
 	  "record":[{"__eventType":"CustomerAccountUnfrozen","customerAccountUnfrozenId":{"$":"event.customerAccountUnfrozenId"},"reason":{"$":"event.reason"},"unfrozenBy":{"$":"event.staff"},
 	    "scopes.customerAccountFrozenId":{"$":"event.customerAccountFrozenId"},"scopes.customerAccountOpenedId":{"$":"freeze.scopes.customerAccountOpenedId"}}]}`,
 }

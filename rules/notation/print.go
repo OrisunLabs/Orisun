@@ -97,9 +97,7 @@ func printRule(out *strings.Builder, data *node) {
 		case "id":
 			out.WriteString(newLine(1) + "id " + quotePath(value.string()))
 		case "require":
-			for i := range value.items {
-				printPart(out, 1, "require "+text(value.names[i]).text+":", &value.items[i])
-			}
+			printRequire(out, value)
 		case "record":
 			for _, fact := range value.items {
 				if whole := fact.member(wholeKey); whole != nil {
@@ -119,6 +117,13 @@ func printRule(out *strings.Builder, data *node) {
 		}
 	}
 	out.WriteByte('\n')
+}
+
+func printRequire(out *strings.Builder, required *node) {
+	for i := range required.items {
+		item := &required.items[i]
+		printPart(out, 1, "require "+text(item.names[0]).text+":", &item.items[0])
+	}
 }
 
 func printEvent(out *strings.Builder, word string, fact node) { printSent(out, word, fact, "") }

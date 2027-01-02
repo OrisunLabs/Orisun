@@ -146,7 +146,7 @@ func TestReactionToAnotherBoundary(t *testing.T) {
 	require.Equal(t, "other", r.To())
 	for why, definitions := range map[string][][2]string{
 		"": {{DefinedEventType, dueRule}},
-		"save: a rule on Do with an id is required":    {{DefinedEventType, `{"rule":"do","on":"Do","require":{"x":{"$equal":[1,1]}}}`}},
+		"save: a rule on Do with an id is required":    {{DefinedEventType, `{"rule":"do","on":"Do","require":[{"x":{"$equal":[1,1]}}]}`}},
 		`save: "other" is the id of Do`:                {{DefinedEventType, `{"rule":"do","on":"Do","id":"other"}`}},
 		`save: Do is recorded by rule "x"`:             {{DefinedEventType, `{"rule":"x","on":"X","record":[{"__eventType":"Do"}]}`}},
 		`save: Do: field "n": is not part of the type`: {{DefinedEventType, dueRule}, {orisun.TypeDefinedEventType, `{"type":"Do","fields":{"id":{"is":"text"}}}`}},
@@ -184,6 +184,6 @@ func TestRuleRecordsDefinitions(t *testing.T) {
 	require.NoError(t, err)
 	_, err = set.Propose(RetiredEventType, `{"rule":"r"}`)
 	require.ErrorContains(t, err, "no rule would record $RuleDefined any more")
-	_, err = set.Propose(DefinedEventType, `{"rule":"other","on":"$RuleDefined","require":{"x":{"$equal":[1,1]}}}`)
+	_, err = set.Propose(DefinedEventType, `{"rule":"other","on":"$RuleDefined","require":[{"x":{"$equal":[1,1]}}]}`)
 	require.ErrorContains(t, err, "cannot answer $RuleDefined")
 }

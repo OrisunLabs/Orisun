@@ -211,7 +211,7 @@ func Rules() (orisun.PreparedEventBatch, error) {
 		event, err := prepare(rules.DefinedEventType, object{
 			"rule": transition.rule, "on": transition.on,
 			"find":    object{"latest": lookup},
-			"require": object{transition.law: condition},
+			"require": []any{object{transition.law: condition}},
 		})
 		if err != nil {
 			return nil, err

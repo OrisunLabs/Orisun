@@ -21,7 +21,7 @@ func SystemEvents(t *testing.T, saver orisun.EventsSaver, reader orisun.EventsRe
 	}
 	// Application events share the fields of rule events on purpose.
 	require.NoError(t, save(nil, "Note", `{"rule":"r","n":1}`))
-	require.NoError(t, save(nil, orisun.RuleDefinedEventType, `{"rule":"r","on":"Other","id":"key","find":{"found":[{"a":"1"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.b"},"2"]}}}}`))
+	require.NoError(t, save(nil, orisun.RuleDefinedEventType, `{"rule":"r","on":"Other","id":"key","find":{"found":[{"a":"1"}]},"require":[{"allowed":{"$not":{"$equal":[{"$":"found.b"},"2"]}}}]}`))
 	for _, eventType := range otherSystemEventTypes() {
 		require.NoError(t, save(nil, eventType, systemEventData(eventType, `"rule":"r","on":"Other"`, "Other")), eventType)
 	}
@@ -136,10 +136,10 @@ func SystemEventsWithinSave(t *testing.T, saver orisun.EventsSaver, boundary str
 	event := func(eventType, data string) orisun.PreparedEvent {
 		return orisun.PreparedEvent{EventType: eventType, DataJSON: data, MetadataJSON: `{}`}
 	}
-	idle := event(orisun.RuleDefinedEventType, `{"rule":"idle","on":"Idle","id":"key","find":{"found":[{"a":"1"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.b"},"2"]}}}}`)
+	idle := event(orisun.RuleDefinedEventType, `{"rule":"idle","on":"Idle","id":"key","find":{"found":[{"a":"1"}]},"require":[{"allowed":{"$not":{"$equal":[{"$":"found.b"},"2"]}}}]}`)
 	require.NoError(t, save(
-		event(orisun.RuleDefinedEventType, `{"rule":"unnamed","on":"Unnamed","find":{"found":[{"on":"Idle"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.on"},"Idle"]}}}}`),
-		event(orisun.RuleDefinedEventType, `{"rule":"named","on":"Named","find":{"found":[{"__eventType":"$RuleDefined","on":"Idle"}]},"require":{"allowed":{"$not":{"$equal":[{"$":"found.on"},"Idle"]}}}}`),
+		event(orisun.RuleDefinedEventType, `{"rule":"unnamed","on":"Unnamed","find":{"found":[{"on":"Idle"}]},"require":[{"allowed":{"$not":{"$equal":[{"$":"found.on"},"Idle"]}}}]}`),
+		event(orisun.RuleDefinedEventType, `{"rule":"named","on":"Named","find":{"found":[{"__eventType":"$RuleDefined","on":"Idle"}]},"require":[{"allowed":{"$not":{"$equal":[{"$":"found.on"},"Idle"]}}}]}`),
 	))
 	require.NoError(t, save(event("Named", `{}`)))
 	require.NoError(t, save(idle, event("Unnamed", `{}`)))

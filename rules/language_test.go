@@ -321,7 +321,7 @@ func TestExpressionsThatCannotWorkAreRefused(t *testing.T) {
 		require.ErrorContains(t, err, reason, expression)
 	}
 	for _, definition := range []string{
-		`{"rule":"r","on":"E","require":{"c":{"$equal":[{"$new_id":"uuid"},1]}}}`,
+		`{"rule":"r","on":"E","require":[{"c":{"$equal":[{"$new_id":"uuid"},1]}}]}`,
 		`{"rule":"r","on":"E","let":{"id":{"$new_id":"uuid"},"same":{"$":"id"}},"find":{"l":[{"a":{"$":"same"}}]},"record":[{"__eventType":"F","a":{"$":"l.a"}}]}`,
 		`{"rule":"r","on":"E","let":{"unused":1},"record":[{"__eventType":"F"}]}`,
 		`{"rule":"r","on":"E","let":{"a":{"$":"b"},"b":{"$":"a"}},"record":[{"__eventType":"F","a":{"$":"a"}}]}`,
@@ -512,7 +512,7 @@ func TestLet(t *testing.T) {
 		"find":{"terms":[{"__eventType":"Terms","product":{"$":"account.product"},"starts":{"$at_most":{"$":"today"}}}],
 		        "account":[{"__eventType":"Opened","account":{"$":"event.account"}}]},
 		"let":{"today":{"$date_in":[{"$":"event.__dateCreated"},"Africa/Lagos"]},"fee":{"$multiply":[{"$":"terms.fee"},2]},"late":{"$less_than":[{"$":"event.due"},{"$":"today"}]}},
-		"when":{"$":"late"},"require":{"fee is small":{"$at_most":[{"$":"fee"},10]}},
+		"when":{"$":"late"},"require":[{"fee is small":{"$at_most":[{"$":"fee"},10]}}],
 		"record":[{"__eventType":"Charged","fee":{"$":"fee"},"on":{"$":"today"}}]}`), events: history{
 		{"Opened", `{"account":"a","product":"p"}`}, {"Opened", `{"account":"b","product":"q"}`}, {"Opened", `{"account":"c","product":"r"}`},
 		{"Terms", `{"product":"p","starts":"2026-01-01","fee":3}`}, {"Terms", `{"product":"p","starts":"2027-01-01","fee":4}`}, {"Terms", `{"product":"q","starts":"2020-01-01","fee":9}`},

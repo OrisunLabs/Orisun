@@ -315,7 +315,7 @@ func (d *DryRun) judge(event DryRunEvent) error {
 	if err := d.checkIdentity(judged, event.Position); err != nil {
 		return err
 	}
-	_, err = answer([]*Rule{d.rule}, judged, func(_ *Rule, l *lookup, criteria []criterion) (*record, error) {
+	_, _, err = answer([]*Rule{d.rule}, judged, func(_ *Rule, l *lookup, criteria []criterion) (*record, error) {
 		var latest *record
 		for _, c := range criteria {
 			p := d.latest[l.name].patterns[c.index]

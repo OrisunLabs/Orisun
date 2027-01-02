@@ -42,9 +42,9 @@ var FeeDefinitions = [][2]string{
 	{"$RuleDefined", `{"rule":"open-account","on":"OpenAccount","id":"account","let":{"charge":{"$new_id":"uuid"}},"record":[{"__eventType":"AccountOpened","account":{"$":"event.account"},"charge":{"$":"charge"},"period":{"$":"event.period"}}]}`},
 	{"$RuleDefined", `{"rule":"charge-fee","on":"ChargeFee","id":"charge",
 	  "find":{"last":[{"__eventType":["AccountOpened","FeeCharged"],"account":{"$":"event.account"}}],"frozen":[{"__eventType":["AccountFrozen","AccountReleased"],"account":{"$":"event.account"}}]},
-	  "require":{"the period has ended":{"$less_than":[{"$":"event.period"},{"$date_in":[{"$":"event.__dateCreated"},"Africa/Lagos"]}]},
-	    "the account is not frozen":{"$not":{"$equal":[{"$":"frozen.__eventType"},"AccountFrozen"]}},
-	    "it is the next charge":{"$equal":[{"$default":[{"$":"last.nextCharge"},{"$":"last.charge"}]},{"$":"event.charge"}]}},
+	  "require":[{"the period has ended":{"$less_than":[{"$":"event.period"},{"$date_in":[{"$":"event.__dateCreated"},"Africa/Lagos"]}]}},
+	    {"the account is not frozen":{"$not":{"$equal":[{"$":"frozen.__eventType"},"AccountFrozen"]}}},
+	    {"it is the next charge":{"$equal":[{"$default":[{"$":"last.nextCharge"},{"$":"last.charge"}]},{"$":"event.charge"}]}}],
 	  "record":[{"__eventType":"FeeCharged","account":{"$":"event.account"},"period":{"$":"event.period"},"charge":{"$":"event.charge"},
 	    "nextPeriod":{"$call":["month-end",{"$add_days":[{"$":"event.period"},1]}]},"nextCharge":{"$new_id":"uuid"}}]}`},
 	{"$ViewDefined", `{"view":"fees-to-charge","key":["account"],"indexes":[["due"]],"derive":{"due":{"$add_days":[{"$":"row.period"},1]}},"on":{
@@ -139,7 +139,7 @@ func Reactions(t *testing.T, store *orisun.OrisunServer, previews ReactionStore,
 		require.Equal(t, statuscode.FailedPrecondition, statuscode.CodeOf(err), "%v", err)
 
 		// What was previewed can be saved only while its definitions stand.
-		require.NoError(t, c.save("$RuleDefined", `{"rule":"other","on":"Other","require":{"x":true}}`))
+		require.NoError(t, c.save("$RuleDefined", `{"rule":"other","on":"Other","require":[{"x":true}]}`))
 		err = c.adopt(orisun.ReactionDefinedEventType, FeeReaction, preview.Definitions)
 		require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(err), "%v", err)
 		preview, err = previews.PreviewReaction(t.Context(), boundary, FeeReaction, 0)
@@ -172,7 +172,7 @@ func Reactions(t *testing.T, store *orisun.OrisunServer, previews ReactionStore,
 	})
 	t.Run("tries a refused request again", func(t *testing.T) {
 		must("AccountReleased", `{"account":"c"}`)
-		must("$RuleDefined", `{"rule":"other","on":"Other","require":{"x":{"$equal":[1,1]}}}`) // tries at once
+		must("$RuleDefined", `{"rule":"other","on":"Other","require":[{"x":{"$equal":[1,1]}}]}`) // tries at once
 		becomes("2026-01-31 2026-02-28 2026-03-31 2026-04-30", func() string { return charged("c") })
 		require.Equal(t, "1", blocks(), "one report for each request")
 	})

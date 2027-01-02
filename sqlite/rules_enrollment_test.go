@@ -19,11 +19,11 @@ const enrollmentLookups = `"course":[{"__eventType":["CourseOpened","Enrolled","
   "student":[{"__eventType":["Enrolled","Unenrolled"],"course":{"$":"event.course"},"student":{"$":"event.student"}}]`
 
 const enrollRule = `{"rule":"enroll","on":"Enroll","find":{` + enrollmentLookups + `},
- "require":{"not enrolled yet":{"$not":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},"a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]}},
+ "require":[{"not enrolled yet":{"$not":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}}},{"a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]}}],
  "record":[{"__eventType":"Enrolled","course":{"$":"event.course"},"student":{"$":"event.student"},"capacity":{"$":"course.capacity"},"taken":{"$add":[{"$":"course.taken"},1]}}]}`
 
 const unenrollRule = `{"rule":"unenroll","on":"Unenroll","find":{` + enrollmentLookups + `},
- "require":{"enrolled":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}},
+ "require":[{"enrolled":{"$equal":[{"$":"student.__eventType"},"Enrolled"]}}],
  "record":[{"__eventType":"Unenrolled","course":{"$":"event.course"},"student":{"$":"event.student"},"capacity":{"$":"course.capacity"},"taken":{"$subtract":[{"$":"course.taken"},1]}}]}`
 
 func enrolls(eventType, course, student string) eventstore.PreparedEvent {

@@ -101,7 +101,7 @@ func requestsOf(events []preparedEventRow) ([]rules.Request, error) {
 		if events[i].err != nil {
 			return nil, events[i].err
 		}
-		requests[i] = rules.Request{EventType: events[i].eventType, Data: events[i].data, Change: events[i].ruleChange}
+		requests[i] = rules.Request{EventType: events[i].eventType, Data: events[i].data, Change: events[i].ruleChange, NeedsRule: events[i].needsRule}
 	}
 	return requests, nil
 }

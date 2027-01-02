@@ -38,6 +38,7 @@ func (a *Adapter) Append(ctx context.Context, request coreeventstore.AppendReque
 			EventType: event.EventType,
 			Data:      event.Data,
 			Metadata:  event.Metadata,
+			NeedsRule: event.NeedsRule,
 		}
 	}
 	prepared, err := orisun.PrepareEventsForSave(input)

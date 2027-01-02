@@ -16,13 +16,9 @@ var formDetails = []struct{ key, text string }{
 func (r *reader) typed() (data node) {
 	data.set("type", text(r.title()))
 	data.set("fields", r.fields(r.path, r.fieldForm))
-	required := node{kind: '{'}
+	required := node{kind: '['}
 	for r.takeWord("require") {
-		name, condition := r.requirement()
-		if required.member(name) != nil {
-			r.fail("require %q is written twice", name)
-		}
-		required.set(name, condition)
+		required.items = append(required.items, r.requirement(required.items))
 	}
 	if len(required.items) > 0 {
 		data.set("require", required)
@@ -114,9 +110,7 @@ func (r *reader) takeWords(words string) bool {
 func printType(out *strings.Builder, data *node) {
 	out.WriteString("type " + quoteTitle(data.member("type").string()) + " " + printForms(data.member("fields"), 1))
 	if required := data.member("require"); required != nil {
-		for i := range required.items {
-			printPart(out, 1, "require "+text(required.names[i]).text+":", &required.items[i])
-		}
+		printRequire(out, required)
 	}
 	out.WriteByte('\n')
 }

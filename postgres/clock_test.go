@@ -28,7 +28,7 @@ func TestPostgresSuppliedClockDatesEveryEvent(t *testing.T) {
 	saver.now = now
 	for _, event := range []orisun.PreparedEvent{
 		ruleTestEvent("Unruled", `{}`),
-		ruleTestEvent(rules.DefinedEventType, `{"rule":"open","on":"Open","find":{"last":[{"__eventType":"Opened"}]},"require":{"last was dated":{"$not":{"$equal":[{"$":"last.at"},"never"]}}},"record":[{"__eventType":"Opened","at":{"$":"event.__dateCreated"}}]}`),
+		ruleTestEvent(rules.DefinedEventType, `{"rule":"open","on":"Open","find":{"last":[{"__eventType":"Opened"}]},"require":[{"last was dated":{"$not":{"$equal":[{"$":"last.at"},"never"]}}}],"record":[{"__eventType":"Opened","at":{"$":"event.__dateCreated"}}]}`),
 		ruleTestEvent("Open", `{}`),
 		ruleTestEvent("Open", `{}`),
 	} {

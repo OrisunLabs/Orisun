@@ -505,23 +505,41 @@ func parseLookups(raw string) ([]lookup, error) {
 	return lookups, err
 }
 
+// parseRequire reads a list, because the first condition that does not hold is
+// the one reported, and the fields of a JSON object have no order.
 func parseRequire(raw string) ([]requirement, error) {
-	var requirements []requirement
-	err := visitObject(raw, func(name, value string) error {
-		if name == "" {
-			return errors.New("every condition needs a name")
-		}
-		condition, err := parseCondition(value)
-		if err != nil {
-			return fmt.Errorf("%q: %w", name, err)
-		}
-		requirements = append(requirements, requirement{name: name, condition: condition})
-		return nil
-	})
-	if err == nil && len(requirements) == 0 {
-		err = errors.New("must name at least one condition")
+	var items []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return nil, errors.New(`must be a list, such as [{"name of the condition": condition}]`)
 	}
-	return requirements, err
+	var requirements []requirement
+	for _, item := range items {
+		before := len(requirements)
+		err := visitObject(string(item), func(name, value string) error {
+			if name == "" {
+				return errors.New("every condition needs a name")
+			}
+			if slices.ContainsFunc(requirements, func(r requirement) bool { return r.name == name }) {
+				return fmt.Errorf("%q is repeated", name)
+			}
+			condition, err := parseCondition(value)
+			if err != nil {
+				return fmt.Errorf("%q: %w", name, err)
+			}
+			requirements = append(requirements, requirement{name: name, condition: condition})
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(requirements) != before+1 {
+			return nil, errors.New("every item must be an object with one field, the name of the condition")
+		}
+	}
+	if len(requirements) == 0 {
+		return nil, errors.New("must name at least one condition")
+	}
+	return requirements, nil
 }
 
 func parseRecord(raw string) ([]recording, error) {

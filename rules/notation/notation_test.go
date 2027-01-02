@@ -40,9 +40,9 @@ func TestReadRule(t *testing.T) {
 	    "course":[{"__eventType":["CourseOpened","Enrolled"],"course":{"$":"event.course"}}],
 	    "enrollment":[{"__eventType":"Enrolled","course":{"$":"event.course"},"student":{"$":"event.student"}}]},
 	  "let":{"taken":{"$add":[{"$":"course.taken"},1]}},
-	  "require":{
-	    "student is not enrolled":{"$not":{"$equal":[{"$":"enrollment.student"},{"$":"event.student"}]}},
-	    "a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]}},
+	  "require":[
+	    {"student is not enrolled":{"$not":{"$equal":[{"$":"enrollment.student"},{"$":"event.student"}]}}},
+	    {"a seat is free":{"$less_than":[{"$":"course.taken"},{"$":"course.capacity"}]}}],
 	  "record":[{"__eventType":"Enrolled","course":{"$":"event.course"},"student":{"$":"event.student"},
 	    "capacity":{"$":"course.capacity"},"taken":{"$":"taken"}}]}`, definitions[0].Data)
 
@@ -213,7 +213,7 @@ func TestReadType(t *testing.T) {
 	  "bands":{"map_of":{"is":"whole","at_least":-1}},
 	  "lines":{"list_of":{"fields":{"account":{"is":"text"},"flags":{"map_of":{"is":"true_or_false"},"at_most":2,"optional":true}}},"at_least":1},
 	  "at":{"is":"moment"}},
-	  "require":{"not on itself":{"$not":{"$equal":[{"$":"event.journal"},{"$":"event.scopes.account"}]}}}}`, definitions[0].Data)
+	  "require":[{"not on itself":{"$not":{"$equal":[{"$":"event.journal"},{"$":"event.scopes.account"}]}}}]}`, definitions[0].Data)
 	printed, err := Print(definitions[0])
 	require.NoError(t, err)
 	require.Equal(t, source, printed)
@@ -560,7 +560,7 @@ func (g *generator) rule() Definition {
 	}
 	use := `{"$equal":[{"$":"found.x"},{"$":"if"}]}`
 	data := fmt.Sprintf(`{"rule":%s,"on":%s,"id":"journal","each":{"line":{"in":"event.lines"}},"find":{"found":%s},
-	  "let":{"if":{"$new_id":"uuid"}},"when":%s,"require":{"uses \"all\"":%s,%s:%s},
+	  "let":{"if":{"$new_id":"uuid"}},"when":%s,"require":[{"uses \"all\"":%s},{%s:%s}],
 	  "record":[{"__eventType":%s,"id":{"$":"if"}},{"__eventType":"Z"},{"__eventType":"Z","then":%s,"x y":%s}`+strings.ReplaceAll(takes, "%", "%%")+``,
 		quoted(g.name()), quoted("On "+g.name()), find, g.condition(depth), use, quoted(g.name()), g.condition(depth),
 		quoted("R"+g.name()), g.value(depth), g.value(depth))
@@ -626,7 +626,7 @@ func (g *generator) typed() Definition {
 	g.names = []string{"event"}
 	required := ""
 	if g.Intn(2) == 0 {
-		required = `,"require":{"a":` + g.condition(2) + `,` + quoted(g.name()+"!") + `:{"$equal":[1,1]}}`
+		required = `,"require":[{"a":` + g.condition(2) + `},{` + quoted(g.name()+"!") + `:{"$equal":[1,1]}}]`
 	}
 	return Definition{orisun.TypeDefinedEventType, `{"type":` + quoted("T"+g.name()) + `,` + g.fields(3) + required + `}`}
 }

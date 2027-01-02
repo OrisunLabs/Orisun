@@ -279,8 +279,11 @@ func (r *reader) rule() (data node) {
 		case r.takeWord("id"):
 			parts.once(r, "id", text(r.path()))
 		case r.takeWord("require"):
-			name, condition := r.requirement()
-			parts.add(r, "require", name, condition)
+			var before []node
+			if required := parts["require"]; required != nil {
+				before = required.items
+			}
+			parts.appendTo("require", r.requirement(before))
 		case r.takeWord("record"):
 			parts.appendTo("record", r.recorded())
 		case r.takeWord("takes_over"):
@@ -319,13 +322,18 @@ func (r *reader) braced() node {
 	return r.object()
 }
 
-func (r *reader) requirement() (name string, condition node) {
+// requirement reads a condition that follows others, and keeps their order.
+func (r *reader) requirement(before []node) (item node) {
 	if r.peek().kind != stringToken {
 		r.fail("expected what is required in quotes, not %s", r.peek())
 	}
-	name = r.take().text
+	name := r.take().text
+	if slices.ContainsFunc(before, func(other node) bool { return other.member(name) != nil }) {
+		r.fail("require %q is written twice", name)
+	}
 	r.expect(":")
-	return name, r.expression()
+	item.set(name, r.expression())
+	return item
 }
 
 // ruleParts are in the order in which a rule reads best.

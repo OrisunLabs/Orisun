@@ -22,7 +22,7 @@ func approvalRule(name, do, records, also string) string {
 	return fmt.Sprintf(`{"rule":%q,"on":"ApproveChange","id":"change",
 	  "find":{"proposal":[{"__eventType":"ChangeProposed","change":{"$":"event.change"}}]},
 	  "when":{"$equal":[{"$":"proposal.do"},%q]},
-	  "require":{"a second person approves":{"$not":{"$equal":[{"$":"proposal.by"},{"$":"event.by"}]}},"also":{"$equal":[true,%s]}},
+	  "require":[{"a second person approves":{"$not":{"$equal":[{"$":"proposal.by"},{"$":"event.by"}]}}},{"also":{"$equal":[true,%s]}}],
 	  "record":[{"__eventType":%q,"$fields":{"$":"proposal.definition"}}],"takes_over":[%q]}`, name, do, also, records, records)
 }
 
@@ -37,7 +37,7 @@ func ApproveChange(change, by string) orisun.PreparedEvent {
 
 // LimitRule refuses payments above a limit.
 func LimitRule(limit int) string {
-	return fmt.Sprintf(`{"rule":"limit","on":"Pay","require":{"within the limit":{"$at_most":[{"$":"event.amount"},%d]}}}`, limit)
+	return fmt.Sprintf(`{"rule":"limit","on":"Pay","require":[{"within the limit":{"$at_most":[{"$":"event.amount"},%d]}}]}`, limit)
 }
 
 // Payment is what LimitRule judges.

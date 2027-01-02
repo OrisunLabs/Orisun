@@ -85,7 +85,7 @@ func TestTypeForms(t *testing.T) {
 
 func TestTypeCoversTheWholeEvent(t *testing.T) {
 	set, err := typed(t, []string{`{"type":"Transfer","fields":{"from":{"is":"text"},"to":{"is":"text"},"note":{"is":"text","optional":true}},
-		"require":{"accounts differ":{"$not":{"$equal":[{"$":"event.from"},{"$":"event.to"}]}}}}`})
+		"require":[{"accounts differ":{"$not":{"$equal":[{"$":"event.from"},{"$":"event.to"}]}}}]}`})
 	require.NoError(t, err)
 	l := &log{T: t, rules: set}
 	l.accept("Transfer", `{"from":"a","to":"b"}`)
@@ -113,7 +113,7 @@ func TestTypeCoversTheWholeEvent(t *testing.T) {
 const payTypes = `{"type":"Paid","fields":{"id":{"is":"uuid","version":7},"total":{"is":"decimal"},"count":{"is":"whole"},
 	"kind":{"one_of":["cash","card"]},"note":{"is":"text","optional":true},
 	"lines":{"list_of":{"fields":{"amount":{"is":"decimal"}}},"optional":true},"by_kind":{"map_of":{"is":"decimal"},"optional":true}},
-	"require":{"total is positive":{"$less_than":[0,{"$":"event.total"}]}}}`
+	"require":[{"total is positive":{"$less_than":[0,{"$":"event.total"}]}}]}`
 
 func TestFactsHaveTheFormOfTheirType(t *testing.T) {
 	set, err := typed(t, []string{payTypes}, `{"rule":"pay","on":"Pay","let":{"empty":{"$sum":"event.none.amount"}},
@@ -159,9 +159,9 @@ func TestRulesAreCheckedAgainstTypes(t *testing.T) {
 		  "in":{"fields":{"x":{"is":"whole"}},"optional":true},"all":{"list_of":{"fields":{"x":{"is":"whole"}}},"optional":true}}}`,
 	}
 	rule := func(parts string) string { return `{"rule":"r","on":"Pay",` + parts + `}` }
-	holds := func(condition string) string { return rule(`"require":{"c":` + condition + `}`) }
+	holds := func(condition string) string { return rule(`"require":[{"c":` + condition + `}]`) }
 	find := func(criterion, condition string) string {
-		return rule(`"find":{"f":[` + criterion + `]},"require":{"c":` + condition + `}`)
+		return rule(`"find":{"f":[` + criterion + `]},"require":[{"c":` + condition + `}]`)
 	}
 	const opened, changed = `{"__eventType":"Opened","debt":{"$":"event.debt"}}`, `{"__eventType":"Changed","debt":{"$":"event.debt"}}`
 	known := func(name string) string { return `{"$equal":[{"$":"` + name + `"},{"$":"` + name + `"}]}` }
@@ -177,9 +177,9 @@ func TestRulesAreCheckedAgainstTypes(t *testing.T) {
 		holds(`{"$equal":[{"$":"event.kind"},"cash"]}`),
 		holds(`{"$less_than":[0,{"$get":[{"$":"event.bands"},{"$":"event.debt"}]}]}`),
 		holds(`{"$less_than":[0,{"$fold":{"in":{"$":"event.lines"},"as":"l","start":0,"next":{"$add":[{"$":"so_far"},{"$":"l.amount"}]}}}]}`),
-		rule(`"let":{"first":{"$":"event.who"}},"require":{"c":` + known("first.name") + `}`),
-		rule(`"each":{"line":{"in":"event.lines","by":"account"}},"require":{"c":{"$less_than":[0,{"$sum":"line.amount"}]},"d":` + known("line.account") + `}`),
-		rule(`"id":"debt","each":{"line":{"in":"event.lines"}},"require":{"c":` + known("line.amount") + `}`),
+		rule(`"let":{"first":{"$":"event.who"}},"require":[{"c":` + known("first.name") + `}]`),
+		rule(`"each":{"line":{"in":"event.lines","by":"account"}},"require":[{"c":{"$less_than":[0,{"$sum":"line.amount"}]}},{"d":` + known("line.account") + `}]`),
+		rule(`"id":"debt","each":{"line":{"in":"event.lines"}},"require":[{"c":` + known("line.amount") + `}]`),
 		// A field of any of the events that a lookup can find.
 		find(opened+`,`+changed, known("f.since")), find(opened+`,`+changed, known("f.by")),
 		// Nothing is known about an event without a type.
@@ -209,19 +209,19 @@ func TestRulesAreCheckedAgainstTypes(t *testing.T) {
 		holds(`{"$equal":[{"$get":[{"$":"event.who"},"nme"]},1]}`):      `"nme" is not a field of it`,
 		holds(`{"$less_than":[0,{"$fold":{"in":{"$":"event.lines"},"as":"l","start":0,"next":{"$":"l.amont"}}}]}`): `"l.amont" does not exist`,
 		holds(`{"$let":{"a":{"$":"event.who"}},"in":` + known("a.nme") + `}`):                                      `"a.nme" does not exist`,
-		rule(`"let":{"first":{"$":"event.who"}},"require":{"c":` + known("first.nme") + `}`):                       `"first.nme" does not exist`,
+		rule(`"let":{"first":{"$":"event.who"}},"require":[{"c":` + known("first.nme") + `}]`):                     `"first.nme" does not exist`,
 		rule(`"id":"dbt"`):   `id: "dbt" is not a field of Pay`,
 		rule(`"id":"lines"`): `id: field "lines" of Pay must be a single value, not a list`,
-		rule(`"when":` + known("event.x") + `,"require":{"c":true}`):                                                         `when: $equal: "event.x" does not exist`,
-		rule(`"each":{"line":{"in":"event.line"}},"require":{"c":` + known("line.x") + `}`):                                  `each: "line" is not a field of Pay`,
-		rule(`"each":{"line":{"in":"event.lines","by":"acount"}},"require":{"c":true}`):                                      `each: by: "acount" is not a field of the items`,
-		rule(`"each":{"line":{"in":"event.lines"}},"require":{"c":` + known("line.amont") + `}`):                             `"line.amont" does not exist`,
-		rule(`"each":{"line":{"in":"event.lines","by":"account"}},"require":{"c":{"$less_than":[0,{"$sum":"line.amont"}]}}`): `"line.amont" does not exist`,
-		find(opened+`,`+changed, known("f.sinc")):                                                                            `"f.sinc" does not exist: "sinc" is not a field of the events that "f" finds`,
-		find(`{"__eventType":"Opened","dbt":"1"}`, known("f.owed")):                                                          `find: "f": "dbt" is not a field of Opened`,
-		find(`{"__eventType":"Opened","debt":{"$":"event.dbt"}}`, known("f.owed")):                                           `"event.dbt" does not exist`,
-		find(`{"__eventType":"Opened","owed":{"$at_most":1}}`, known("f.owed")):                                              `can have limits only if it is a date or a whole number`,
-		find(`{"__eventType":"Pay","kind":"cahs"}`, known("f.n")):                                                            `field "kind" of Pay is never "cahs"`,
+		rule(`"when":` + known("event.x") + `,"require":[{"c":true}]`):                                                         `when: $equal: "event.x" does not exist`,
+		rule(`"each":{"line":{"in":"event.line"}},"require":[{"c":` + known("line.x") + `}]`):                                  `each: "line" is not a field of Pay`,
+		rule(`"each":{"line":{"in":"event.lines","by":"acount"}},"require":[{"c":true}]`):                                      `each: by: "acount" is not a field of the items`,
+		rule(`"each":{"line":{"in":"event.lines"}},"require":[{"c":` + known("line.amont") + `}]`):                             `"line.amont" does not exist`,
+		rule(`"each":{"line":{"in":"event.lines","by":"account"}},"require":[{"c":{"$less_than":[0,{"$sum":"line.amont"}]}}]`): `"line.amont" does not exist`,
+		find(opened+`,`+changed, known("f.sinc")):                                                                              `"f.sinc" does not exist: "sinc" is not a field of the events that "f" finds`,
+		find(`{"__eventType":"Opened","dbt":"1"}`, known("f.owed")):                                                            `find: "f": "dbt" is not a field of Opened`,
+		find(`{"__eventType":"Opened","debt":{"$":"event.dbt"}}`, known("f.owed")):                                             `"event.dbt" does not exist`,
+		find(`{"__eventType":"Opened","owed":{"$at_most":1}}`, known("f.owed")):                                                `can have limits only if it is a date or a whole number`,
+		find(`{"__eventType":"Pay","kind":"cahs"}`, known("f.n")):                                                              `field "kind" of Pay is never "cahs"`,
 		record(good + `,"nte":"x"`):                                                                            `record: Recorded: field "nte": is not part of the type`,
 		record(`"owed":"1","kind":"a"`):                                                                        `field "day": is missing`,
 		record(`"owed":"1","day":{"$":"event.on"},"kind":"a","in":{"x":"1"}`):                                  `field "in": field "x": must be a whole JSON number`,
@@ -251,7 +251,7 @@ func TestTypeChangesAreCheckedWithRules(t *testing.T) {
 		return request(orisun.TypeDefinedEventType, `{"type":"E","fields":{"`+field+`":{"is":"whole"}}}`)
 	}
 	ruleWith := func(field string) Request {
-		return request(DefinedEventType, `{"rule":"r","on":"E","require":{"c":{"$less_than":[0,{"$":"event.`+field+`"}]}}}`)
+		return request(DefinedEventType, `{"rule":"r","on":"E","require":[{"c":{"$less_than":[0,{"$":"event.`+field+`"}]}}]}`)
 	}
 	var set *Set
 	save := func(requests ...Request) error {
@@ -270,7 +270,7 @@ func TestTypeChangesAreCheckedWithRules(t *testing.T) {
 	require.ErrorContains(t, save(typeWith("a")), `"b" is not a field of E`)
 	require.NoError(t, save(ruleWith("a"), typeWith("a")))
 
-	calling := `{"type":"F","fields":{"n":{"is":"whole"}},"require":{"c":{"$call":["ok",{"$":"event.n"}]}}}`
+	calling := `{"type":"F","fields":{"n":{"is":"whole"}},"require":[{"c":{"$call":["ok",{"$":"event.n"}]}}]}`
 	require.ErrorContains(t, save(request(orisun.TypeDefinedEventType, calling)), `type "F" calls function "ok", which is not defined`)
 	require.NoError(t, save(request(orisun.TypeDefinedEventType, calling), request(orisun.FunctionDefinedEventType, `{"function":"ok","of":["n"],"is":{"$less_than":[0,{"$":"n"}]}}`)))
 	require.ErrorContains(t, save(request(orisun.FunctionRetiredEventType, `{"function":"ok"}`)), "not defined")
@@ -304,9 +304,9 @@ func TestParseRejectsUnreadableTypes(t *testing.T) {
 		field(`{"one_of":[1]}`):                            "must be a string",
 		field(`{"list_of":{"is":"text","optional":true}}`): "only a field can be optional",
 		field(deep): "cannot nest deeper",
-		`{"type":"T","fields":{},"require":{"c":{"$equal":[{"$":"x.y"},1]}}}`:          `unknown name "x"`,
-		`{"type":"T","fields":{},"require":{"c":{"$equal":[{"$":"event.y"},1]}}}`:      `"y" is not a field of the event`,
-		`{"type":"T","fields":{},"require":{"c":{"$equal":[{"$new_id":"uuid"},"x"]}}}`: `can only be used`,
+		`{"type":"T","fields":{},"require":[{"c":{"$equal":[{"$":"x.y"},1]}}]}`:          `unknown name "x"`,
+		`{"type":"T","fields":{},"require":[{"c":{"$equal":[{"$":"event.y"},1]}}]}`:      `"y" is not a field of the event`,
+		`{"type":"T","fields":{},"require":[{"c":{"$equal":[{"$new_id":"uuid"},"x"]}}]}`: `can only be used`,
 	} {
 		_, err := ParseType(definition)
 		require.ErrorContains(t, err, want, definition)
@@ -459,7 +459,7 @@ func TestOptionsComparedWithANumber(t *testing.T) {
 	amounts, err := ParseChange(orisun.TypeDefinedEventType, `{"type":"Pay","fields":{"amount":{"one_of":["0.00","1.50"]}}}`)
 	require.NoError(t, err)
 	check := func(constant string) error {
-		rule, err := ParseChange(DefinedEventType, `{"rule":"r","on":"Pay","require":{"c":{"$equal":[{"$":"event.amount"},`+constant+`]}}}`)
+		rule, err := ParseChange(DefinedEventType, `{"rule":"r","on":"Pay","require":[{"c":{"$equal":[{"$":"event.amount"},`+constant+`]}}]}`)
 		require.NoError(t, err)
 		return (*Set)(nil).With(amounts, rule).check()
 	}

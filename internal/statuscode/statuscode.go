@@ -44,6 +44,10 @@ const (
 	// ReasonRuleViolation means a rule does not allow the event in the current
 	// state. Retrying the same request does not help.
 	ReasonRuleViolation = "RULE_VIOLATION"
+	// ReasonRuleMissing means the caller asked for a rule to judge the event,
+	// and none did. The boundary lacks the rule, or the rule's "when" left the
+	// event out.
+	ReasonRuleMissing = "RULE_MISSING"
 	// ReasonTypeViolation means an event does not have the form that its type
 	// defines. The event must change before it can be saved.
 	ReasonTypeViolation = "TYPE_VIOLATION"

@@ -21,11 +21,11 @@ A type is the data of a `$TypeDefined` event:
     "reason": {"is": "text", "trimmed": true, "at_least": 1, "at_most": 1000},
     "until": {"is": "date", "optional": true}
   },
-  "require": {
-    "the freeze has its own id": {
+  "require": [
+    {"the freeze has its own id": {
       "$not": {"$equal": [{"$": "event.id"}, {"$": "event.account"}]}
-    }
-  }
+    }}
+  ]
 }
 ```
 

@@ -37,11 +37,11 @@ registered again only after it was deregistered:
       "username": {"$": "event.username"}
     }]
   },
-  "require": {
-    "username is free": {
+  "require": [
+    {"username is free": {
       "$not": {"$equal": [{"$": "last.__eventType"}, "UserRegistered"]}
-    }
-  }
+    }}
+  ]
 }
 ```
 
@@ -57,7 +57,7 @@ grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<'EOF'
   "boundary": "users",
   "events": [{
     "event_type": "$RuleDefined",
-    "data": "{\"rule\":\"username-registered-once\",\"on\":\"UserRegistered\",\"find\":{\"last\":[{\"__eventType\":[\"UserRegistered\",\"UserDeregistered\"],\"username\":{\"$\":\"event.username\"}}]},\"require\":{\"username is free\":{\"$not\":{\"$equal\":[{\"$\":\"last.__eventType\"},\"UserRegistered\"]}}}}",
+    "data": "{\"rule\":\"username-registered-once\",\"on\":\"UserRegistered\",\"find\":{\"last\":[{\"__eventType\":[\"UserRegistered\",\"UserDeregistered\"],\"username\":{\"$\":\"event.username\"}}]},\"require\":[{\"username is free\":{\"$not\":{\"$equal\":[{\"$\":\"last.__eventType\"},\"UserRegistered\"]}}}]}",
     "metadata": "{}"
   }]
 }
@@ -93,14 +93,14 @@ A rule can also decide what happened. The caller then saves a **request**, such 
       "student": {"$": "event.student"}
     }]
   },
-  "require": {
-    "student is not enrolled": {
+  "require": [
+    {"student is not enrolled": {
       "$not": {"$equal": [{"$": "enrollment.student"}, {"$": "event.student"}]}
-    },
-    "a seat is free": {
+    }},
+    {"a seat is free": {
       "$less_than": [{"$": "course.taken"}, {"$": "course.capacity"}]
-    }
-  },
+    }}
+  ],
   "record": [{
     "__eventType": "Enrolled",
     "course": {"$": "event.course"},
@@ -118,6 +118,8 @@ save: the request exactly as sent, and an `Enrolled` fact with `"taken": 1`. The
 caller needs no read and no observation. Each fact carries the running total, so
 the next request needs only the latest one.
 
+- If no rule applies to a request, it is stored like any other event, and nothing
+  else happens. Callers in Go can [have it refused](#requests-that-need-a-rule).
 - Callers cannot save a type that a rule records. This stays true after the rule
   is replaced or retired; otherwise retiring a rule would let callers forge facts.
 - A rule cannot be `on` a type that a rule records. Facts trigger no rules.
@@ -141,7 +143,7 @@ As soon as a rule that records `Enrolled` is saved, every caller that still save
 | `find` | Which earlier events matter? |
 | `let` | Which values does the rule work out? See [Named steps](#named-steps). |
 | `when` | Does the rule apply? If this condition is false, the rule is skipped and nothing is refused. |
-| `require` | What must be true? Each condition has a name, which the error reports. |
+| `require` | What must be true? This is a list of conditions, each with a name. They are checked in order, and the error names the first that does not hold. |
 | `record` | Which facts follow? |
 | `takes_over` | Which definitions does it record? See [Rules that record definitions](#rules-that-record-definitions). |
 
@@ -245,11 +247,11 @@ any number of lines:
   "rule": "journal-balances",
   "on": "PostJournal",
   "id": "journal",
-  "require": {
-    "debits equal credits": {
+  "require": [
+    {"debits equal credits": {
       "$equal": [{"$sum": "event.lines.debit"}, {"$sum": "event.lines.credit"}]
-    }
-  }
+    }}
+  ]
 }
 ```
 
@@ -258,10 +260,10 @@ any number of lines:
   "rule": "line-amounts",
   "on": "PostJournal",
   "each": {"line": {"in": "event.lines"}},
-  "require": {
-    "debit is not negative": {"$at_most": [0, {"$": "line.debit"}]},
-    "credit is not negative": {"$at_most": [0, {"$": "line.credit"}]}
-  }
+  "require": [
+    {"debit is not negative": {"$at_most": [0, {"$": "line.debit"}]}},
+    {"credit is not negative": {"$at_most": [0, {"$": "line.credit"}]}}
+  ]
 }
 ```
 
@@ -276,14 +278,14 @@ any number of lines:
       "account": {"$": "line.account"}
     }]
   },
-  "require": {
-    "enough money": {
+  "require": [
+    {"enough money": {
       "$at_most": [
         {"$sum": "line.debit"},
         {"$add": [{"$": "account.balance"}, {"$sum": "line.credit"}]}
       ]
-    }
-  },
+    }}
+  ],
   "record": [{
     "__eventType": "AccountPosted",
     "journal": {"$": "event.journal"},
@@ -316,6 +318,24 @@ times; a missing one refuses the save.
 - That check covers only facts that a lookup of the same request matches. Give
   each kind of running total one rule that records it.
 
+## Requests that need a rule
+
+Orisun cannot tell a request from any other event. If a boundary lacks the rule for
+`Enroll`, it stores the request, and nobody gets enrolled. To have the save refused
+instead, set `NeedsRule` when you [embed Orisun in Go](../embedding/go):
+
+```go
+_, err := store.SaveEventsV2(ctx, []orisun.EventWithMapTags{{
+    EventType: "Enroll",
+    Data:      map[string]any{"course": "go", "student": "ada"},
+    NeedsRule: true,
+}}, "courses", nil)
+```
+
+The error has the code `FAILED_PRECONDITION` and the reason `RULE_MISSING`. A rule whose
+`when` is false, or whose `each` list is empty, does not count. The gRPC API does not
+have this option.
+
 ## Safe retries
 
 A caller that loses the reply cannot know whether its save was stored. Name the
@@ -344,9 +364,9 @@ the new rule in its `definition` field. Then this rule answers the approval:
   "find": {
     "proposal": [{"__eventType": "ChangeProposed", "change": {"$": "event.change"}}]
   },
-  "require": {
-    "a second person approves": {"$not": {"$equal": [{"$": "proposal.by"}, {"$": "event.by"}]}}
-  },
+  "require": [
+    {"a second person approves": {"$not": {"$equal": [{"$": "proposal.by"}, {"$": "event.by"}]}}}
+  ],
   "record": [{"__eventType": "$RuleDefined", "$fields": {"$": "proposal.definition"}}],
   "takes_over": ["$RuleDefined"]
 }
@@ -379,6 +399,18 @@ Orisun does not know who sent a request. In the example, your application has to
 The gRPC status is `FAILED_PRECONDITION` with the reason `RULE_VIOLATION`. The
 error's metadata holds `rule` and `event_type`, plus `requirement` when a named
 condition did not hold. Repeating the save does not help unless the state changes.
+
+When you embed Orisun in Go, read both from the error:
+
+```go
+var refusal interface {
+    Reason() string
+    Metadata() map[string]string
+}
+if errors.As(err, &refusal) && refusal.Reason() == "RULE_VIOLATION" {
+    fmt.Println(refusal.Metadata()["requirement"])
+}
+```
 
 A request without the form of its [event type](./event-types) is refused with
 `INVALID_ARGUMENT` instead, because no change of state would make it acceptable.

@@ -13,7 +13,7 @@ func TestConvert(t *testing.T) {
 	var events, text bytes.Buffer
 	require.NoError(t, toJSON(strings.NewReader("# a comment\n"+source), &events))
 	require.Equal(t, `{"event_type":"$FunctionDefined","data":{"function":"double","of":["n"],"is":{"$multiply":[{"$":"n"},2]}}}
-{"event_type":"$RuleDefined","data":{"rule":"small","on":"Number","require":{"n < 10":{"$less_than":[{"$call":["double",{"$":"event.n"}]},20]}}}}
+{"event_type":"$RuleDefined","data":{"rule":"small","on":"Number","require":[{"n < 10":{"$less_than":[{"$call":["double",{"$":"event.n"}]},20]}}]}}
 `, events.String())
 	require.NoError(t, toText(&events, &text))
 	require.Equal(t, source, text.String())

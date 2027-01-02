@@ -19,7 +19,7 @@ func TestLatestEventsSQLMatchesSingleLookups(t *testing.T) {
 	for range 300 {
 		events = append(events, ruleTestEvent([]string{"A", "B"}[rng.Intn(2)], fmt.Sprintf(`{"x":%q,"y":%q,"n":%d}`, values[rng.Intn(5)], values[rng.Intn(5)], rng.Intn(5))))
 	}
-	events = append(events, ruleTestEvent("$RuleDefined", `{"rule":"r","on":"Z","require":{"x":{"$equal":[{"$":"event.x"},"1"]}}}`))
+	events = append(events, ruleTestEvent("$RuleDefined", `{"rule":"r","on":"Z","require":[{"x":{"$equal":[{"$":"event.x"},"1"]}}]}`))
 	_, last, err := saver.SavePrepared(t.Context(), events, "test_boundary", nil)
 	require.NoError(t, err)
 	first := last - int64(len(events)) + 1
