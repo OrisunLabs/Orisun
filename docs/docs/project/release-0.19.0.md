@@ -11,8 +11,9 @@ events, and Orisun enforces or runs them:
 - [Rules](https://orisunlabs.github.io/Orisun/docs/concepts/rules) check each event before
   it is saved. They can also answer a request, such as `Enroll`, by recording facts,
   such as `Enrolled`, in the same save.
-- [Functions](https://orisunlabs.github.io/Orisun/docs/concepts/rule-expressions) hold
-  calculations that rules share, with exact decimals, dates, and lists.
+- [Functions](https://orisunlabs.github.io/Orisun/docs/concepts/rule-expressions) name
+  a calculation, such as the daily interest of a loan, so that other definitions can call
+  it instead of repeating it.
 - [Event types](https://orisunlabs.github.io/Orisun/docs/concepts/event-types) state which
   fields an event has. Events that differ are refused.
 - [Views](https://orisunlabs.github.io/Orisun/docs/concepts/views) are rows that Orisun

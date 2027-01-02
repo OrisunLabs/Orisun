@@ -166,6 +166,11 @@ can use each other in any order. A rule can also share names between its parts w
 
 ## Functions
 
+A function names a calculation, so that definitions can call it instead of repeating
+it. It takes values and gives one result, and it saves nothing. Rules,
+[event types](./event-types), [views](./views), [reactions](./reactions), and other
+functions can call it.
+
 A function is the data of a `$FunctionDefined` event. Orisun has no built-in
 financial functions, because how a year is counted or a payment is split belongs to
 the application:
@@ -184,7 +189,7 @@ the application:
 }
 ```
 
-Rules and other functions call it by name:
+This calls it by name:
 
 ```json
 {"$call": ["daily-interest", {"$": "loan.principal"}, {"$": "rate.rate"}]}
@@ -192,12 +197,13 @@ Rules and other functions call it by name:
 
 - A function sees only the names in `of`. It cannot read the event or search the
   log.
-- Save `$FunctionDefined` with the same name to replace it. Every rule that calls it
-  uses the new definition from the next save on. Recorded facts do not change.
+- Save `$FunctionDefined` with the same name to replace it. Rules and event
+  types use the new definition from the next save on. Recorded facts do not change. A view
+  keeps the earlier one until you [save the view again](./views#building).
 - Save `$FunctionRetired` with `{"function": "daily-interest"}` to remove it.
 - A save is refused with `FAILED_PRECONDITION` if it would leave a call without its
   function, with the wrong number of values, or in a circle. Define functions before
-  or together with the rules that call them.
+  or together with the definitions that call them.
 
 ## Limits
 
