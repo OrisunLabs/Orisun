@@ -35,6 +35,8 @@
   NATS cluster port or route is unusable. These ended the host process.
 - The embedded NATS server no longer exits the host process on `SIGINT` or `SIGTERM`
   before the application can close the store.
+- PostgreSQL connection settings may contain spaces, quotes, and backslashes. Such a
+  password failed to connect, and the error repeated part of it.
 - Nodes that start together on an empty PostgreSQL database no longer collide while
   creating the schema.
 
