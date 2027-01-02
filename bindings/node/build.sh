@@ -13,6 +13,9 @@ mkdir -p build
 case "$(uname -s)" in
 Darwin)
   library=liborisun.dylib
+  # Go caches C objects by these flags, but not by MACOSX_DEPLOYMENT_TARGET.
+  export MACOSX_DEPLOYMENT_TARGET=13.0
+  export CGO_CFLAGS="-O2 -mmacosx-version-min=13.0"
   export CGO_LDFLAGS="-Wl,-install_name,@rpath/$library"
   link="-bundle -undefined dynamic_lookup -Wl,-rpath,@loader_path"
   ;;
@@ -25,7 +28,7 @@ Linux)
   exit 1
   ;;
 esac
-go build -buildmode=c-shared -trimpath -ldflags="-s -w" -o "build/$library" ../c
+go build -buildmode=c-shared -trimpath -buildvcs=false -ldflags="-s -w" -o "build/$library" ../c
 # shellcheck disable=SC2086 # $link holds several flags.
 "${CC:-cc}" -std=c11 -D_GNU_SOURCE -O2 -Wall -Wextra -Wno-unused-parameter -I"$include" -I../c \
   addon.c -Lbuild -lorisun $link -o build/orisun.node

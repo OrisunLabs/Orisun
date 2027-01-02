@@ -33,6 +33,23 @@ returns:
 ./scripts/verify_embedded_dependencies.sh
 ```
 
+## Node.js package
+
+`bindings/node` wraps the C library in `bindings/c`. Building needs Node.js 22 and a C
+compiler:
+
+```bash
+cd bindings/node
+npm run build
+npm test
+```
+
+Set `ORISUN_TEST_POSTGRES` to run the store tests on PostgreSQL as well, for example
+`{"host":"127.0.0.1","port":5434,"database":"orisun","user":"postgres","password":"password@1"}`.
+
+The Node.js workflow packs the binaries for every system, then installs and tests those
+packages. It does not publish them.
+
 ## Documentation
 
 Run the documentation site locally:

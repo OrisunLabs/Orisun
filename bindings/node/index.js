@@ -1,6 +1,6 @@
 'use strict';
 
-const { call, owner } = require('./build/orisun.node');
+const { call, owner } = require('./native');
 
 class OrisunError extends Error {
   constructor({ code, message }) {

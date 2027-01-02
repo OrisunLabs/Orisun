@@ -24,7 +24,7 @@ Most adjacent tools optimize one of consistency, throughput, simplicity, or deco
 
 | Tool | Consistency model | Source of truth | Delivery | Ops model |
 | --- | --- | --- | --- | --- |
-| Orisun | Content-scoped optimistic (CCC) | PostgreSQL or SQLite | Ordered backend replay and subscriptions, hints plus idle watchdog | A Go library in your application |
+| Orisun | Content-scoped optimistic (CCC) | PostgreSQL or SQLite | Ordered backend replay and subscriptions, hints plus idle watchdog | A library in your Go or Node.js application |
 | Kafka | Partition order; no command consistency check | Kafka log (retention-bounded) | Log tailing by offset | Broker cluster (KRaft) |
 | EventStoreDB | Stream / aggregate optimistic (expected revision) | EventStoreDB store | Subscriptions + projections | Dedicated server |
 | PostgreSQL `LISTEN/NOTIFY` | None | Your tables | Best-effort notifications (≤ 8 KB, not durable, no replay) | Existing Postgres |
@@ -73,7 +73,7 @@ Choose Orisun when:
 
 - commands read event history and commit conditionally on it,
 - consistency spans a subset of events rather than always a fixed stream,
-- your application is written in Go and you want the store, subscriptions, and indexes inside it,
+- your application is written in Go or Node.js and you want the store, subscriptions, and indexes inside it,
 - projectors must recover from downtime without depending only on broker retention.
 
 Reach for another tool when:

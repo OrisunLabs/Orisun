@@ -7,8 +7,8 @@ Orisun runs inside your Go process. [Getting Started](../getting-started) has a
 complete program, and the [Store API](../api/eventstore) lists every call. This
 page covers how the store fits into an application.
 
-Go is the only supported host language today. Applications in other languages can
-stay on the `0.18.0` server and its clients.
+[Node.js](./node) is supported too. Applications in other languages can stay on the
+`0.18.0` server and its clients.
 
 ## Choose a package
 

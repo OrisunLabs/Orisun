@@ -13,34 +13,83 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  library:
+    name: Library behind the C interface
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          check-latest: true
+      - run: go test -race -timeout 10m ./internal/library
+
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, runner: ubuntu-latest }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
+          - { platform: darwin-arm64, runner: macos-latest }
+          - { platform: darwin-x64, runner: macos-15-intel }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: runner.os == 'macOS'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          check-latest: true
+      - name: Build on macOS
+        if: runner.os == 'macOS'
+        run: bindings/node/build.sh
+      - name: Build for old Linux systems
+        if: runner.os == 'Linux'
+        run: docker build -f bindings/node/packaging/linux.Dockerfile --output bindings/node/build .
+      - name: Pack
+        working-directory: bindings/node
+        run: |
+          node packaging/pack.js ${{ matrix.platform }}
+          # Identical on every system, so one job provides it.
+          if [ '${{ matrix.platform }}' = linux-x64 ]; then node packaging/pack.js main; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.platform }}
+          path: bindings/node/dist/*.tgz
+          if-no-files-found: error
+
+  # These jobs use the packages that would be published, not a build of their own.
   test:
-    name: ${{ matrix.system }}, Node ${{ matrix.node }}
+    name: Test ${{ matrix.platform }}, Node ${{ matrix.node }}
+    needs: build
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { system: Linux x64, runner: ubuntu-latest, node: 22 }
-          - { system: Linux x64, runner: ubuntu-latest, node: 24 }
-          - { system: Linux ARM, runner: ubuntu-24.04-arm, node: 22 }
-          - { system: macOS ARM, runner: macos-latest, node: 22 }
-          - { system: macOS x64, runner: macos-15-intel, node: 22 }
+          - { platform: linux-x64, runner: ubuntu-latest, node: 22 }
+          - { platform: linux-x64, runner: ubuntu-latest, node: 24 }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm, node: 22 }
+          - { platform: darwin-arm64, runner: macos-latest, node: 22 }
+          - { platform: darwin-x64, runner: macos-15-intel, node: 22 }
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.5'
-          check-latest: true
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: packages
       # Hosted macOS runners have no Docker, so they test SQLite only.
       - name: Start PostgreSQL
         if: runner.os == 'Linux'
@@ -50,15 +99,36 @@ jobs:
           # The image's temporary first server does not listen on TCP.
           timeout 60 sh -c 'until docker exec postgres pg_isready -h 127.0.0.1; do sleep 1; done'
           echo 'ORISUN_TEST_POSTGRES={"host":"127.0.0.1","port":5432,"database":"orisun","user":"postgres","password":"postgres"}' >> "$GITHUB_ENV"
-
-      - name: Test the library behind the C interface
-        if: runner.os == 'Linux'
-        run: go test -race -timeout 10m ./internal/library
-
-      - name: Build
-        run: npm run build
-        working-directory: bindings/node
-
       - name: Test
-        run: npm test -- --test-timeout=120000
         working-directory: bindings/node
+        run: |
+          mkdir -p build
+          tar -xzf ../../packages/orisun-embedded-${{ matrix.platform }}-*.tgz --strip-components 1 -C build
+          npm test -- --test-timeout=120000
+      - name: Install in a new project
+        run: node bindings/node/packaging/verify-install.js packages
+
+  install:
+    name: Install on ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'node:22-bookworm-slim' }
+          - { image: 'node:22-bullseye-slim' }
+          - { image: 'node:22-alpine', options: --unsupported }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: packages
+      # These images have no Go and no C compiler.
+      - run: |
+          docker run --rm --network none -v "$PWD/packages:/packages:ro" \
+            -v "$PWD/bindings/node/packaging/verify-install.js:/verify-install.js:ro" \
+            ${{ matrix.image }} node /verify-install.js /packages ${{ matrix.options }}

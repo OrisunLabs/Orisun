@@ -16,6 +16,8 @@ select your release in the version menu, and see
 [Moving from the server](./operations/moving-from-the-server) before upgrading.
 :::
 
+This page uses Go. For Node.js, start with [Node.js Embedding](./embedding/node).
+
 ## Before you start
 
 You need Go 1.27.5 or later. Add the module at the revision you intend to run:
