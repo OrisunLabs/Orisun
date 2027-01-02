@@ -349,7 +349,7 @@ func (r *Rule) run(s *scope, find finder) (run, error) {
 		}
 		fact := Fact{EventType: r.record[i].eventType, Data: data, rule: r}
 		if IsDefinition(fact.EventType) {
-			change, err := ParseChange(fact.EventType, data)
+			change, err := ParseNewChange(fact.EventType, data)
 			if err != nil {
 				return run{}, r.violation("", fmt.Sprintf("cannot record %s: %v", fact.EventType, err))
 			}

@@ -481,6 +481,10 @@ func catalogEventCounts(
 		Boundary:  "orisun_admin",
 		Count:     100,
 		Direction: pb.Direction_ASC,
+		Query: &pb.Query{Criteria: []*pb.Criterion{
+			{Tags: []*pb.Tag{{Key: "__eventType", Value: boundaryevents.EventTypeBoundaryCreated}}},
+			{Tags: []*pb.Tag{{Key: "__eventType", Value: boundaryevents.EventTypeBoundaryActivated}}},
+		}},
 	})
 	require.NoError(t, err)
 	counts := boundaryCatalogEventCounts{}

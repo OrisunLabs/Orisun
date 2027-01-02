@@ -24,6 +24,17 @@
     {"expression": {"$not": true, "$all": [true]}, "refused": "definition"},
     {"expression": {"x": 1, "$not": true}, "refused": "definition"},
 
+    {"expression": {"$quote": {"$at_most": [{"$": "event.seven"}, 1]}}, "gives": {"$at_most": [{"$": "event.seven"}, 1]}},
+    {"expression": {"$quote": {"$at_most": [{"$": "amount"}, {"$unquote": {"$": "event.seven"}}]}}, "gives": {"$at_most": [{"$": "amount"}, 7]}},
+    {"expression": {"$quote": {"$unquote": {"$add": [{"$": "event.seven"}, 1]}}}, "gives": 8},
+    {"expression": {"$quote": {"$quote": {"$unquote": {"$": "event.seven"}}}}, "gives": {"$quote": {"$unquote": {"$": "event.seven"}}}},
+    {"expression": {"$quote": {"$quote": {"$unquote": {"$unquote": {"$": "event.seven"}}}}}, "gives": {"$quote": {"$unquote": 7}}},
+    {"expression": {"$quote": [1, "a", true, {}]}, "gives": [1, "a", true, {}]},
+    {"expression": {"$quote": {"a": {"$unquote": {"$": "event.gone"}}}}, "refused": "save"},
+    {"expression": {"$quote": {"$unquote": 1, "a": 2}}, "refused": "definition"},
+    {"expression": {"$quote": null}, "refused": "definition"},
+    {"expression": {"$unquote": 1}, "refused": "definition"},
+
     {"expression": {"$": "event.seven"}, "gives": 7},
     {"expression": {"$": "event.object"}, "gives": {"x": 1, "y": null, "b.c": [1, 2]}},
     {"expression": {"$": "event.object.x"}, "gives": 1},

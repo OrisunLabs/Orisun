@@ -2312,7 +2312,7 @@ type DryRunRuleRequest struct {
 	Boundary string                 `protobuf:"bytes,1,opt,name=boundary,proto3" json:"boundary,omitempty"`
 	// The data of a $RuleDefined event, as JSON.
 	Definition string `protobuf:"bytes,2,opt,name=definition,proto3" json:"definition,omitempty"`
-	// The most violations to return. All are counted.
+	// The most violations to return, or 100 if 0. All are counted.
 	Limit         uint32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2506,7 +2506,7 @@ type PreviewViewRequest struct {
 	Boundary string                 `protobuf:"bytes,1,opt,name=boundary,proto3" json:"boundary,omitempty"`
 	// The data of a $ViewDefined event, as JSON.
 	Definition string `protobuf:"bytes,2,opt,name=definition,proto3" json:"definition,omitempty"`
-	// The most rows to return. All are counted.
+	// The most rows to return, or 100 if 0. All are counted.
 	Limit         uint32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2649,7 +2649,7 @@ type PreviewReactionRequest struct {
 	Boundary string                 `protobuf:"bytes,1,opt,name=boundary,proto3" json:"boundary,omitempty"`
 	// The data of a $ReactionDefined event, as JSON. Its view must be defined.
 	Definition string `protobuf:"bytes,2,opt,name=definition,proto3" json:"definition,omitempty"`
-	// The most requests to return.
+	// The most requests to return, or 100 if 0. All due rows are counted.
 	Limit         uint32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

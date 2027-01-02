@@ -12,6 +12,7 @@ import (
 
 	"github.com/OrisunLabs/Orisun/internal/eventdata"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
 	"github.com/google/uuid"
 )
@@ -135,6 +136,9 @@ func parseFields(raw string, depth int) (map[string]*form, error) {
 	err := visitObject(raw, func(name, value string) error {
 		if name == "" {
 			return errors.New("every field needs a name")
+		}
+		if strings.HasPrefix(name, orisun.SystemPrefix) {
+			return fmt.Errorf("field %q: %w", name, errSystemName)
 		}
 		field, err := parseForm(value, depth+1, true)
 		if err != nil {

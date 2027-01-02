@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
 )
 
@@ -99,6 +100,9 @@ func parseView(data string) (*View, error) {
 			err = visitObject(value, func(eventType, value string) error {
 				if eventType == "" {
 					return errors.New("every event type needs a name")
+				}
+				if err := orisun.CheckEventType(eventType); err != nil {
+					return err
 				}
 				items := []json.RawMessage{json.RawMessage(value)}
 				if strings.HasPrefix(value, "[") {

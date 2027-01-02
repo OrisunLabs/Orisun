@@ -573,7 +573,8 @@ if err != nil {
 }
 ```
 
-- `Rows` holds the first rows in order of their key, and `Count` the number of all rows.
+- `Rows` holds the first rows in order of their key, up to the limit in the last argument, or 100
+  if it is 0. `Count` is the number of all rows.
 - `Failure` names the event that would stop the view, and why.
 - `MissingIndexes` lists the fields of each event index that its lookups need. Create them
   with `CreateBoundaryIndex` first. Without them, building the view can take very long.

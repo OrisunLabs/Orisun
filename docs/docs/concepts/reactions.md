@@ -191,9 +191,9 @@ comes next.
   order.
 - The time is that of the events, which an embedding application can
   [supply](../embedding/go#supplying-the-clock).
-- Each request has the metadata `{"reaction": "charge-fees"}`, and its facts have it, too. If
-  the reaction saves to another boundary, the metadata also has the `boundary` that it is
-  defined in.
+- Each request has the metadata `{"$sent_by": {"reaction": "charge-fees"}}`, and its facts have
+  it, too. If the reaction saves to another boundary, `$sent_by` also has the `boundary` that it
+  is defined in. Callers cannot send this metadata themselves.
 - A reaction never ends by itself. If each request makes a new row that is due at once, it
   goes on until you retire it.
 

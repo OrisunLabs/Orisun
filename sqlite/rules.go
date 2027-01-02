@@ -106,13 +106,13 @@ func requestsOf(events []preparedEventRow) ([]rules.Request, error) {
 	return requests, nil
 }
 
-// ruleChangeOf parses a definition before writer ownership. Other events have
-// no change.
+// ruleChangeOf parses a new definition before writer ownership. Other events
+// have no change.
 func ruleChangeOf(eventType, data string) (*rules.Change, error) {
 	if !rules.IsDefinition(eventType) {
 		return nil, nil
 	}
-	change, err := rules.ParseChange(eventType, data)
+	change, err := rules.ParseNewChange(eventType, data)
 	if err != nil {
 		return nil, statuscode.New(statuscode.InvalidArgument, err.Error())
 	}

@@ -565,12 +565,14 @@ func startGRPCServer(
 			compressionUnaryInterceptor(),
 			admin.UnaryTracingInterceptor(logger),
 			recoveryInterceptor(logger),
+			strictUnaryInterceptor,
 		),
 		grpc.ChainStreamInterceptor(
 			admin.StreamMetricsInterceptor(),
 			compressionStreamInterceptor(),
 			admin.StreamTracingInterceptor(logger),
 			streamErrorInterceptor(logger),
+			strictStreamInterceptor,
 		),
 		grpc.ConnectionTimeout(config.Grpc.ConnectionTimeout),
 		grpc.KeepaliveParams(keepalive.ServerParameters{

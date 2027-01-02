@@ -99,11 +99,12 @@ func failure(ctx context.Context, err error) error {
 }
 
 // View builds a proposed view from history, apart from those that exist, and
-// removes it again. It returns at most limit rows. definition is the data of a
+// removes it again. It returns at most limit rows, or 100 if limit is 0, and
+// counts all. definition is the data of a
 // $ViewDefined event. If ctx ends first, MissingIndexes is still filled.
 func (p *Previewer) View(ctx context.Context, boundary, definition string, limit int) (preview ViewPreview, err error) {
-	if limit < 0 {
-		return preview, statuscode.New(statuscode.InvalidArgument, "limit cannot be negative")
+	if limit, err = rules.PreviewLimit(limit); err != nil {
+		return preview, err
 	}
 	proposed, observed, err := p.propose(ctx, boundary, orisun.ViewDefinedEventType, definition)
 	if err != nil {
@@ -169,8 +170,8 @@ func (p *Previewer) View(ctx context.Context, boundary, definition string, limit
 	return preview, nil
 }
 
-// read answers a plan. A limit of zero means no rows here, and all of them in a
-// plan.
+// read answers a plan. Once a preview has all the rows that it may show, limit is
+// zero and only the totals matter; in a plan, zero would mean all rows.
 func (p *Previewer) read(ctx context.Context, boundary string, plan Plan, limit int) (*Result, error) {
 	plan.Limit = uint32(max(limit, 1))
 	result, err := NewReader(p.storage, p.events).read(ctx, boundary, plan)
@@ -188,11 +189,11 @@ func count(groups []Group) (total int64) {
 }
 
 // Reaction lists at most limit of the requests that a proposed reaction would
-// save now. The view that it follows must be defined. definition is the data of
+// save now, or 100 if limit is 0, and counts all. The view that it follows must be defined. definition is the data of
 // a $ReactionDefined event.
 func (p *Previewer) Reaction(ctx context.Context, boundary, definition string, limit int) (preview ReactionPreview, err error) {
-	if limit < 0 {
-		return preview, statuscode.New(statuscode.InvalidArgument, "limit cannot be negative")
+	if limit, err = rules.PreviewLimit(limit); err != nil {
+		return preview, err
 	}
 	proposed, observed, err := p.propose(ctx, boundary, orisun.ReactionDefinedEventType, definition)
 	if err != nil {

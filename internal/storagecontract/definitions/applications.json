@@ -258,6 +258,26 @@
           "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION"}},
         {"boundary": "other", "holds": {"Spend": [{"amount": 10}]}}
       ]
+    },
+    {
+      "name": "a rule writes another rule, whose conditions stay conditions. It comes last, because callers cannot save rules afterwards",
+      "steps": [
+        {"save": [{"__eventType": "$RuleDefined", "rule": "set-limit", "on": "SetLimit", "takes_over": ["$RuleDefined"],
+          "record": [{"__eventType": "$RuleDefined", "$fields": {"rule": "limit", "on": "Withdraw", "require": [{"small": true}]}}]}],
+          "refused": {"code": "INVALID_ARGUMENT"}},
+        {"save": [{"__eventType": "$RuleDefined", "rule": "set-limit", "on": "SetLimit", "takes_over": ["$RuleDefined"],
+          "record": [{"__eventType": "$RuleDefined", "$fields": {"$quote": {
+            "rule": {"$unquote": {"$join": [["limit", {"$": "event.account"}], "/"]}}, "on": "Withdraw",
+            "when": {"$equal": [{"$": "event.account"}, {"$unquote": {"$": "event.account"}}]},
+            "require": [{"the amount is within the limit": {"$at_most": [{"$": "event.amount"}, {"$unquote": {"$": "event.limit"}}]}}]}}}]}]},
+        {"save": [{"__eventType": "SetLimit", "account": "a", "limit": 100}, {"__eventType": "SetLimit", "account": "b", "limit": 5}]},
+        {"save": [{"__eventType": "Withdraw", "account": "a", "amount": 100}]},
+        {"save": [{"__eventType": "Withdraw", "account": "a", "amount": 101}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION", "metadata": {"rule": "limit/a", "requirement": "the amount is within the limit"}}},
+        {"save": [{"__eventType": "Withdraw", "account": "b", "amount": 6}], "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION", "metadata": {"rule": "limit/b"}}},
+        {"save": [{"__eventType": "SetLimit", "account": "b", "limit": 6}]},
+        {"save": [{"__eventType": "Withdraw", "account": "b", "amount": 6}]}
+      ]
     }
   ]
 }

@@ -29,6 +29,8 @@ const (
 	wholeKey     = "$fields"
 	atMost       = "$at_most"
 	atLeast      = "$at_least"
+	quote        = "$quote"
+	unquote      = "$unquote"
 )
 
 // Precedence of what an expression is made of, from loosest to tightest.
@@ -72,6 +74,8 @@ type node struct {
 	text  string   // a single value as JSON
 	names []string // of the members of an object
 	items []node
+	// quoted is set for JSON in a quote, where no name has a meaning.
+	quoted bool
 }
 
 func text(s string) node {
@@ -100,6 +104,24 @@ func operation(operator string, operand node) node {
 	var n node
 	n.set(operator, operand)
 	return n
+}
+
+// markQuoted tells quoted JSON from expressions. The level counts the quotes
+// around it, as the parser of package rules does.
+func (n *node) markQuoted(level int) {
+	inside := level
+	switch {
+	case level == 0 && n.operator() == quote:
+		inside = 1
+	case level > 0 && len(n.names) == 1 && n.names[0] == quote:
+		inside++
+	case level > 0 && len(n.names) == 1 && n.names[0] == unquote:
+		inside--
+	}
+	n.quoted = level > 0 && inside > 0
+	for i := range n.items {
+		n.items[i].markQuoted(inside)
+	}
 }
 
 func (n *node) isText() bool { return n.kind == 0 && strings.HasPrefix(n.text, `"`) }

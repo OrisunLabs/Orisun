@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"slices"
 	"testing"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
@@ -358,11 +359,23 @@ func TestRuleStorageUpgrade(t *testing.T) {
 
 	h.exec("DELETE FROM orisun_es_event WHERE global_id > 1")
 	h.accept(defineRule(usernameRule))
-	for _, eventType := range eventstore.SystemEventTypes() {
+	// An application may have used any type with $, but Orisun itself used some.
+	allowed := eventstore.EarlierSystemEventTypes()
+	for _, eventType := range append(eventstore.SystemEventTypes(), "$Later") {
+		if slices.Contains(allowed, eventType) {
+			continue
+		}
 		h.exec("UPDATE orisun_es_event SET event_type = '" + eventType + "' WHERE global_id = 7")
 		version, err = upgrade()
 		require.ErrorContains(t, err, "position 7 has the type "+eventType)
 		require.Equal(t, 11, version)
+	}
+	for _, eventType := range allowed {
+		h.exec("UPDATE orisun_es_event SET event_type = '" + eventType + "' WHERE global_id = 7")
+		h.exec("DELETE FROM orisun_es_event WHERE global_id > 7")
+		version, err = upgrade()
+		require.NoError(t, err)
+		require.Equal(t, eventSchemaVersion, version)
 	}
 }
 

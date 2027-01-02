@@ -44,10 +44,7 @@ func ParseFunction(data string) (*Function, error) {
 			scope := parser{}
 			for _, raw := range names {
 				var name string
-				if name, err = parseName(strings.TrimSpace(raw)); err == nil && name == soFar {
-					err = fmt.Errorf("%q belongs to %s", soFar, opFold)
-				}
-				if err == nil {
+				if name, err = parseName(strings.TrimSpace(raw)); err == nil {
 					err = scope.introduce(name)
 				}
 				if err != nil {

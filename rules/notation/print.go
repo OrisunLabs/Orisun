@@ -39,6 +39,7 @@ func Print(definition Definition) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	data.markQuoted(0)
 	var out strings.Builder
 	print(&out, &data)
 	return out.String(), nil
@@ -227,6 +228,9 @@ func after(value string) string {
 
 // operator returns what an object does, or nothing if it is only an object.
 func (n *node) operator() string {
+	if n.quoted {
+		return ""
+	}
 	if n.kind == '{' && n.member("$let") != nil {
 		return "$let"
 	}

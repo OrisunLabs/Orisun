@@ -17,6 +17,10 @@ A log keeps its definitions for good. So from v0.19.0 on:
 - **New abilities get new names.** A version that does not know a name refuses the
   definition. It never ignores the name.
 - **Limits can be raised, not lowered.**
+- **What was accepted stays accepted.** A later version may refuse a new definition that an
+  earlier one allowed, but never one that is already in a log.
+- **Names that start with `$` belong to Orisun.** A later version can therefore add names
+  without touching yours.
 
 Two things can change. Error messages are for people, so use the code, reason, and metadata of an
 error instead. And governments change their time zones, which `$date_in` and `time_zone` follow
@@ -30,8 +34,10 @@ SQLite and PostgreSQL. They are plain JSON, so you can also use them to test you
 
 - An unknown, repeated, or misspelled field is an error.
 - The order of the fields of an object has no meaning. Where order matters, the format uses a list.
-- *Name* means text that is not empty. Names that an expression can refer to contain no dot and
-  are not `event`.
+- *Name* means text that is not empty and does not start with `$`. The same goes for fields and
+  event types, apart from Orisun's own [event types](./rules#system-events).
+- Names that an expression can refer to contain no dot. They cannot be `event`, `row`, or
+  `so_far`, which Orisun gives a meaning. Any other name that it adds will start with `$`.
 - *Expression* is described [below](#expressions). A *condition* is an expression that gives
   `true` or `false`.
 
@@ -50,7 +56,7 @@ are required.
 | `let` | `{"name": expression}` | Values that the rule works out |
 | `when` | Condition | If false, the rule does not apply |
 | `require` | `[{"what must be true": condition}, ...]` | Checked in order; the first that does not hold is reported |
-| `record` | `[{"__eventType": "Type", "field": expression}, ...]` | The facts that follow. For a definition, `$fields` can give all fields at once. |
+| `record` | `[{"__eventType": "Type", "field": expression}, ...]` | The facts that follow. A definition has `{"__eventType": "$RuleDefined", "$fields": expression}` instead, where the expression gives all fields: [quoted](#quoted-json), or from an event. |
 | `takes_over` | `["$RuleDefined", ...]` | Every type of definition in `record` |
 
 A criterion is an object. An event matches if every field does:
@@ -152,7 +158,7 @@ An expression is one of these:
 | --- | --- |
 | Text, a whole number, `true`, `false` | Itself. A number stands for its amount, so `0` equals `"0.00"`. |
 | `[expression, ...]` | A list |
-| `{"field": expression}` | An object. No name can start with `$`; use `$set` for such a field. |
+| `{"field": expression}` | An object. No name can start with `$`; use `$quote` or `$set` for such a field. |
 | `{"$operation": ...}` | The result of the operation, which is the only field of the object |
 
 `null` and JSON numbers with decimal places are errors.
@@ -173,6 +179,18 @@ missing value finds nothing.
 | `{"$if": [condition, a, b]}` | `a` if the condition is true, and otherwise `b`. The other one is not worked out. |
 | `{"$default": [a, b]}` | `a`, or `b` if `a` is missing |
 | `{"$new_id": "uuid"}` | A new uuid of version 7 with the time of the save. Only in `let` and `record` of a rule. |
+
+### Quoted JSON
+
+| Operation | Gives |
+| --- | --- |
+| `{"$quote": json}` | The JSON as it is. Nothing in it is worked out, whatever its fields are called. |
+| `{"$unquote": expression}` | Only inside `$quote`: the result of the expression, in this place |
+
+In a `$quote` within a `$quote`, an `$unquote` belongs to the inner one and stays as it is. An
+`$unquote` directly in that `$unquote` belongs to the outer one. Nothing else has a meaning in
+quoted JSON, and nothing will get one. Its numbers and texts follow the rules for expressions, so it
+cannot hold `null`.
 
 ### Conditions
 

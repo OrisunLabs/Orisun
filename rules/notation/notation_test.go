@@ -376,7 +376,7 @@ type generator struct {
 
 var hardNames = []string{
 	"a", "if", "not", "fold", "true", "null", "and", "or", "then", "else", "in", "from", "next", "last", "any", "where",
-	"by", "rule", "function", "record", "find", "let", "min", "sum", "add", "a-b", "a-1", "odd name", "a`b", `a"b`, `a\b`, "1a", "ünï", "$x", "<&>", "tab\tx", "😀",
+	"by", "rule", "function", "record", "find", "let", "min", "sum", "add", "a-b", "a-1", "odd name", "a`b", `a"b`, `a\b`, "1a", "ünï", "<&>", "tab\tx", "😀",
 }
 
 func (g *generator) pick(from ...string) string { return from[g.Intn(len(from))] }
@@ -401,7 +401,7 @@ func (g *generator) fresh() string {
 func (g *generator) reference() string {
 	path := g.pick(g.names...)
 	for g.Intn(3) == 0 {
-		path += "." + g.name()
+		path += "." + g.pick(g.name(), "$x")
 	}
 	return `{"$":` + quoted(path) + `}`
 }
@@ -475,7 +475,9 @@ func (g *generator) value(depth int) string {
 		return g.pick(g.reference(), "[]", "{}", quoted("text "+g.name()), g.number(0))
 	}
 	depth--
-	switch g.Intn(10) {
+	switch g.Intn(11) {
+	case 10:
+		return `{"$quote":` + g.quoted(depth, 1) + `}`
 	case 0:
 		return g.op("$call", append([]string{quoted(g.name())}, g.some(func() string { return g.value(depth) })...)...)
 	case 1:
@@ -499,6 +501,30 @@ func (g *generator) value(depth int) string {
 		return g.number(depth)
 	}
 	return g.loose(depth, g.value)
+}
+
+// quoted makes JSON in which operations have no meaning, and now and then an
+// expression. The level counts the quotes around it.
+func (g *generator) quoted(depth, level int) string {
+	if g.Intn(4) == 0 {
+		if level == 1 {
+			return `{"$unquote":` + g.value(depth-1) + `}`
+		}
+		return `{"$unquote":` + g.quoted(depth-1, level-1) + `}`
+	}
+	if depth <= 0 {
+		return g.pick("7", "-7", "true", "[]", "{}", quoted(g.name()), `{"$":"`+"other.name"+`"}`, `{"$equal":[1,{"$nothing":"x"}]}`)
+	}
+	depth--
+	switch g.Intn(4) {
+	case 0:
+		return `{"$quote":` + g.quoted(depth, level+1) + `}`
+	case 1:
+		return "[" + strings.Join(g.some(func() string { return g.quoted(depth, level) }), ",") + "]"
+	case 2:
+		return `{"$let":{` + quoted(g.name()) + `:` + g.quoted(depth, level) + `},"in":` + g.quoted(depth, level) + `}`
+	}
+	return `{` + quoted(g.name()) + `:` + g.quoted(depth, level) + `,"$at_most":` + g.quoted(depth, level) + `}`
 }
 
 // loose makes what reaches as far as it can, so parentheses matter most.
@@ -554,7 +580,8 @@ func (g *generator) rule() Definition {
 	g.names = append(g.names, "found", "if")
 	takes := ""
 	if g.Intn(2) == 0 {
-		takes = fmt.Sprintf(`,{"__eventType":"$RuleDefined","$fields":%s},{"__eventType":"$TypeRetired","type":%s}],"takes_over":["$RuleDefined","$TypeRetired"]}`, g.value(depth), g.value(depth))
+		takes = fmt.Sprintf(`,{"__eventType":"$RuleDefined","$fields":%s},{"__eventType":"$TypeRetired","type":%s}],"takes_over":["$RuleDefined","$TypeRetired"]}`,
+			g.pick(g.reference(), `{"$quote":{"rule":`+g.quoted(depth, 1)+`}}`), g.value(depth))
 	} else {
 		takes = "]}"
 	}
@@ -761,6 +788,30 @@ func dataOfRepayments(t *testing.T) []string {
 	content, err := os.ReadFile("../testdata/repayment_functions.jsonl")
 	require.NoError(t, err)
 	return strings.Split(strings.TrimSpace(string(content)), "\n")
+}
+
+func TestQuotedDefinition(t *testing.T) {
+	const source = "rule limit on SetLimit\n  record $RuleDefined = quote({\n    rule: unquote(join([\"limit\", event.account], \"/\"))\n    on: \"Pay\"\n    require: [{within: {`$at_most`: [{`$`: \"event.amount\"}, unquote(event.limit)]}}]\n  })\n  takes_over $RuleDefined\n"
+	definitions, err := Read(source)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"rule":"limit","on":"SetLimit","takes_over":["$RuleDefined"],"record":[{"__eventType":"$RuleDefined","$fields":{"$quote":{
+	  "rule":{"$unquote":{"$join":[["limit",{"$":"event.account"}],"/"]}},"on":"Pay",
+	  "require":[{"within":{"$at_most":[{"$":"event.amount"},{"$unquote":{"$":"event.limit"}}]}}]}}}]}`, definitions[0].Data)
+	text, err := Print(definitions[0])
+	require.NoError(t, err)
+	require.Equal(t, source, text)
+
+	for source, why := range map[string]string{
+		`function f(a) = unquote(a)`:                  "only inside quote",
+		`function f(a) = quote(a)`:                    `expected quoted JSON or unquote(...), not "a"`,
+		`function f(a) = quote(1 + 1)`:                `expected ")"`,
+		`function f(a) = quote({x: a})`:               "expected quoted JSON",
+		`function quote(a) = a`:                       "already has a meaning",
+		`function f(a) = [a, quote({x: unquote(b)})]`: `unknown name "b"`,
+	} {
+		_, err := Read(source)
+		require.ErrorContains(t, err, why, source)
+	}
 }
 
 func TestReadRuleThatRecordsDefinitions(t *testing.T) {

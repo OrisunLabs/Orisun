@@ -178,6 +178,7 @@ reaction send-postings for to-send
 | `round(a, 2, half_even)` | `$round` |
 | `sum(event.lines.amount)` | `$sum` |
 | `new_id(uuid)` | `$new_id` |
+| `quote({limit: unquote(event.limit)})` | `$quote` and `$unquote` |
 | `min(a, b)`, `add_days(date, 1)`, and so on | The operation with that name |
 | `daily-interest(a, b)` | `$call` of your own function |
 
@@ -196,6 +197,8 @@ function late-fee(owed, days) =
 
 ## Details
 
+- Inside `quote(...)`, write JSON, not the short text. Fields need no quotes, and those with `$`
+  need backticks: ``quote({`$`: "event.amount"})``.
 - Line breaks and indentation have no meaning, except that fields of an object need
   a comma if they share a line. `#` starts a comment.
 - Write decimals in quotes, such as `"0.01"`. They are text in JSON, too.

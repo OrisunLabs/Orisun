@@ -140,7 +140,7 @@ func Parse(data string) (*Rule, error) {
 		case "rule":
 			rule.name, err = parseName(value)
 		case "on":
-			rule.on, err = parseName(value)
+			rule.on, err = parseEventType(value)
 		case "id":
 			if rule.id, err = parseName(value); err == nil {
 				err = validateField(rule.id)
@@ -199,6 +199,9 @@ func (r *Rule) validate() error {
 	if err := r.checkTakesOver(); err != nil {
 		return err
 	}
+	if err := r.checkQuoted(); err != nil {
+		return err
+	}
 	return r.checkNames()
 }
 
@@ -214,6 +217,51 @@ func (r *Rule) checkTakesOver() error {
 	for _, eventType := range r.takesOver {
 		if !IsDefinition(eventType) || !r.records(eventType) {
 			return fmt.Errorf("takes_over: %s is not a definition that the rule records", eventType)
+		}
+	}
+	return nil
+}
+
+// checkQuoted refuses a definition that the rule writes as an ordinary object.
+// The rule would work out the conditions in it while it runs, and record their
+// results, such as true, in place of them.
+func (r *Rule) checkQuoted() error {
+	var check func(e *expression, seen []string) error
+	check = func(e *expression, seen []string) error {
+		results := []*expression{}
+		switch e.operator {
+		case opObject:
+			if !e.quoted {
+				return fmt.Errorf("the definition has to be in %s, or the rule would work out its expressions now", opQuote)
+			}
+		case opIf:
+			results = append(results, &e.operands[1], &e.operands[2])
+		case opDefault:
+			results = append(results, &e.operands[0], &e.operands[1])
+		case opLet:
+			results = append(results, &e.operands[len(e.names)])
+		case "$merge":
+			results = append(results, &e.operands[0], &e.operands[1])
+		case "$set":
+			results = append(results, &e.operands[0])
+		case reference:
+			if step := r.let[e.source]; step != nil && !e.local && len(e.path) == 0 && !slices.Contains(seen, e.source) {
+				seen = append(seen, e.source)
+				results = append(results, step)
+			}
+		}
+		for _, result := range results {
+			if err := check(result, seen); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, fact := range r.record {
+		if fact.whole != nil && definesCode(fact.eventType) {
+			if err := check(fact.whole, nil); err != nil {
+				return fmt.Errorf("record: %s: %w", fact.eventType, err)
+			}
 		}
 	}
 	return nil
@@ -396,7 +444,7 @@ func (r *Rule) checkReference(e *expression) error {
 	}
 	if e.source == requestName || slices.ContainsFunc(r.find, func(l lookup) bool { return l.name == e.source }) {
 		if len(e.path) > 0 && e.path[0] != eventTypeKey && e.path[0] != dateCreatedKey {
-			return validateField(e.path[0])
+			return validateRead(e.path[0])
 		}
 		return nil
 	}
@@ -406,13 +454,29 @@ func (r *Rule) checkReference(e *expression) error {
 	return fmt.Errorf("unknown name %q", e.source)
 }
 
-// validateName checks a name that a rule gives to something it can refer to.
+// errSystemName explains a refusal of a name that a later version may need.
+var errSystemName = errors.New("names that start with " + orisun.SystemPrefix + " belong to Orisun")
+
+// impliedNames have a meaning that no definition gives them, if only in some
+// places. They can be used for nothing else anywhere. This list cannot grow: a
+// name that a later version implies has to start with SystemPrefix.
+var impliedNames = map[string]string{
+	requestName: "the request",
+	rowName:     "the row of a view",
+	soFar:       "what " + opFold + " has worked out",
+}
+
+// validateName checks a name that a definition gives to something it can refer
+// to.
 func validateName(name string) error {
-	switch {
-	case name == "" || strings.ContainsRune(name, '.'):
+	if name == "" || strings.ContainsRune(name, '.') {
 		return fmt.Errorf("name %q must not be empty or contain a dot", name)
-	case name == requestName:
-		return fmt.Errorf("%q always names the request", name)
+	}
+	if strings.HasPrefix(name, orisun.SystemPrefix) {
+		return fmt.Errorf("name %q: %w", name, errSystemName)
+	}
+	if meaning := impliedNames[name]; meaning != "" {
+		return fmt.Errorf("%q always names %s", name, meaning)
 	}
 	return nil
 }
@@ -519,6 +583,9 @@ func parseRequire(raw string) ([]requirement, error) {
 			if name == "" {
 				return errors.New("every condition needs a name")
 			}
+			if strings.HasPrefix(name, orisun.SystemPrefix) {
+				return fmt.Errorf("%q: %w", name, errSystemName)
+			}
 			if slices.ContainsFunc(requirements, func(r requirement) bool { return r.name == name }) {
 				return fmt.Errorf("%q is repeated", name)
 			}
@@ -556,7 +623,8 @@ func parseRecord(raw string) ([]recording, error) {
 	return facts, nil
 }
 
-// wholeKey stands for all fields of a definition that a rule records.
+// wholeKey stands for all fields of a definition that a rule records, which is
+// an object that the request carries or that the rule quotes.
 const wholeKey = "$fields"
 
 // parseRecording reads an event of an application.
@@ -573,7 +641,7 @@ func parseFact(raw string) (event recording, err error) {
 	err = visitObject(raw, func(field, value string) (err error) {
 		// The type is a constant, so that callers can be kept from saving it.
 		if field == eventTypeKey {
-			if event.eventType, err = parseName(value); err == nil && strings.HasPrefix(event.eventType, "$") && !IsDefinition(event.eventType) {
+			if event.eventType, err = parseName(value); err == nil && orisun.IsSystemEventType(event.eventType) && !IsDefinition(event.eventType) {
 				err = fmt.Errorf("cannot record %s: types that start with $ belong to Orisun", event.eventType)
 			}
 			return err
@@ -604,12 +672,24 @@ func parseFact(raw string) (event recording, err error) {
 		err = fmt.Errorf("%s is only for definitions, such as %s; name each field of %s", wholeKey, DefinedEventType, event.eventType)
 	case event.whole != nil && len(event.fields) > 0:
 		err = fmt.Errorf("%s gives all fields, so there cannot be others", wholeKey)
+	case event.whole == nil && definesCode(event.eventType):
+		err = fmt.Errorf("%s needs %s, with an object from the request or in %s", event.eventType, wholeKey, opQuote)
 	}
 	return event, err
 }
 
-// validateField refuses names that application data cannot hold.
+// validateField refuses names that application data cannot hold, and those that
+// could become a part of the format.
 func validateField(field string) error {
+	if strings.HasPrefix(field, orisun.SystemPrefix) {
+		return fmt.Errorf("field %q: %w", field, errSystemName)
+	}
+	return validateRead(field)
+}
+
+// validateRead checks a field that an expression reads. Events may have fields
+// that start with SystemPrefix, although definitions cannot name them elsewhere.
+func validateRead(field string) error {
 	if eventdata.IsReservedKey(field) {
 		return fmt.Errorf("field %q is reserved", field)
 	}
@@ -642,7 +722,11 @@ func parsePatterns(raw string) ([]pattern, error) {
 		var eventTypes []string
 		err := visitObject(string(item), func(key, value string) (err error) {
 			if key == eventTypeKey && strings.HasPrefix(value, "[") {
-				if eventTypes, err = parseNames(value); err != nil {
+				eventTypes, err = parseNames(value)
+				for _, eventType := range eventTypes {
+					err = cmp.Or(err, orisun.CheckEventType(eventType))
+				}
+				if err != nil {
 					err = fmt.Errorf("field %q: %w", key, err)
 				}
 				return err
@@ -730,8 +814,11 @@ func parseTerms(key, raw string) ([]term, error) {
 			}
 		}
 	}
-	if err == nil {
-		err = orisun.ValidateTag(key, "", "")
+	if err == nil && key == eventTypeKey && terms[0].value == nil {
+		err = orisun.CheckEventType(terms[0].literal)
+	}
+	if err == nil && key != eventTypeKey {
+		err = validateField(key)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("field %q: %w", key, err)
@@ -748,6 +835,12 @@ func isComparison(members string) bool {
 		}
 	}
 	return false
+}
+
+// parseEventType reads the type of events that a definition is about.
+func parseEventType(raw string) (string, error) {
+	eventType, err := parseName(raw)
+	return eventType, cmp.Or(err, orisun.CheckEventType(eventType))
 }
 
 func parseName(raw string) (string, error) {

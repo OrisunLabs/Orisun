@@ -128,6 +128,18 @@ up the lines that are fees:
 }
 ```
 
+## Quoted JSON
+
+`{"$quote": json}` gives the JSON as it is, without working out anything in it. Use it for code: a
+definition that a rule [records](./rules#rules-that-record-definitions) or that a request proposes. In it,
+`{"$unquote": expression}` is replaced by the result of the expression:
+
+```json
+{"$quote": {"$at_most": [{"$": "event.amount"}, {"$unquote": {"$": "event.limit"}}]}}
+```
+
+If the limit of the event is `100`, this gives `{"$at_most": [{"$": "event.amount"}, 100]}`.
+
 ## Text
 
 `{"$join": [list, separator]}` puts single values together as text, with the separator

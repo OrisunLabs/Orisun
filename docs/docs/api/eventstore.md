@@ -347,6 +347,10 @@ live delivery, and consistency checks on writes. `GetWriteContext` retains the
 predicates that were checked. Upgrade servers before clients start sending
 non-equality operators; an older server does not understand this field.
 
+From v0.19.0 on, a server refuses a request with a field that it does not know, with
+`INVALID_ARGUMENT`. Earlier servers ignore such fields. Fields that Orisun has removed,
+such as `event_id`, are still ignored.
+
 Range predicates may inspect more candidates than equality predicates.
 PostgreSQL and SQLite use exact decimal comparators for numeric ranges, so
 existing numeric-cast indexes do not directly accelerate that comparison. Prefer selective equality fields alongside ranges.
@@ -357,7 +361,9 @@ The server rejects the entire request with `INVALID_ARGUMENT` before touching
 storage when any of these rules fail:
 
 - `boundary` is empty, `events` is empty, or event JSON is invalid;
-- a `$RuleDefined`, `$FunctionDefined`, or `$TypeDefined` event is not valid, or metadata contains `$recorded_by`;
+- a `$RuleDefined`, `$FunctionDefined`, or `$TypeDefined` event is not valid, or a metadata field starts with `$`;
+- an event type starts with `$`, unless it is a [system event that callers can save](../concepts/rules#system-events);
+- the request, or anything in it, has a field or enum value that the server does not know;
 - an observation has no query or position;
 - a query has no criteria, a criterion has no tags, or a tag has no key;
 - a position is neither exactly `{-1, -1}` nor a pair of non-negative values;
@@ -1360,8 +1366,8 @@ grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/DryRunRule <<'EOF'
 EOF
 ```
 
-- `limit` bounds the violations, rows, or requests that are returned. All are counted. `0`
-  returns only the counts.
+- `limit` bounds the violations, rows, or requests that are returned. Without it, or with `0`, it
+  is 100. All are counted either way.
 - `missing_indexes`, for rules and views, lists the event indexes that the definition needs.
   Create them with [`CreateIndex`](#createindex) before you save it.
 - `definitions`, from both previews, is an observation. Put it in the `consistency` of the save to

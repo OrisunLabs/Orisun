@@ -175,15 +175,15 @@ var transitions = []struct {
 	rule, on, law string
 	after         []string
 }{
-	{"index-defined-once", orisun.IndexDefinedEventType, "no index with this name is building or ready",
+	{"$index-defined-once", orisun.IndexDefinedEventType, "no index with this name is building or ready",
 		[]string{orisun.IndexFailedEventType, orisun.IndexDropRequestedEventType, orisun.IndexDroppedEventType}},
-	{"index-ready-after-defined", orisun.IndexReadyEventType, "the index is building",
+	{"$index-ready-after-defined", orisun.IndexReadyEventType, "the index is building",
 		[]string{orisun.IndexDefinedEventType}},
-	{"index-failed-after-defined-or-ready", orisun.IndexFailedEventType, "the index is building or ready",
+	{"$index-failed-after-defined-or-ready", orisun.IndexFailedEventType, "the index is building or ready",
 		[]string{orisun.IndexDefinedEventType, orisun.IndexReadyEventType}},
-	{"index-drop-requested-after-defined", orisun.IndexDropRequestedEventType, "the index exists and is not being dropped",
+	{"$index-drop-requested-after-defined", orisun.IndexDropRequestedEventType, "the index exists and is not being dropped",
 		[]string{orisun.IndexDefinedEventType, orisun.IndexReadyEventType, orisun.IndexFailedEventType}},
-	{"index-dropped-after-requested", orisun.IndexDroppedEventType, "the index is being dropped",
+	{"$index-dropped-after-requested", orisun.IndexDroppedEventType, "the index is being dropped",
 		[]string{orisun.IndexDropRequestedEventType}},
 }
 

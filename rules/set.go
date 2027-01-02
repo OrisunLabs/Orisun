@@ -39,7 +39,25 @@ func IsDefinition(eventType string) bool {
 	return strings.HasPrefix(eventType, "$") && slices.Contains(definitionEventTypes, eventType)
 }
 
-// ParseChange reads a definition. The event type must satisfy IsDefinition.
+// definesCode reports whether events of this type hold expressions.
+func definesCode(eventType string) bool {
+	return IsDefinition(eventType) && strings.HasSuffix(eventType, "Defined")
+}
+
+// ParseNewChange reads a definition that is about to be saved. What it refuses
+// beyond ParseChange does not affect definitions that a log already holds, so a
+// check that a later version adds belongs here.
+func ParseNewChange(eventType, data string) (Change, error) {
+	change, err := ParseChange(eventType, data)
+	if err == nil && strings.HasPrefix(change.name, orisun.SystemPrefix) {
+		err = fmt.Errorf("%s: the name %q is not allowed, because %w", eventType, change.name, errSystemName)
+	}
+	return change, err
+}
+
+// ParseChange reads a definition from a log. The event type must satisfy
+// IsDefinition. It must accept everything that any earlier version saved:
+// otherwise an upgrade would stop the boundary from saving at all.
 func ParseChange(eventType, data string) (Change, error) {
 	change := Change{eventType: eventType}
 	var err error
@@ -193,6 +211,9 @@ func (s *Set) With(changes ...Change) *Set {
 
 // check refuses definitions that do not fit together. Saves are checked as a
 // whole, so that a function or type and the rules that use it can change at once.
+// It covers definitions that were saved long ago, too, because a new one can break
+// them. A check that a later version adds must not refuse those that fitted
+// together before.
 func (s *Set) check() error {
 	if err := s.checkSenders(); err != nil {
 		return err

@@ -101,8 +101,9 @@ always persist their actual context.
 This applies to every upgrade to PostgreSQL schema version `7` or SQLite event
 version `12`. In one transaction per boundary, startup:
 
-1. Refuses to continue, changing nothing, if an event already has one of the
-   reserved [system event types](../concepts/rules#system-events).
+1. Refuses to continue, changing nothing, if an event already has a type that starts
+   with `$`, which are now [system events](../concepts/rules#system-events). Events that
+   Orisun itself saved in the admin boundary are fine.
 2. Saves the five rules that keep index events in order.
 3. Saves `$IndexDefined` for each managed index, followed by `$IndexReady` if the
    database index is valid and matches its definition, or `$IndexFailed` if it

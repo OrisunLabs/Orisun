@@ -3,6 +3,7 @@ package postgres
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -426,13 +427,20 @@ func TestPostgresRuleStorageUpgrade(t *testing.T) {
 	require.NoError(t, RunDbScripts(db, "test_boundary", "public", t.Context()))
 	require.Equal(t, boundarySchemaVersion, version())
 
-	for _, eventType := range orisun.SystemEventTypes() {
+	// An application may have used any type with $, but Orisun itself used some.
+	allowed := orisun.EarlierSystemEventTypes()
+	for _, eventType := range append(append(orisun.SystemEventTypes(), "$Later"), allowed...) {
 		clearTestEvents(t, db)
 		_, err := db.Exec(`INSERT INTO public.test_boundary_orisun_es_event (global_id, transaction_id, event_type, date_created, metadata, data)
 			VALUES (0, 1, $1, '2026-01-01T00:00:00Z', '{}', '{}')`, eventType)
 		require.NoError(t, err)
 		setVersion(6)
-		require.ErrorContains(t, RunDbScripts(db, "test_boundary", "public", t.Context()), eventType+", which is now reserved")
+		err = RunDbScripts(db, "test_boundary", "public", t.Context())
+		if slices.Contains(allowed, eventType) {
+			require.NoError(t, err)
+			continue
+		}
+		require.ErrorContains(t, err, eventType+"; types that start with $ now belong")
 		require.Equal(t, 6, version())
 	}
 }

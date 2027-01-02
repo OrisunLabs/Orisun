@@ -60,11 +60,12 @@ func (q latestQuery) sql(exclude bool) string {
 func (q latestQuery) run(conn *sqlite.Conn) (tx, gid int64, err error) {
 	tx, gid = -1, -1
 	var system bool
+	var prefix [len(orisun.SystemPrefix)]byte
 	options := sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error {
 		tx, gid = stmt.ColumnInt64(0), stmt.ColumnInt64(1)
 		if q.hidesSystemEvents {
-			// Compare the length first: it avoids copying the type of most events.
-			system = orisun.CanBeSystemEventType(stmt.ColumnLen(2)) && orisun.IsSystemEventType(stmt.ColumnText(2))
+			// Reading only the prefix avoids copying the type.
+			system = stmt.ColumnBytes(2, prefix[:]) == len(prefix) && orisun.IsSystemEventType(string(prefix[:]))
 		}
 		return nil
 	}}

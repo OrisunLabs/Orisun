@@ -184,7 +184,12 @@ func saveFirstEvents(conn *sqlite.Conn, existing []eventstore.BoundaryIndex, now
 	if err := insertWriteContext(conn, lastID, "[]"); err != nil {
 		return err
 	}
-	return insertEventBatch(conn, prepareEventRows(events), nil, firstID, lastID, storedTime(now()))
+	// Orisun wrote these itself, under names that callers cannot use.
+	rows := make([]preparedEventRow, len(events))
+	for i, event := range events {
+		rows[i] = preparedEventRow{eventType: event.EventType, data: event.DataJSON, metadata: event.MetadataJSON}
+	}
+	return insertEventBatch(conn, rows, nil, firstID, lastID, storedTime(now()))
 }
 
 // moveIndexesIntoLog replaces the definitions that earlier releases kept in a
@@ -220,9 +225,10 @@ func moveIndexesIntoLog(conn *sqlite.Conn, now func() time.Time) error {
 // refuseReservedEventTypes stops an upgrade from giving meaning to events that
 // an earlier release stored as ordinary application data, or hiding them.
 func refuseReservedEventTypes(conn *sqlite.Conn) error {
-	return sqlitex.ExecuteTransient(conn, "SELECT global_id, event_type FROM orisun_es_event WHERE NOT ("+visibleEventSQL+") ORDER BY global_id LIMIT 1", &sqlitex.ExecOptions{
+	return sqlitex.ExecuteTransient(conn, "SELECT global_id, event_type FROM orisun_es_event WHERE NOT ("+visibleEventSQL+") AND event_type NOT IN ('"+
+		strings.Join(eventstore.EarlierSystemEventTypes(), "', '")+"') ORDER BY global_id LIMIT 1", &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
-			return fmt.Errorf("the event at position %d has the type %s, which is now reserved for Orisun", stmt.ColumnInt64(0), stmt.ColumnText(1))
+			return fmt.Errorf("the event at position %d has the type %s; types that start with $ now belong to Orisun", stmt.ColumnInt64(0), stmt.ColumnText(1))
 		},
 	})
 }

@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -17,7 +18,8 @@ type DryRunResult struct {
 	Evaluated int
 	// Rejected counts evaluated events that break the rule.
 	Rejected int
-	// Violations holds the earliest rejected events, up to the requested limit.
+	// Violations holds the earliest rejected events, up to the requested limit, or
+	// up to 100 if it was 0.
 	Violations []Violation
 	// UnseenFields lists fields that the rule reads but that no judged event, or
 	// none of the events found for it, has. A name may be misspelled: a missing
@@ -33,6 +35,19 @@ type DryRunResult struct {
 type Violation struct {
 	Position orisun.Position
 	Reason   string
+}
+
+// defaultPreviewLimit is how many examples a dry run or a preview returns unless
+// the caller says otherwise.
+const defaultPreviewLimit = 100
+
+// PreviewLimit returns how many examples to return. Zero means that the caller
+// did not say.
+func PreviewLimit(limit int) (int, error) {
+	if limit < 0 {
+		return 0, statuscode.New(statuscode.InvalidArgument, "limit cannot be negative")
+	}
+	return cmp.Or(limit, defaultPreviewLimit), nil
 }
 
 // DryRun judges a boundary's history by a proposed rule in one ordered pass.
@@ -117,16 +132,18 @@ type DryRunValue struct {
 // NewDryRun prepares a pass over the $RuleDefined payload definition that keeps
 // at most limit violations. The rule may call the functions of the active set.
 func NewDryRun(active *Set, definition string, limit int) (*DryRun, error) {
-	if limit < 0 {
-		return nil, statuscode.New(statuscode.InvalidArgument, "limit cannot be negative")
+	limit, err := PreviewLimit(limit)
+	if err != nil {
+		return nil, err
 	}
-	rule, err := Parse(definition)
+	change, err := ParseNewChange(DefinedEventType, definition)
 	if err != nil {
 		return nil, statuscode.New(statuscode.InvalidArgument, err.Error())
 	}
-	if err := active.With(Change{eventType: DefinedEventType, name: rule.name, rule: rule}).check(); err != nil {
+	if err := active.With(change).check(); err != nil {
 		return nil, err
 	}
+	rule := change.rule
 	run := &DryRun{rule: rule, active: active, limit: limit, ids: make(map[string]orisun.Position)}
 	run.latest = make(map[string]*replayLookup, len(rule.find))
 	for _, l := range rule.find {

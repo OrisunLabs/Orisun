@@ -26,7 +26,7 @@ subscribe as before. You can write definitions as JSON or as
 
 Definitions stay in your log, so their
 [format](https://orisunlabs.github.io/Orisun/docs/concepts/definition-format) keeps its meaning
-from this version on.
+from this version on. Names that start with `$` are kept free for later versions.
 
 Also new, over gRPC and for Go applications that embed Orisun:
 
@@ -56,9 +56,14 @@ Fixed on PostgreSQL: a save whose data the database refuses, such as text with t
 - **The first application event of a new boundary is not at the first position.** Every
   boundary starts with five rules about its indexes. Code that writes to Orisun's tables
   directly, such as a test helper, can collide with them.
-- **Some event types are reserved,** such as `$RuleDefined` and `$IndexDefined`. Queries
-  return these events only if they name the type. The upgrade stops, changing nothing, if
-  a boundary already has events of a reserved type.
+- **Event types that start with `$` belong to Orisun.** Callers can save only the
+  [definitions](https://orisunlabs.github.io/Orisun/docs/concepts/rules#system-events), and
+  queries return such events only if they name the type. This includes the `$BoundaryCreated`,
+  `$BoundaryActivated`, `$BoundaryProvisioningFailed`, and user events of the admin boundary. The
+  upgrade stops, changing nothing, if an application has saved events of any other type with `$`.
+- **Metadata fields that start with `$` belong to Orisun.** Saves that send one are refused.
+- **Unknown request fields are refused.** The gRPC server used to ignore fields and enum values
+  that it does not know, and now returns `INVALID_ARGUMENT`. Upgrade servers before clients.
 - **A SQLite directory can be open in only one process.** A second one fails to start.
 
 ## Before you use rules

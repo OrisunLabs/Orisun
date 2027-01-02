@@ -420,7 +420,7 @@ the database to match, and saves the outcome. If a node stops during a build,
 another node or the restarted one continues from the log.
 
 Five [rules](./rules) that every boundary starts with fix the order of these
-events. One of them, `index-defined-once`, rejects `$IndexDefined` while an index
+events. One of them, `$index-defined-once`, rejects `$IndexDefined` while an index
 with that name is defined or ready. No writer can therefore define it twice.
 
 - `CreateIndex` returns once the index is ready. If the caller stops waiting, the

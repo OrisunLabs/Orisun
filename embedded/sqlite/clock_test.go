@@ -24,7 +24,8 @@ func TestStartWithClock(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	batch, err := store.GetEvents(ctx, &orisun.GetEventsRequest{Boundary: cfg.Admin.Boundary, Count: 100})
+	batch, err := store.GetEvents(ctx, &orisun.GetEventsRequest{Boundary: cfg.Admin.Boundary, Count: 100,
+		Query: &orisun.Query{Criteria: []*orisun.Criterion{{Tags: []*orisun.Tag{{Key: orisun.EventTypeKey, Value: "$BoundaryCreated"}}}}}})
 	require.NoError(t, err)
 	require.NotEmpty(t, batch)
 	for _, event := range batch {

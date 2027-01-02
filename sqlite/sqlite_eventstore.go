@@ -108,7 +108,7 @@ func renderCriteriaSQL(criteria []map[string]any, hide bool) (string, error) {
 
 // visibleEventSQL excludes system events, which only a criterion that names their
 // type may match.
-var visibleEventSQL = "event_type NOT IN ('" + strings.Join(eventstore.SystemEventTypes(), "', '") + "')"
+const visibleEventSQL = "substr(event_type, 1, 1) <> '" + eventstore.SystemPrefix + "'"
 
 // renderCriterionPredicate owns content-query comparison for reads and CCC.
 // Index metadata must never change which events a content query observes.

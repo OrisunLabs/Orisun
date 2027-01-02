@@ -68,6 +68,46 @@ func Definitions(t *testing.T, store *orisun.OrisunServer, boundary, other strin
 		return string(text)
 	}
 
+	t.Run("names", func(t *testing.T) {
+		refused := func(err error, why string) {
+			t.Helper()
+			require.Equal(t, statuscode.InvalidArgument, statuscode.CodeOf(err), "%v", err)
+			require.ErrorContains(t, err, why)
+		}
+		for _, eventType := range []string{"$Later", "$"} {
+			_, err := save(boundary, definedEvent{orisun.EventTypeKey: eventType})
+			refused(err, "belong to Orisun")
+		}
+		for _, eventType := range []string{
+			orisun.ViewReadyEventType, orisun.ViewFailedEventType, orisun.ReactionBlockedEventType,
+			orisun.IndexReadyEventType, orisun.IndexFailedEventType, orisun.IndexDroppedEventType, "$BoundaryCreated",
+		} {
+			_, err := save(boundary, definedEvent{orisun.EventTypeKey: eventType, "view": "v", "reaction": "r", "index": "i"})
+			refused(err, "reports what Orisun did")
+		}
+		for _, metadata := range []string{`{"$sent_by":{"reaction":"r"}}`, `{"a":1,"\u0024recorded_by":1}`, `{"$later":null}`} {
+			_, err := store.SaveEventsV2(t.Context(), []orisun.EventWithMapTags{{EventType: "Named", Data: `{}`, Metadata: metadata}}, boundary, nil)
+			refused(err, "belong to Orisun")
+		}
+		for _, metadata := range []string{`{"a":{"$b":1}}`, `["$b"]`, `{"a$":1}`} {
+			_, err := store.SaveEventsV2(t.Context(), []orisun.EventWithMapTags{{EventType: "Named", Data: `{"$field":1}`, Metadata: metadata}}, boundary, nil)
+			require.NoError(t, err)
+		}
+		// The rules that Orisun put into the log itself.
+		builtIn := eventsOf(t, store, boundary, orisun.RuleDefinedEventType)
+		require.NotEmpty(t, builtIn)
+		for _, event := range builtIn {
+			var rule definedEvent
+			require.NoError(t, json.Unmarshal([]byte(event.Data), &rule))
+			require.True(t, strings.HasPrefix(rule["rule"].(string), orisun.SystemPrefix))
+			rule[orisun.EventTypeKey] = orisun.RuleDefinedEventType
+			_, err := save(boundary, rule)
+			refused(err, "belong to Orisun")
+			_, err = save(boundary, definedEvent{orisun.EventTypeKey: orisun.RuleRetiredEventType, "rule": rule["rule"]})
+			refused(err, "belong to Orisun")
+		}
+	})
+
 	t.Run("expressions", func(t *testing.T) {
 		var samples struct {
 			Functions []definedEvent

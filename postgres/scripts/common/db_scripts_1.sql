@@ -55,18 +55,14 @@ BEGIN
 END;
 $$;
 
--- System events describe the boundary itself. Only a criterion that names their
--- type matches them. This list must equal orisun.SystemEventTypes in Go.
-CREATE OR REPLACE FUNCTION orisun_system_event_types()
-RETURNS TEXT LANGUAGE SQL IMMUTABLE AS $$
- SELECT '''$RuleDefined'', ''$RuleRetired'', ''$FunctionDefined'', ''$FunctionRetired'', ''$TypeDefined'', ''$TypeRetired'', ''$ViewDefined'', ''$ViewReady'', ''$ViewFailed'', ''$ViewRetired'', ''$ReactionDefined'', ''$ReactionBlocked'', ''$ReactionRetired'', ''$IndexDefined'', ''$IndexReady'', ''$IndexFailed'', ''$IndexDropRequested'', ''$IndexDropped'''
-$$;
-
+-- Types that start with $ describe the boundary itself. Only a criterion that
+-- names their type matches them.
+--
 -- The predicate for every query that names no type. The Go compiler renders it
 -- identically (criterion_sql.go).
 CREATE OR REPLACE FUNCTION orisun_visible_event_sql(row_prefix TEXT DEFAULT '')
 RETURNS TEXT LANGUAGE SQL IMMUTABLE SET search_path FROM CURRENT AS $$
- SELECT format('((%sevent_type) NOT IN (%s))', row_prefix, orisun_system_event_types())
+ SELECT format('(left((%sevent_type), 1) <> ''$'')', row_prefix)
 $$;
 
 -- Stored rows keep the envelope in typed columns and application fields in
@@ -485,7 +481,7 @@ BEGIN
                     FOREACH criterion_shape IN ARRAY shapes
                         LOOP
                             -- System events match only criteria naming their type.
-                            CONTINUE WHEN event_record.document ->> '__eventType' IN ({{system_event_types}})
+                            CONTINUE WHEN left(event_record.document ->> '__eventType', 1) = '$'
                                 AND NOT criterion_shape ? '__eventType';
                             SELECT jsonb_object_agg(key, event_record.document ->> key)
                             INTO event_criterion
@@ -616,7 +612,6 @@ BEGIN
         SELECT format('SELECT GREATEST(%s, -1)', string_agg(format('(SELECT MAX(global_id) FROM %I.%I WHERE event_type = %L)',
             schema_name, boundary_name || '_orisun_es_event', definition_type), ', '))
         FROM unnest(ARRAY['$RuleDefined', '$RuleRetired', '$FunctionDefined', '$FunctionRetired', '$TypeDefined', '$TypeRetired', '$ViewDefined', '$ViewRetired', '$ReactionDefined', '$ReactionRetired']) AS definition_type)));
-    definition := replace(definition, '{{system_event_types}}', orisun_system_event_types());
     definition := replace(definition, '{{lock_name}}', quote_literal(schema_name || '.' || boundary_name || '::position_draw'));
     EXECUTE definition;
 END;

@@ -191,14 +191,15 @@ func refuseReservedEventTypes(ctx context.Context, tx *sql.Tx, eventTable string
 	var position int64
 	var eventType string
 	err := tx.QueryRowContext(ctx, "SELECT global_id, event_type FROM "+eventTable+
-		" WHERE event_type IN ("+systemEventTypeList+") ORDER BY global_id LIMIT 1").Scan(&position, &eventType)
+		" WHERE left(event_type, 1) = '"+eventstore.SystemPrefix+"' AND event_type <> ALL($1) ORDER BY global_id LIMIT 1",
+		pq.Array(eventstore.EarlierSystemEventTypes())).Scan(&position, &eventType)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("the event at position %d has the type %s, which is now reserved for Orisun", position, eventType)
+	return fmt.Errorf("the event at position %d has the type %s; types that start with $ now belong to Orisun", position, eventType)
 }
 
 // Envelope keys held in version 4 and 5 documents. Events written before

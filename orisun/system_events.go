@@ -1,8 +1,13 @@
 package orisun
 
 import (
+	"fmt"
 	"slices"
 	"strings"
+
+	boundaryevents "github.com/OrisunLabs/Orisun/boundary/events"
+	"github.com/OrisunLabs/Orisun/internal/eventdata"
+	"github.com/OrisunLabs/Orisun/internal/statuscode"
 )
 
 const (
@@ -40,30 +45,92 @@ const (
 	IndexDroppedEventType       = "$IndexDropped"
 )
 
-// systemEventTypes share the log with application events but describe the
-// boundary itself. A criterion matches one only if it requires that type by
-// name, so application queries never observe them by accident. Reads, latest
-// lookups, consistency checks, and rules must all apply this in the same way:
-// otherwise a caller could observe one context and be judged against another.
+// SystemPrefix starts every name that belongs to Orisun: event types, metadata
+// fields, and the names and fields of definitions. Callers can use none of them
+// unless Orisun gave it a meaning, so a later version can give a meaning to any
+// other one without changing what a log already says.
+const SystemPrefix = "$"
+
+// systemEventTypes are those that this version knows.
 var systemEventTypes = []string{
 	RuleDefinedEventType, RuleRetiredEventType, FunctionDefinedEventType, FunctionRetiredEventType,
 	TypeDefinedEventType, TypeRetiredEventType,
 	ViewDefinedEventType, ViewReadyEventType, ViewFailedEventType, ViewRetiredEventType,
 	ReactionDefinedEventType, ReactionBlockedEventType, ReactionRetiredEventType,
 	IndexDefinedEventType, IndexReadyEventType, IndexFailedEventType, IndexDropRequestedEventType, IndexDroppedEventType,
+	boundaryevents.EventTypeBoundaryCreated, boundaryevents.EventTypeBoundaryActivated, boundaryevents.EventTypeBoundaryFailed,
 }
 
-// SystemEventTypes returns the event types hidden from unnamed queries.
+// outcomeEventTypes report what Orisun itself did. Nobody else can know, so
+// callers cannot save them.
+var outcomeEventTypes = []string{
+	ViewReadyEventType, ViewFailedEventType, ReactionBlockedEventType,
+	IndexReadyEventType, IndexFailedEventType, IndexDroppedEventType,
+	boundaryevents.EventTypeBoundaryCreated, boundaryevents.EventTypeBoundaryActivated, boundaryevents.EventTypeBoundaryFailed,
+}
+
+// EarlierSystemEventTypes lists what Orisun itself saved before v0.19.0, in the
+// admin boundary. The types of users have no meaning any more. An upgrade finds
+// any other type with SystemPrefix only if an application used it.
+func EarlierSystemEventTypes() []string {
+	return []string{
+		boundaryevents.EventTypeBoundaryCreated, boundaryevents.EventTypeBoundaryActivated, boundaryevents.EventTypeBoundaryFailed,
+		"$UserCreated", "$UserDeleted", "$UserPasswordChanged", "$RolesChanged",
+	}
+}
+
+// SystemEventTypes returns the system event types that this version knows.
 func SystemEventTypes() []string { return slices.Clone(systemEventTypes) }
 
-// IsSystemEventType reports whether queries must name this type to match it.
-func IsSystemEventType(eventType string) bool {
-	return strings.HasPrefix(eventType, "$") && slices.Contains(systemEventTypes, eventType)
+// IsSystemEventType reports whether events of this type describe the boundary
+// itself. They share the log with application events, but a criterion matches one
+// only if it requires that type by name, so application queries never observe
+// them by accident. Reads, latest lookups, consistency checks, and rules must all
+// apply this in the same way: otherwise a caller could observe one context and be
+// judged against another.
+func IsSystemEventType(eventType string) bool { return strings.HasPrefix(eventType, SystemPrefix) }
+
+// CheckEventType refuses a system event type that this version does not know.
+func CheckEventType(eventType string) error {
+	if IsSystemEventType(eventType) && !slices.Contains(systemEventTypes, eventType) {
+		return fmt.Errorf("unknown event type %s: types that start with %s belong to Orisun", eventType, SystemPrefix)
+	}
+	return nil
 }
 
-// CanBeSystemEventType reports whether any system event type has this length.
-func CanBeSystemEventType(length int) bool {
-	return slices.ContainsFunc(systemEventTypes, func(name string) bool { return len(name) == length })
+// checkCaller refuses events in which a caller speaks for Orisun. Every way in
+// for callers includes it. Orisun saves its own events without it.
+func (events PreparedEventBatch) checkCaller() error {
+	for i, event := range events {
+		if err := event.checkCaller(); err != nil {
+			return statuscode.Errorf(statuscode.InvalidArgument, "event %d: %v", i, err)
+		}
+	}
+	return nil
+}
+
+func (e PreparedEvent) checkCaller() error {
+	if err := CheckEventType(e.EventType); err != nil {
+		return err
+	}
+	if IsSystemEventType(e.EventType) && slices.Contains(outcomeEventTypes, e.EventType) {
+		return fmt.Errorf("callers cannot save %s, which reports what Orisun did", e.EventType)
+	}
+	metadata := strings.TrimLeft(e.MetadataJSON, " \t\r\n")
+	if !strings.HasPrefix(metadata, "{") {
+		return nil // metadata can be any JSON value, and only an object has fields
+	}
+	reserved := ""
+	err := eventdata.VisitRootMembers(metadata, func(key, _ string) bool {
+		if strings.HasPrefix(key, SystemPrefix) {
+			reserved = key
+		}
+		return reserved == ""
+	})
+	if err == nil && reserved != "" {
+		err = fmt.Errorf("metadata field %q: fields that start with %s belong to Orisun", reserved, SystemPrefix)
+	}
+	return err
 }
 
 // RequiresEventType reports whether an encoded criterion matches only events of

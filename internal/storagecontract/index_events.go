@@ -2,6 +2,7 @@ package storagecontract
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -21,6 +22,10 @@ func IndexEvents(t *testing.T, saver orisun.EventsSaver, boundary string) {
 	save := func(events ...orisun.PreparedEvent) error {
 		_, _, err := saver.SavePrepared(t.Context(), events, boundary, nil)
 		return err
+	}
+	for i := range initial {
+		// Only Orisun can use the real names, when it creates a boundary.
+		initial[i].DataJSON = strings.Replace(initial[i].DataJSON, `"$index-`, `"index-`, 1)
 	}
 	require.NoError(t, save(initial...))
 

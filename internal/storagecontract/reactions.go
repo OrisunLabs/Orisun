@@ -162,7 +162,7 @@ func Reactions(t *testing.T, store *orisun.OrisunServer, previews ReactionStore,
 		require.Equal(t, "2026-01-31", was.Request["period"])
 		require.Contains(t, was.Reason, "the account is not frozen")
 		fact := eventsOf(t, store, boundary, "FeeCharged")[0]
-		require.Contains(t, strings.ReplaceAll(fact.Metadata, " ", ""), `"reaction":"charge-fees"`)
+		require.Contains(t, strings.ReplaceAll(fact.Metadata, " ", ""), `"$sent_by":{"reaction":"charge-fees"}`)
 	})
 	t.Run("catches up with time", func(t *testing.T) {
 		clock.Set("2026-05-02T00:00:00Z")

@@ -230,7 +230,7 @@ func Operands(operator string) (count int, known bool) {
 	switch operator {
 	case reference, opLet, opFold, opCall, opNewID, opSum, opRound, opAny, opAll:
 		return 0, true
-	case opNot:
+	case opNot, opQuote, opUnquote:
 		return 1, true
 	case opDefault, opEqual, opGet:
 		return 2, true

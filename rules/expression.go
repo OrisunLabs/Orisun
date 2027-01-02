@@ -28,6 +28,10 @@ const (
 	opGet     = "$get"
 	opCall    = "$call"
 	opNewID   = "$new_id"
+
+	// opQuote gives the JSON in it as it is, except for what opUnquote works out.
+	opQuote   = "$quote"
+	opUnquote = "$unquote"
 	// Lists and objects are written as themselves.
 	opList   = "[]"
 	opObject = "{}"
@@ -98,6 +102,7 @@ type expression struct {
 	// names of an object's fields, or of what $let and $fold introduce, whose
 	// first name is held at slot. For $call, the function; for $round, the way.
 	names    []string
+	quoted   bool  // an object from a $quote
 	order    []int // in which the names of a $let can be worked out
 	operands []expression
 	strict   *operation
@@ -182,11 +187,80 @@ func (p parser) parse(raw string) (expression, error) {
 	} else if operator == opLet {
 		return expression{}, fmt.Errorf("%s: needs %q beside it, which uses the names", opLet, inLet)
 	}
+	if operator == opQuote {
+		// Its body is not an expression, and reading it makes one.
+		quoted, err := p.parseQuoted(members[operator], 1)
+		if err != nil {
+			return expression{}, fmt.Errorf("%s: %w", opQuote, err)
+		}
+		return quoted, nil
+	}
 	parsed, err := p.parseOperation(operator, members[operator], body)
 	if err != nil {
 		return expression{}, fmt.Errorf("%s: %w", operator, err)
 	}
 	return parsed, nil
+}
+
+// parseQuoted reads JSON that stands for itself, whatever it means elsewhere,
+// and makes it an expression that gives this JSON. Only an $unquote is worked
+// out, and its result takes its place. The level counts the quotes around: as
+// in Lisp, an $unquote belongs to the innermost one that it is not yet paired
+// with, so quoted code can itself quote.
+func (p parser) parseQuoted(raw string, level int) (expression, error) {
+	raw = strings.TrimSpace(raw)
+	if p.depth++; p.depth > maxDepth {
+		return expression{}, fmt.Errorf("expressions cannot nest deeper than %d levels", maxDepth)
+	}
+	switch raw[0] {
+	case '[':
+		items, err := parseItems(raw)
+		list := expression{operator: opList, gives: kindList, operands: make([]expression, len(items))}
+		for i, item := range items {
+			if err == nil {
+				if list.operands[i], err = p.parseQuoted(item, level); err != nil {
+					err = fmt.Errorf("item %d: %w", i+1, err)
+				}
+			}
+		}
+		return list, err
+	case '{':
+	default:
+		text, err := scalarText(raw)
+		if err != nil {
+			return expression{}, err
+		}
+		return expression{constant: scalar(raw), gives: kindOfConstant(raw, text)}, nil
+	}
+	object := expression{operator: opObject, gives: kindObject, quoted: true}
+	members := make(map[string]string)
+	if err := visitObject(raw, func(name, value string) error { members[name] = value; return nil }); err != nil {
+		return expression{}, err
+	}
+	inside := level
+	if quote, ok := members[opQuote]; ok && len(members) == 1 && quote != "" {
+		inside++
+	}
+	if unquote, ok := members[opUnquote]; ok {
+		if len(members) > 1 {
+			return expression{}, fmt.Errorf("%s has to be the only field of its object", opUnquote)
+		}
+		if inside--; inside == 0 {
+			parsed, err := p.parse(unquote)
+			if err != nil {
+				err = fmt.Errorf("%s: %w", opUnquote, err)
+			}
+			return parsed, err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		field, err := p.parseQuoted(members[name], inside)
+		if err != nil {
+			return expression{}, fmt.Errorf("field %q: %w", name, err)
+		}
+		object.names, object.operands = append(object.names, name), append(object.operands, field)
+	}
+	return object, nil
 }
 
 func kindOfConstant(raw, text string) kind {
@@ -256,6 +330,8 @@ func (p parser) parseOperation(operator, raw, body string) (parsed expression, e
 		return p.parseFold(raw)
 	case opCall:
 		return p.parseCall(raw)
+	case opUnquote:
+		return parsed, fmt.Errorf("has a meaning only inside %s", opQuote)
 	case opNewID:
 		parsed.gives = kindText
 		if form, err := parseName(raw); err != nil || form != "uuid" {
@@ -338,7 +414,7 @@ func (p *parser) introduce(name string) error {
 	if err := validateName(name); err != nil {
 		return err
 	}
-	if name != soFar && slices.Contains(p.locals, name) {
+	if slices.Contains(p.locals, name) {
 		return fmt.Errorf("%q already has a meaning here", name)
 	}
 	p.locals = append(slices.Clip(p.locals), name)
@@ -358,9 +434,6 @@ func (p parser) parseLet(raw, body string) (expression, error) {
 	}
 	parsed.names = slices.Sorted(maps.Keys(steps))
 	for _, name := range parsed.names {
-		if name == soFar {
-			return parsed, fmt.Errorf("%q belongs to %s", soFar, opFold)
-		}
 		if err := p.introduce(name); err != nil {
 			return parsed, err
 		}
@@ -450,18 +523,13 @@ func (p parser) parseFold(raw string) (expression, error) {
 		return parsed, fmt.Errorf("start: %w", err)
 	}
 	item, err := parseName(parts["as"])
-	if err == nil && item == soFar {
-		err = fmt.Errorf("%q always names the result so far", soFar)
-	}
 	if err == nil {
 		err = p.introduce(item)
 	}
 	if err != nil {
 		return parsed, fmt.Errorf("as: %w", err)
 	}
-	if err := p.introduce(soFar); err != nil {
-		return parsed, err
-	}
+	p.locals = append(slices.Clip(p.locals), soFar) // folds inside one another each have theirs
 	next, err := p.parse(parts["next"])
 	if err != nil {
 		return parsed, fmt.Errorf("next: %w", err)

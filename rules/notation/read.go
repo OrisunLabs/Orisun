@@ -68,7 +68,7 @@ func Read(source string) (definitions []Definition, err error) {
 		var out strings.Builder
 		data.writeJSON(&out)
 		definition.Data = out.String()
-		if _, err := rules.ParseChange(definition.EventType, definition.Data); err != nil {
+		if _, err := rules.ParseNewChange(definition.EventType, definition.Data); err != nil {
 			return nil, lineError(line, "%s: %w", name, err)
 		}
 		definitions = append(definitions, definition)
@@ -537,7 +537,7 @@ func (r *reader) single() node {
 		r.expect(")")
 		return inside
 	case r.takeSymbol("["):
-		return list(r.values("]")...)
+		return list(r.values("]", r.expression)...)
 	case t.is("{"):
 		return r.object()
 	case t.kind != nameToken:
@@ -557,6 +557,33 @@ func (r *reader) single() node {
 	return operation("$", text(r.path()))
 }
 
+// quoted reads JSON that stands for itself. Its field names can be anything, and
+// unquote(...) is the only thing in it that is worked out.
+func (r *reader) quoted() node {
+	if r.depth++; r.depth > maxDepth {
+		r.fail("expressions are nested too deep")
+	}
+	defer func() { r.depth-- }()
+	t := r.peek()
+	switch {
+	case t.is("{"):
+		return r.fields(r.name, r.quoted)
+	case r.takeSymbol("["):
+		return list(r.values("]", r.quoted)...)
+	case t.kind == nameToken && !t.quoted && t.text == "unquote" && r.following().is("("):
+		r.take()
+		r.take()
+		inside := r.expression()
+		r.expect(")")
+		return operation(unquote, inside)
+	case t.kind == stringToken, t.kind == numberToken, t.is("-") && r.following().kind == numberToken,
+		t.kind == nameToken && !t.quoted && (t.text == "true" || t.text == "false"):
+		return r.single()
+	}
+	r.fail("expected quoted JSON or unquote(...), not %s", t)
+	return node{}
+}
+
 func (r *reader) number(sign string) node {
 	digits := sign + r.peek().text
 	if n, err := strconv.ParseInt(digits, 10, 64); err != nil || strconv.FormatInt(n, 10) != digits {
@@ -567,7 +594,7 @@ func (r *reader) number(sign string) node {
 }
 
 // values reads what stands between brackets, after the first one.
-func (r *reader) values(closing string) []node {
+func (r *reader) values(closing string, value func() node) []node {
 	var values []node
 	for !r.takeSymbol(closing) {
 		if len(values) > 0 {
@@ -576,7 +603,7 @@ func (r *reader) values(closing string) []node {
 				break
 			}
 		}
-		values = append(values, r.expression())
+		values = append(values, value())
 	}
 	return values
 }
@@ -626,7 +653,13 @@ func (r *reader) call() node {
 	count, known := rules.Operands(operator)
 	switch {
 	case name.quoted || !known:
-		return operation("$call", list(append([]node{text(name.text)}, r.values(")")...)...))
+		return operation("$call", list(append([]node{text(name.text)}, r.values(")", r.expression)...)...))
+	case operator == quote:
+		quoted := r.quoted()
+		r.expect(")")
+		return operation(operator, quoted)
+	case operator == unquote:
+		r.fail("%s has a meaning only inside quote", name)
 	case operator == "$sum":
 		path := text(r.path())
 		r.expect(")")
@@ -644,11 +677,11 @@ func (r *reader) call() node {
 		r.expect(")")
 		return operation(operator, operands)
 	case operator == "$any" || operator == "$all":
-		return operation(operator, list(r.values(")")...))
+		return operation(operator, list(r.values(")", r.expression)...))
 	case count == 0 || operator == "$if" || operator == "$not" || slices.ContainsFunc(infixes, func(known infix) bool { return known.operator == operator }):
 		r.fail("%s cannot be called: it is written in a form of its own", name)
 	}
-	operands := r.values(")")
+	operands := r.values(")", r.expression)
 	if len(operands) != count {
 		r.fail("%s takes %d values, not %d", name, count, len(operands))
 	}

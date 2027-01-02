@@ -69,7 +69,7 @@ func TestEveryPartHasASample(t *testing.T) {
 	}
 
 	operators := append(slices.Collect(maps.Keys(operations)), slices.Collect(maps.Keys(comparisons))...)
-	operators = append(operators, reference, opLet, opFold, opIf, opAny, opAll, opNot, opDefault, opEqual, opSum, opGet, opCall, opNewID, opRound, wholeKey)
+	operators = append(operators, reference, opLet, opFold, opIf, opAny, opAll, opNot, opDefault, opEqual, opSum, opGet, opCall, opNewID, opRound, opQuote, opUnquote, wholeKey)
 	for _, operator := range operators {
 		require.True(t, keys[operator], "no sample uses %s", operator)
 		require.True(t, strings.Contains(string(page), `"`+operator+`":`) || strings.Contains(string(page), "`"+operator+"`"), "the page leaves out %s", operator)

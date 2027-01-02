@@ -252,7 +252,7 @@ func (s *Set) Reactions() []*Reaction {
 
 // Propose returns the set as it would be after one more definition.
 func (s *Set) Propose(eventType, data string) (*Set, error) {
-	change, err := ParseChange(eventType, data)
+	change, err := ParseNewChange(eventType, data)
 	if err != nil {
 		return nil, statuscode.New(statuscode.InvalidArgument, err.Error())
 	}

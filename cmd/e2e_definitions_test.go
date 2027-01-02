@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	pb "github.com/OrisunLabs/Orisun/orisun/grpcapi"
 )
@@ -67,6 +68,17 @@ func runDefinitions(t *testing.T, suite *E2ETestSuite) {
 			responses = append(responses, response)
 		}
 	}
+	// A server must not ignore what only a newer client knows, on either kind of call.
+	newer := protowire.AppendVarint(protowire.AppendTag(nil, 1000, protowire.VarintType), 1)
+	later := event("Later", `{}`)
+	later.ProtoReflect().SetUnknown(newer)
+	_, err := save(nil, later)
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
+	asked := &pb.QueryRequest{}
+	asked.ProtoReflect().SetUnknown(newer)
+	_, err = query(asked)
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
+
 	ofType := func(eventTypes ...string) *pb.Query {
 		result := &pb.Query{}
 		for _, eventType := range eventTypes {

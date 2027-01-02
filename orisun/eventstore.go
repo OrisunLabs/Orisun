@@ -334,6 +334,9 @@ func (s *EventStore) saveEvents(
 	if prepareErr != nil {
 		return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid event JSON: %v", prepareErr)
 	}
+	if err := prepared.checkCaller(); err != nil {
+		return nil, err
+	}
 	transactionID, globalID, err := s.savePreparedWithMetrics(
 		ctx,
 		s.saveEventsFn,

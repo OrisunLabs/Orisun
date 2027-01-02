@@ -449,6 +449,9 @@ func (r *reactor) unchanged() orisun.ConsistencyCheck {
 	}}
 }
 
+// sentByKey names the reaction that sent a request in the request's metadata.
+const sentByKey = "$sent_by"
+
 // event tells in its metadata where the request came from. Its facts carry the
 // same.
 func (r *reactor) event(request rules.Request) orisun.PreparedEvent {
@@ -456,7 +459,7 @@ func (r *reactor) event(request rules.Request) orisun.PreparedEvent {
 	if r.receiver != nil {
 		from["boundary"] = r.boundary
 	}
-	encoded, _ := json.Marshal(from) // text always encodes
+	encoded, _ := json.Marshal(map[string]any{sentByKey: from}) // text always encodes
 	return orisun.PreparedEvent{EventType: request.EventType, DataJSON: request.Data, MetadataJSON: string(encoded)}
 }
 

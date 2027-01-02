@@ -125,8 +125,8 @@ the next request needs only the latest one.
   is replaced or retired; otherwise retiring a rule would let callers forge facts.
 - A rule cannot be `on` a type that a rule records. Facts trigger no rules.
 - The metadata of a fact is the metadata of its request plus `$recorded_by`, which
-  holds the rule's name and the position that defined it. Callers cannot send
-  `$recorded_by`.
+  holds the rule's name and the position that defined it. Callers cannot send metadata
+  fields that start with `$`.
 
 :::warning Recording a type is permanent
 As soon as a rule that records `Enrolled` is saved, every caller that still saves
@@ -383,12 +383,35 @@ the new rule in its `definition` field. Then this rule answers the approval:
 }
 ```
 
-- `$fields` gives all fields of the definition at once. Only definitions can have it.
+- `$fields` gives all fields of the definition at once. Only definitions have it.
 - The definition is checked as if a caller had saved it. If it does not fit, the approval is
   refused.
 - It applies to saves after this one.
 - Every definition and retirement of a rule, function, type, view, or reaction can be recorded.
   Index events cannot.
+
+A rule can also write the definition itself. Put it in `$quote`, which keeps its expressions as
+they are, and use `$unquote` for what comes from the request:
+
+```json
+{
+  "rule": "set-limit",
+  "on": "SetLimit",
+  "record": [{"__eventType": "$RuleDefined", "$fields": {"$quote": {
+    "rule": {"$unquote": {"$join": [["limit", {"$": "event.account"}], "/"]}},
+    "on": "Withdraw",
+    "when": {"$equal": [{"$": "event.account"}, {"$unquote": {"$": "event.account"}}]},
+    "require": [
+      {"the amount is within the limit": {"$at_most": [{"$": "event.amount"}, {"$unquote": {"$": "event.limit"}}]}}
+    ]
+  }}}],
+  "takes_over": ["$RuleDefined"]
+}
+```
+
+A `SetLimit` for account `a` with the limit `100` records the rule `limit/a`. Its condition is still
+`{"$at_most": [{"$": "event.amount"}, 100]}`, and is checked for each `Withdraw`. Without `$quote`, the
+condition would be worked out once, for the `SetLimit`, so Orisun refuses such a rule.
 
 :::danger Nobody can save these definitions directly again
 This is permanent, and it includes you. If the rule has a mistake that lets nobody approve
@@ -472,11 +495,19 @@ by name:
 ```
 
 This applies to reads, subscriptions, and consistency checks alike, and event
-counts leave them out. The hidden types are `$RuleDefined`, `$RuleRetired`,
-`$FunctionDefined`, `$FunctionRetired`, `$TypeDefined`, `$TypeRetired`, `$ViewDefined`,
-`$ViewRetired`, `$ViewReady`, `$ViewFailed`, `$ReactionDefined`, `$ReactionRetired`,
-`$ReactionBlocked`, `$IndexDefined`,
-`$IndexReady`, `$IndexFailed`, `$IndexDropRequested`, and `$IndexDropped`.
+counts leave them out.
+
+Every event type that starts with `$` is a system event. Callers can save only these:
+
+- `$RuleDefined`, `$FunctionDefined`, `$TypeDefined`, `$ViewDefined`, and `$ReactionDefined`
+- `$RuleRetired`, `$FunctionRetired`, `$TypeRetired`, `$ViewRetired`, and `$ReactionRetired`
+- `$IndexDefined` and `$IndexDropRequested`
+
+Only Orisun itself saves the others, which report what it did: `$ViewReady`, `$ViewFailed`,
+`$ReactionBlocked`, `$IndexReady`, `$IndexFailed`, `$IndexDropped`, and, in the admin boundary,
+`$BoundaryCreated`, `$BoundaryActivated`, and `$BoundaryProvisioningFailed`. Callers can also not
+use `$` at the start of a definition's name or of a metadata field. The names of Orisun's own rules
+start with it.
 
 System events do take positions. Every boundary starts with five rules about its
 index events, so the first application event is not at the first position.

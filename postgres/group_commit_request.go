@@ -68,7 +68,7 @@ func validatePostgresSaveInput(events eventstore.PreparedEventBatch, consistency
 			}
 		}
 		if rules.IsDefinition(event.EventType) {
-			if _, err := rules.ParseChange(event.EventType, event.DataJSON); err != nil {
+			if _, err := rules.ParseNewChange(event.EventType, event.DataJSON); err != nil {
 				return statuscode.New(statuscode.InvalidArgument, err.Error())
 			}
 		}

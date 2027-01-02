@@ -102,6 +102,9 @@ func (c *OrisunServer) saveWithConsistency(
 	if prepareErr != nil {
 		return nil, fmt.Errorf("failed to prepare events: %w", prepareErr)
 	}
+	if err := prepared.checkCaller(); err != nil {
+		return nil, err
+	}
 	transactionID, globalID, err := c.eventStore.savePreparedWithMetrics(
 		ctx,
 		c.saveEvents,
