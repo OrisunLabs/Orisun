@@ -1,6 +1,6 @@
 'use strict';
 
-const call = require('./build/orisun.node');
+const { call, owner } = require('./build/orisun.node');
 
 class OrisunError extends Error {
   constructor({ code, message }) {
@@ -115,7 +115,7 @@ class Store {
 }
 
 async function open({ dir, logLevel = 'warn' }) {
-  const { store } = await request(0, 'open', { dir, log_level: logLevel });
+  const { store } = await request(0, 'open', { dir, log_level: logLevel, owner });
   return new Store(store);
 }
 

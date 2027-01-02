@@ -19,10 +19,20 @@ type Library struct {
 	mu     sync.Mutex
 	nextID uint64
 	stores map[uint64]*store
+	owners map[uint64]*owner
+}
+
+// owner is a part of the host that can end without closing its stores, such as a
+// worker thread. Ended owners are remembered, because a request to open a store may
+// still be on its way.
+type owner struct {
+	ended   bool
+	opening sync.WaitGroup
+	stores  []uint64
 }
 
 func New() *Library {
-	return &Library{stores: make(map[uint64]*store)}
+	return &Library{stores: make(map[uint64]*store), owners: make(map[uint64]*owner)}
 }
 
 var errClosed = statuscode.New(statuscode.Unavailable, "the store is closed")
@@ -74,6 +84,8 @@ func (l *Library) dispatch(payload []byte) (result any, err error) {
 		return call(req.Params, l.open)
 	case "close":
 		return nil, l.close(req.Store)
+	case "close_owner":
+		return call(req.Params, l.closeOwner)
 	}
 	s, err := l.store(req.Store)
 	if err == nil {
@@ -93,6 +105,11 @@ func (l *Library) dispatch(payload []byte) (result any, err error) {
 }
 
 func (l *Library) open(options openOptions) (any, error) {
+	o, err := l.beginOpen(options.Owner)
+	if err != nil {
+		return nil, err
+	}
+	defer o.opening.Done()
 	s, err := openStore(options)
 	if err != nil {
 		return nil, err
@@ -101,7 +118,55 @@ func (l *Library) open(options openOptions) (any, error) {
 	defer l.mu.Unlock()
 	l.nextID++
 	l.stores[l.nextID] = s
+	o.stores = append(o.stores, l.nextID)
 	return map[string]uint64{"store": l.nextID}, nil
+}
+
+func (l *Library) beginOpen(id uint64) (*owner, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	o := l.owner(id)
+	if o.ended {
+		return nil, statuscode.Errorf(statuscode.Canceled, "owner %d has ended", id)
+	}
+	o.opening.Add(1)
+	return o, nil
+}
+
+// owner must be called with the lock held.
+func (l *Library) owner(id uint64) *owner {
+	if l.owners[id] == nil {
+		l.owners[id] = &owner{}
+	}
+	return l.owners[id]
+}
+
+type ownerRequest struct {
+	Owner uint64 `json:"owner"`
+}
+
+// closeOwner closes every store that the owner opened or is still opening, and
+// returns once their files are released.
+func (l *Library) closeOwner(request ownerRequest) (any, error) {
+	if request.Owner == 0 {
+		return nil, statuscode.New(statuscode.InvalidArgument, "owner is required")
+	}
+	l.mu.Lock()
+	o := l.owner(request.Owner)
+	o.ended = true
+	l.mu.Unlock()
+	o.opening.Wait()
+
+	l.mu.Lock()
+	stores := o.stores
+	o.stores = nil
+	l.mu.Unlock()
+	for _, id := range stores {
+		if err := l.close(id); err != nil && err != errClosed {
+			return nil, err
+		}
+	}
+	return nil, nil
 }
 
 func (l *Library) store(id uint64) (*store, error) {

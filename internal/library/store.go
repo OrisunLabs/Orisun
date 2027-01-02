@@ -23,6 +23,8 @@ type openOptions struct {
 	// Dir holds the SQLite files and the embedded NATS state.
 	Dir      string `json:"dir"`
 	LogLevel string `json:"log_level"`
+	// Owner is the part of the host whose end closes the store. Zero means none.
+	Owner uint64 `json:"owner"`
 }
 
 type store struct {

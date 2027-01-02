@@ -21,8 +21,9 @@ typedef void (*orisun_callback)(void *context, const char *response, size_t leng
  * Request:  {"store": 1, "method": "read", "params": {...}}
  * Response: {"result": {...}} or {"error": {"code": "ALREADY_EXISTS", "message": "..."}}
  *
- *   open             {dir, log_level}                       -> {store}
+ *   open             {dir, log_level, owner}                -> {store}
  *   close            {}                                     finishes running saves and reads first
+ *   close_owner      {owner}                                closes every store the owner opened
  *   ensure_boundary  {name, description}                    returns once the boundary is usable
  *   append           {boundary, events, consistency}        -> {position}
  *   read             {boundary, query, from_position, count, direction} -> {events}
@@ -35,6 +36,9 @@ typedef void (*orisun_callback)(void *context, const char *response, size_t leng
  * positions. Event data and metadata are JSON text inside a JSON string, so that a
  * binding keeps control over how numbers are parsed. Only one process may open a
  * directory at a time.
+ *
+ * An owner is any part of the process that can end without closing its stores, such
+ * as a worker thread. The host picks a nonzero number for each and never reuses it.
  *
  * The library stays loaded until the process ends, and a process must not fork
  * after its first call.

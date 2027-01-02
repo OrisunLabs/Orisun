@@ -82,3 +82,28 @@ func TestCloseEndsWaitingCallsAndRejectsLaterOnes(t *testing.T) {
 	require.JSONEq(t, `{"event":null}`, string(got.Result))
 	require.Nil(t, send(t, l, id, "unsubscribe", `{"subscription":1}`).Error)
 }
+
+func TestClosingAnOwnerReleasesItsStoresEvenWhileOneOpens(t *testing.T) {
+	l := New()
+	open := func(dir string, owner int) reply {
+		return send(t, l, 0, "open", fmt.Sprintf(`{"dir":%q,"log_level":"error","owner":%d}`, dir, owner))
+	}
+	kept := t.TempDir()
+	require.Nil(t, open(kept, 1000).Error)
+	for owner := 1; owner <= 20; owner++ {
+		first, second := t.TempDir(), t.TempDir()
+		require.Nil(t, open(first, owner).Error)
+		opening := make(chan reply, 1)
+		go func() { opening <- open(second, owner) }()
+		time.Sleep(time.Duration(owner) * time.Millisecond)
+		require.Nil(t, send(t, l, 0, "close_owner", fmt.Sprintf(`{"owner":%d}`, owner)).Error)
+
+		for _, dir := range []string{first, second} {
+			require.Nil(t, open(dir, 1000).Error)
+		}
+		<-opening
+		require.Equal(t, "CANCELED", open(t.TempDir(), owner).Error.Code)
+	}
+	require.Equal(t, "FAILED_PRECONDITION", open(kept, 1000).Error.Code)
+	require.Nil(t, send(t, l, 0, "close_owner", `{"owner":1000}`).Error)
+}

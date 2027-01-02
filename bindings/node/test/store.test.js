@@ -163,21 +163,41 @@ test('an open but idle store lets the process exit', async (t) => {
   assert.deepEqual(await exited, { code: 0, signal: null, output: 'open\n' });
 });
 
-test('stopping a worker during a call does not harm the process', async (t) => {
+// Stops a worker that runs the script with `open` and `dir`, once it posts a message.
+async function stopWorker(dir, script) {
+  const worker = new Worker(`
+    const { parentPort, workerData: { dir, module } } = require('node:worker_threads');
+    const { open } = require(module);
+    (async () => { ${script} })();`, { eval: true, workerData: { dir, module: path.join(__dirname, '..') } });
+  await new Promise((resolve, reject) => worker.once('message', resolve).once('error', reject));
+  await worker.terminate();
+}
+
+test('stopping a worker during its calls releases its store', async (t) => {
+  const dir = tempDir(t);
   for (let i = 0; i < 5; i++) {
-    const worker = new Worker(`
-      const { parentPort, workerData } = require('node:worker_threads');
-      const { open } = require(workerData.module);
-      open({ dir: workerData.dir, logLevel: 'error' }).then(async (store) => {
-        await store.ensureBoundary('orders');
-        const events = store.subscribe({ boundary: 'orders', name: 's' });
-        events.next();
-        parentPort.postMessage('waiting');
-        for (;;) await store.append({ boundary: 'orders', events: [{ type: 'A' }] });
-      });`, { eval: true, workerData: { dir: tempDir(t), module: path.join(__dirname, '..') } });
-    await new Promise((resolve, reject) => worker.once('message', resolve).once('error', reject));
-    await worker.terminate();
+    await stopWorker(dir, `
+      const store = await open({ dir, logLevel: 'error' });
+      await store.ensureBoundary('orders');
+      store.subscribe({ boundary: 'orders', name: 's' }).next();
+      await store.append({ boundary: 'orders', events: [{ type: 'A' }] });
+      parentPort.postMessage('running');
+      for (;;) await store.append({ boundary: 'orders', events: [{ type: 'A' }] });`);
   }
+  const store = await openStore(t, dir);
+  assert.ok((await store.read({ boundary: 'orders' })).length >= 5);
+});
+
+test('stopping a worker while it opens a store releases the directory', async (t) => {
+  for (let i = 0; i < 5; i++) {
+    const dir = tempDir(t);
+    await stopWorker(dir, `open({ dir, logLevel: 'error' }); parentPort.postMessage('opening');`);
+    await (await open({ dir, logLevel: 'error' })).close();
+  }
+});
+
+test('stopping a worker leaves the stores of other threads open', async (t) => {
   const store = await openStore(t);
+  await stopWorker(tempDir(t), `await open({ dir, logLevel: 'error' }); parentPort.postMessage('open');`);
   await store.append({ boundary: 'orders', events: [placed('1')] });
 });
