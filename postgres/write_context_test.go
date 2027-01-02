@@ -47,6 +47,7 @@ func TestWriteContextSQLGroupCommit(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			boundary := "write_" + mode
 			require.NoError(t, RunDbScripts(db, boundary, "public", t.Context()))
+			require.NoError(t, emptyLog(db, "public", boundary))
 			payloads := make([]postgresBatchPayload, 3)
 			checks := make([][]orisun.ConsistencyCheck, 3)
 			for i := range payloads {
@@ -137,7 +138,7 @@ func TestBackendOwnsEventEnvelope(t *testing.T) {
 	// holds application fields only.
 	storagecontract.Envelope(t, saver, getter, NewPostgresAdminDB(db, logger, "public", "test_boundary", mapping), "test_boundary", nil)
 	var kind string
-	require.NoError(t, db.QueryRow("SELECT event_type FROM test_boundary_orisun_es_event").Scan(&kind))
+	require.NoError(t, db.QueryRow("SELECT event_type FROM test_boundary_orisun_es_event WHERE event_type NOT LIKE '$%'").Scan(&kind))
 	var hasEventIDColumn bool
 	require.NoError(t, db.QueryRow("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'test_boundary_orisun_es_event' AND column_name = 'event_id')").Scan(&hasEventIDColumn))
 	require.False(t, hasEventIDColumn, "event ids are not part of the storage envelope")

@@ -21,7 +21,7 @@ const gcBoundary = "test"
 func newGCTestSaver(t *testing.T) (*SqliteSaveEvents, *BoundaryPools, func()) {
 	t.Helper()
 	dir := t.TempDir()
-	bp, err := OpenBoundaryPools(context.Background(), dir, gcBoundary)
+	bp, err := openEmptyLog(context.Background(), dir, gcBoundary)
 	if err != nil {
 		t.Fatalf("open pools: %v", err)
 	}

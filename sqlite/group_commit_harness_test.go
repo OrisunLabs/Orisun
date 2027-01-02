@@ -48,7 +48,7 @@ func (s *SqliteSaveEvents) flushTestTx(conn *sqlite.Conn, requests []*sqliteTest
 	for i, req := range requests {
 		inputs[i] = req.prepared()
 	}
-	results, err := s.executeTransaction(conn, inputs)
+	results, _, err := s.executeTransaction(conn, nil, inputs)
 	if err != nil {
 		return nil, err
 	}

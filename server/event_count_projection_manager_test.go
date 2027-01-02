@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -52,6 +53,18 @@ func TestStreamErrorInterceptorPreservesCodedStatus(t *testing.T) {
 	)
 	if status.Code(err) != codes.Internal {
 		t.Fatalf("uncoded stream status = %s, want %s", status.Code(err), codes.Internal)
+	}
+
+	for cause, code := range map[error]codes.Code{context.Canceled: codes.Canceled, context.DeadlineExceeded: codes.DeadlineExceeded} {
+		err = interceptor(
+			nil,
+			nil,
+			&grpc.StreamServerInfo{FullMethod: "/orisun.EventStore/Query"},
+			func(any, grpc.ServerStream) error { return fmt.Errorf("read events: %w", cause) },
+		)
+		if status.Code(err) != code {
+			t.Fatalf("ended stream status = %s, want %s", status.Code(err), code)
+		}
 	}
 }
 

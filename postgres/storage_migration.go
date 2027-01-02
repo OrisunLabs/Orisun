@@ -9,57 +9,197 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/OrisunLabs/Orisun/indexing"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
 	"github.com/lib/pq"
 )
 
-const boundarySchemaVersion = 6
+// Version 7 changes no tables. It marks logs whose rule events are enforced, so
+// that earlier releases, which would silently ignore them, refuse to open one.
+const boundarySchemaVersion = 7
 
 // Upgrade the supported preceding schemas in the initialization transaction.
-func requireBoundaryStorage(ctx context.Context, tx *sql.Tx, schema, boundary string) error {
+// It reports whether the log still needs its first events.
+func requireBoundaryStorage(ctx context.Context, tx *sql.Tx, schema, boundary string) (needsFirstEvents bool, err error) {
 	table := func(suffix string) string {
 		return pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(boundary+suffix)
 	}
 	versions := table("_orisun_schema_version")
 	var exists bool
 	if err := tx.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", versions).Scan(&exists); err != nil {
-		return err
+		return false, err
 	}
 	if exists {
 		var version int
 		if err := tx.QueryRowContext(ctx, "SELECT version FROM "+versions+" WHERE id = 1 FOR UPDATE").Scan(&version); err != nil {
-			return err
+			return false, err
 		}
-		if version == 4 || version == 5 {
+		if version >= 4 && version < boundarySchemaVersion {
 			if version == 4 {
 				// 0.13.0 also kept publisher state that is now retired.
 				if _, err := tx.ExecContext(ctx, "DROP TABLE IF EXISTS "+table("_orisun_last_published_event_position")); err != nil {
-					return err
+					return false, err
 				}
 			}
-			if err := splitEventEnvelope(ctx, tx, schema, boundary); err != nil {
-				return fmt.Errorf("upgrade event envelope: %w", err)
+			if version < 6 {
+				if err := splitEventEnvelope(ctx, tx, schema, boundary); err != nil {
+					return false, fmt.Errorf("upgrade event envelope: %w", err)
+				}
+			}
+			if err := refuseReservedEventTypes(ctx, tx, table("_orisun_es_event")); err != nil {
+				return false, err
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE "+versions+" SET version = $1 WHERE id = 1", boundarySchemaVersion)
-			return err
+			return true, err
 		}
 		if version != boundarySchemaVersion {
-			return fmt.Errorf("unsupported boundary schema version %d; required version %d", version, boundarySchemaVersion)
+			return false, fmt.Errorf("unsupported boundary schema version %d; required version %d", version, boundarySchemaVersion)
 		}
-		return nil
+		return false, nil
 	}
 	if err := tx.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", table("_orisun_es_event")).Scan(&exists); err != nil {
-		return err
+		return false, err
 	}
 	if exists {
-		return fmt.Errorf("unsupported unversioned boundary storage; refusing to convert existing events")
+		return false, fmt.Errorf("unsupported unversioned boundary storage; refusing to convert existing events")
 	}
 	if _, err := tx.ExecContext(ctx, "CREATE TABLE "+versions+" (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL)"); err != nil {
+		return false, err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO "+versions+" VALUES (1, $1)", boundarySchemaVersion)
+	return true, err
+}
+
+// saveFirstEvents puts the index rules into the log in the transaction that
+// makes it usable, so no save can ever precede them. An upgraded log also takes
+// over the definitions that earlier releases kept in a table of their own. It
+// records what the database holds and builds nothing.
+func saveFirstEvents(ctx context.Context, tx *sql.Tx, schema, boundary string, created *string) error {
+	// Positions may only be drawn under the write lock.
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", schema+"."+boundary+"::position_draw"); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO "+versions+" VALUES (1, $1)", boundarySchemaVersion)
+	metadata := pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(boundary+"_orisun_boundary_index_metadata")
+	var upgraded bool
+	if err := tx.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", metadata).Scan(&upgraded); err != nil {
+		return err
+	}
+	var indexes []eventstore.BoundaryIndex
+	if upgraded {
+		var err error
+		if indexes, err = metadataIndexes(ctx, tx, metadata); err != nil {
+			return err
+		}
+		for i := range indexes {
+			if err := observeIndexState(ctx, tx, schema, boundary, &indexes[i]); err != nil {
+				return fmt.Errorf("index %q: %w", indexes[i].Name, err)
+			}
+		}
+	}
+	events, err := indexing.FirstEvents(indexes)
+	if err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		return err
+	}
+	event := postgresEventTable(schema, boundary)
+	write := pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(boundary+"_orisun_es_write")
+	if _, err := tx.ExecContext(ctx, `WITH tail AS (
+    SELECT GREATEST((SELECT MAX(global_id) FROM `+event+`), (SELECT MAX(write_id) FROM `+write+`), -1) AS position
+), saved AS (
+    INSERT INTO `+write+` (write_id, consistency)
+    SELECT position + jsonb_array_length($1::JSONB), '[]' FROM tail
+)
+INSERT INTO `+event+` (global_id, transaction_id, write_id, date_created, event_type, metadata, data)
+SELECT position + ordinality, position + jsonb_array_length($1::JSONB) + 1, position + jsonb_array_length($1::JSONB),
+       COALESCE($2, orisun_date_created(statement_timestamp())), item ->> 'event_type', item -> 'metadata', item -> 'data'
+FROM tail, jsonb_array_elements($1::JSONB) WITH ORDINALITY AS events(item, ordinality)`, string(encoded), created); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "DROP TABLE IF EXISTS "+metadata)
 	return err
+}
+
+func metadataIndexes(ctx context.Context, tx *sql.Tx, metadata string) ([]eventstore.BoundaryIndex, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT name, fields, conditions, combinator FROM "+metadata+" ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var indexes []eventstore.BoundaryIndex
+	for rows.Next() {
+		var index eventstore.BoundaryIndex
+		var fields, conditions []byte
+		if err := rows.Scan(&index.Name, &fields, &conditions, &index.Combinator); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(fields, &index.Fields); err != nil {
+			return nil, fmt.Errorf("index %q fields: %w", index.Name, err)
+		}
+		if err := json.Unmarshal(conditions, &index.Conditions); err != nil {
+			return nil, fmt.Errorf("index %q conditions: %w", index.Name, err)
+		}
+		for i := range index.Fields {
+			// Earlier releases built any other type name as text.
+			switch field := &index.Fields[i]; field.ValueType {
+			case "numeric", "boolean", "timestamptz":
+			default:
+				field.ValueType = "text"
+			}
+		}
+		indexes = append(indexes, index)
+	}
+	return indexes, rows.Err()
+}
+
+// observeIndexState believes the database, not the state that the table claims.
+func observeIndexState(ctx context.Context, tx *sql.Tx, schema, boundary string, index *eventstore.BoundaryIndex) error {
+	index.State = eventstore.BoundaryIndexStateFailed
+	definition, err := indexing.NewDefinition(index.Name, index.Fields, index.Conditions, index.Combinator)
+	if err != nil {
+		return err
+	}
+	target, err := newIndexTarget(schema, boundary, definition)
+	if err != nil {
+		return err
+	}
+	stored, err := inspectIndex(ctx, tx, target)
+	if err != nil || !stored.ours || !stored.valid {
+		return err
+	}
+	// The comparison compiles the definition, which PostgreSQL may refuse.
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT orisun_index"); err != nil {
+		return err
+	}
+	expected, err := expectedPostgresIndexDefinition(ctx, tx, target.expressions, target.predicate)
+	if err != nil && !refusedByDatabase(err) {
+		return err
+	}
+	if err == nil && expected == stored.definition {
+		index.State = eventstore.BoundaryIndexStateReady
+	}
+	_, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT orisun_index")
+	return err
+}
+
+// refuseReservedEventTypes stops an upgrade from giving meaning to events that
+// an earlier release stored as ordinary application data, or hiding them.
+func refuseReservedEventTypes(ctx context.Context, tx *sql.Tx, eventTable string) error {
+	var position int64
+	var eventType string
+	err := tx.QueryRowContext(ctx, "SELECT global_id, event_type FROM "+eventTable+
+		" WHERE left(event_type, 1) = '"+eventstore.SystemPrefix+"' AND event_type <> ALL($1) ORDER BY global_id LIMIT 1",
+		pq.Array(eventstore.EarlierSystemEventTypes())).Scan(&position, &eventType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("the event at position %d has the type %s; types that start with $ now belong to Orisun", position, eventType)
 }
 
 // Envelope keys held in version 4 and 5 documents. Events written before

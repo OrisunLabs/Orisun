@@ -96,7 +96,7 @@ func TestMemoryRuntimeConsistencyOrderingAndCheckpoints(t *testing.T) {
 
 	require.NoError(t, save("1", []*eventstore.ConsistencyObservation{{Query: query, Position: &emptyPosition}}))
 	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(save("1", []*eventstore.ConsistencyObservation{{Query: query, Position: &emptyPosition}})))
-	require.NoError(t, save("1", []*eventstore.ConsistencyObservation{{Query: query, Position: &eventstore.Position{CommitPosition: 1, PreparePosition: 1}}}))
+	require.NoError(t, save("1", []*eventstore.ConsistencyObservation{{Query: query, Position: &eventstore.Position{CommitPosition: 6, PreparePosition: 6}}}))
 	require.NoError(t, r.InstallBoundary(ctx, definition)) // Reinstallation preserves data.
 
 	var wg sync.WaitGroup
@@ -119,7 +119,7 @@ func TestMemoryRuntimeConsistencyOrderingAndCheckpoints(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, events, 22)
 	for i, event := range events {
-		require.Equal(t, int64(i+1), event.PreparePosition)
+		require.Equal(t, int64(i+6), event.PreparePosition) // after the five index rules
 		if i > 0 {
 			require.GreaterOrEqual(t, event.CommitPosition, events[i-1].CommitPosition)
 		}

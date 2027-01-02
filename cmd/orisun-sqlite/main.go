@@ -58,6 +58,9 @@ func initializeBackend(ctx context.Context, config c.AppConfig, js jetstream.Jet
 		SignalProvider:    runtime.SignalProvider,
 		ProvisionBoundary: runtime.ProvisionBoundary,
 		InstallBoundary:   runtime.InstallBoundary,
+		Indexes:           runtime.Indexes,
+		Views:             runtime.Views,
+		DryRunRule:        runtime.DryRunRule,
 		BootstrapBoundary: &adminBoundary,
 	}, nil
 }

@@ -3,10 +3,16 @@
 package grpcstatus
 
 import (
+	"errors"
+
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// ErrorDomain qualifies the reasons in ErrorInfo details.
+const ErrorDomain = "orisun"
 
 func FromError(err error) error {
 	if err == nil {
@@ -16,7 +22,17 @@ func FromError(err error) error {
 	if !ok {
 		return err
 	}
-	return status.Error(grpcCode(code), message)
+	result := status.New(grpcCode(code), message)
+	var coded *statuscode.Error
+	if errors.As(err, &coded) && coded.Reason() != "" {
+		detailed, detailErr := result.WithDetails(&errdetails.ErrorInfo{
+			Reason: coded.Reason(), Domain: ErrorDomain, Metadata: coded.Metadata(),
+		})
+		if detailErr == nil {
+			result = detailed
+		}
+	}
+	return result.Err()
 }
 
 func grpcCode(code statuscode.Code) codes.Code {

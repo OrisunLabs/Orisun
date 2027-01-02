@@ -14,8 +14,9 @@ import (
 )
 
 // PostgreSQL group commit coalesces concurrent SaveEvents calls per boundary.
-// Every flush uses one canonical SQL implementation and one transaction.
-// Malformed requests are rejected before constructing the SQL batch.
+// Every flush uses one canonical SQL implementation, and one transaction unless
+// executeBatch has to split it. Malformed requests are rejected before
+// constructing the SQL batch.
 // Every CCC request is evaluated in queue order, so later checks observe
 // earlier accepted writes in the same flush. The SQL function's advisory lock
 // remains the cross-process serialization boundary.
@@ -56,6 +57,8 @@ func normalizePostgresGroupCommitConfig(cfg config.PostgresGroupCommitConfig) (c
 }
 
 type postgresSaveResult struct {
+	// changedRules is set if the request or its facts include definitions.
+	changedRules  bool
 	transactionID string
 	globalID      int64
 	err           error

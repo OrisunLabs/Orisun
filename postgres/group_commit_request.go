@@ -2,10 +2,13 @@ package postgres
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/OrisunLabs/Orisun/internal/eventdata"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
+	"github.com/goccy/go-json"
 )
 
 // preparedPostgresSave owns its serialized input and compiled CCC checks. No
@@ -16,6 +19,9 @@ type preparedPostgresSave struct {
 	payload    postgresBatchPayload
 	checks     []compiledCheck
 	eventCount int
+	// events is kept for rules, which are bound per flush because any node may
+	// change them while a request is queued.
+	events eventstore.PreparedEventBatch
 }
 
 func (s *PostgresSaveEvents) prepareSave(events eventstore.PreparedEventBatch, consistency []eventstore.ConsistencyCheck) (preparedPostgresSave, error) {
@@ -34,7 +40,12 @@ func (s *PostgresSaveEvents) prepareSave(events eventstore.PreparedEventBatch, c
 	if err != nil {
 		return preparedPostgresSave{}, statuscode.Errorf(statuscode.InvalidArgument, "invalid consistency query: %v", err)
 	}
-	return preparedPostgresSave{payload: postgresBatchPayload{Consistency: checks, Events: encoded}, checks: compiled, eventCount: len(events)}, nil
+	return preparedPostgresSave{
+		payload:    postgresBatchPayload{Consistency: checks, Events: encoded},
+		checks:     compiled,
+		eventCount: len(events),
+		events:     slices.Clone(events),
+	}, nil
 }
 
 // Validate backend-facing requests before sharing a transaction. A malformed
@@ -50,6 +61,16 @@ func validatePostgresSaveInput(events eventstore.PreparedEventBatch, consistency
 		// Storage owns top-level __* keys; data persists application fields only.
 		if err := eventdata.ValidateObject(event.DataJSON); err != nil {
 			return err
+		}
+		if json.Valid([]byte(event.MetadataJSON)) { // invalid metadata fails when encoded
+			if err := rules.ValidateMetadata(event.MetadataJSON); err != nil {
+				return err
+			}
+		}
+		if rules.IsDefinition(event.EventType) {
+			if _, err := rules.ParseNewChange(event.EventType, event.DataJSON); err != nil {
+				return statuscode.New(statuscode.InvalidArgument, err.Error())
+			}
 		}
 	}
 	for _, check := range consistency {

@@ -8,8 +8,10 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	config "github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/rules"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -25,6 +27,10 @@ type BoundaryPools struct {
 	Boundary string
 	Write    *sqlitex.Pool
 	Read     *sqlitex.Pool
+
+	// activeRules reflects the committed log, or is nil before the first flush.
+	// Only the holder of the write connection may access it.
+	activeRules *rules.Set
 }
 
 // OpenBoundaryPools opens write+read pools for one boundary at {dir}/{boundary}.db.
@@ -34,12 +40,19 @@ func OpenBoundaryPools(ctx context.Context, dir, boundary string) (*BoundaryPool
 }
 
 func OpenBoundaryPoolsWithConfig(ctx context.Context, sqliteCfg config.SqliteConfig, boundary string) (*BoundaryPools, error) {
+	return openEventPools(ctx, sqliteCfg, boundary, time.Now)
+}
+
+// openEventPools dates the events that a new or upgraded log starts with by now.
+func openEventPools(ctx context.Context, sqliteCfg config.SqliteConfig, boundary string, now func() time.Time) (*BoundaryPools, error) {
 	poolCfg, err := normalizeSqlitePoolConfig(sqliteCfg)
 	if err != nil {
 		return nil, err
 	}
 	dbPath := filepath.Join(poolCfg.dir, boundary+".db")
-	return openSQLitePools(ctx, poolCfg, dbPath, boundary, boundary, applyMigrations)
+	return openSQLitePools(ctx, poolCfg, dbPath, boundary, boundary, func(conn *sqlite.Conn) error {
+		return applyMigrationsAt(conn, now)
+	})
 }
 
 func metadataDBNameForBoundary(boundary string) string {

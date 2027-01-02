@@ -100,6 +100,7 @@ func TestTagOperatorMultiEventBatchMatchesSequential(t *testing.T) {
 	require.NoError(t, err)
 	defer db.Close()
 	require.NoError(t, RunDbScripts(db, "reference_boundary", "public", t.Context()))
+	require.NoError(t, emptyLog(db, "public", "reference_boundary"))
 	logger, err := logging.ZapLogger("error")
 	require.NoError(t, err)
 	saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{

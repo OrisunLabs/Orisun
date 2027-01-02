@@ -62,6 +62,12 @@ func (s criterionSource) field(key string) (scalar string, kind fieldKind, value
 // criterionSQL renders one AND criterion. Equality fields come first so cheap
 // guards run before typed comparisons where PostgreSQL retains order.
 func (s criterionSource) criterionSQL(fields map[string]any) (string, error) {
+	return s.criterionSQLWith(fields, "", "")
+}
+
+// criterionSQLWith compares the variable key with an SQL expression instead of
+// its value in fields.
+func (s criterionSource) criterionSQLWith(fields map[string]any, variable, expression string) (string, error) {
 	keys := make([]string, 0, len(fields))
 	for key := range fields {
 		keys = append(keys, key)
@@ -88,6 +94,9 @@ func (s criterionSource) criterionSQL(fields map[string]any) (string, error) {
 			}
 			sqlOperator, _ := eventstore.TagSQLOperator(operator)
 			target := postgresQuoteLiteral(predicate.Value)
+			if variable != "" && key == variable {
+				target = expression
+			}
 			switch {
 			case operator == "eq" || operator == "ne":
 				parts = append(parts, "("+scalar+" "+sqlOperator+" "+target+")")
@@ -104,6 +113,10 @@ func (s criterionSource) criterionSQL(fields map[string]any) (string, error) {
 	}
 	if len(parts) == 0 {
 		return "TRUE", nil
+	}
+	if !eventstore.RequiresEventType(fields) {
+		eventType, _, _ := s.field(eventstore.EventTypeKey)
+		parts = append(parts, "(left("+eventType+", 1) <> '"+eventstore.SystemPrefix+"')")
 	}
 	return "(" + strings.Join(parts, " AND ") + ")", nil
 }

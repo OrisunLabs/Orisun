@@ -55,12 +55,23 @@ BEGIN
 END;
 $$;
 
+-- Types that start with $ describe the boundary itself. Only a criterion that
+-- names their type matches them.
+--
+-- The predicate for every query that names no type. The Go compiler renders it
+-- identically (criterion_sql.go).
+CREATE OR REPLACE FUNCTION orisun_visible_event_sql(row_prefix TEXT DEFAULT '')
+RETURNS TEXT LANGUAGE SQL IMMUTABLE SET search_path FROM CURRENT AS $$
+ SELECT format('(left((%sevent_type), 1) <> ''$'')', row_prefix)
+$$;
+
 -- Stored rows keep the envelope in typed columns and application fields in
 -- data. Reserved criterion keys resolve to those columns. The Go CCC compiler
 -- renders identically (criterion_sql.go); a parity test pins both renderers.
 -- row_prefix is supplied only by the storage implementation, never a query.
 DROP FUNCTION IF EXISTS orisun_criterion_sql(JSONB, TEXT);
-CREATE OR REPLACE FUNCTION orisun_stored_criterion_sql(criterion JSONB, row_prefix TEXT DEFAULT '')
+DROP FUNCTION IF EXISTS orisun_stored_criterion_sql(JSONB, TEXT);
+CREATE OR REPLACE FUNCTION orisun_stored_criterion_sql(criterion JSONB, row_prefix TEXT DEFAULT '', hide_system_events BOOLEAN DEFAULT TRUE)
 RETURNS TEXT LANGUAGE plpgsql IMMUTABLE SET search_path FROM CURRENT AS $$
 DECLARE
     field_key TEXT;
@@ -74,6 +85,7 @@ DECLARE
     value_expression TEXT;
     field_kind TEXT;
     parts TEXT[] := '{}';
+    requires_event_type BOOLEAN := FALSE;
 BEGIN
     -- Evaluate cheap equality guards before typed comparisons when PostgreSQL
     -- retains expression order.
@@ -111,6 +123,7 @@ BEGIN
                 WHEN 'gt' THEN '>' WHEN 'gte' THEN '>=' WHEN 'lt' THEN '<' WHEN 'lte' THEN '<=' END;
             IF sql_operator IS NULL THEN RAISE EXCEPTION 'unsupported tag operator %', operator_name; END IF;
             target := predicate->>'value';
+            requires_event_type := requires_event_type OR (field_key = '__eventType' AND operator_name = 'eq');
             IF operator_name IN ('eq','ne') THEN
                 parts := parts || format('(%s %s %L)', scalar_expression, sql_operator, target);
             ELSIF field_kind = 'string' THEN
@@ -125,6 +138,9 @@ BEGIN
             END IF;
         END LOOP;
     END LOOP;
+    IF hide_system_events AND cardinality(parts) > 0 AND NOT requires_event_type THEN
+        parts := parts || orisun_visible_event_sql(row_prefix);
+    END IF;
     RETURN CASE WHEN cardinality(parts) = 0 THEN 'TRUE' ELSE '(' || array_to_string(parts, ' AND ') || ')' END;
 END;
 $$;
@@ -206,17 +222,6 @@ BEGIN
     EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I.%I (event_type, global_id DESC)',
                    boundary_name || '_idx_event_type_order', schema_name, boundary_name || '_orisun_es_event');
 
-    -- Persist definitions for indexes created through Orisun's index API.
-    EXECUTE format('CREATE TABLE IF NOT EXISTS %I.%I (
-        name         TEXT PRIMARY KEY,
-        fields       JSONB NOT NULL,
-        conditions   JSONB NOT NULL DEFAULT ''[]''::JSONB,
-        combinator   TEXT NOT NULL DEFAULT ''AND'',
-        state        TEXT NOT NULL DEFAULT ''ready'',
-        date_created TIMESTAMPTZ DEFAULT NOW() NOT NULL,
-        date_updated TIMESTAMPTZ DEFAULT NOW() NOT NULL
-    )', schema_name, boundary_name || '_orisun_boundary_index_metadata');
-
     -- Create the admin event-count cache table.
     EXECUTE format('CREATE TABLE IF NOT EXISTS %I.%I (
         id          VARCHAR(255) PRIMARY KEY,
@@ -233,6 +238,10 @@ BEGIN
         prepare_position BIGINT NOT NULL
     )', schema_name, boundary_name || '_projector_checkpoint');
 
+    -- The preceding write function does not evaluate rules. Its signature
+    -- differs, so replacing it would leave it callable beside the new one.
+    EXECUTE format('DROP FUNCTION IF EXISTS %I.%I(JSONB, INT, INT[], INT[], INT[], BIGINT[], BIGINT[], TEXT, JSONB, JSONB, TEXT)',
+                   schema_name, boundary_name || '_orisun_write_events');
     PERFORM orisun_install_write_function(schema_name, boundary_name);
 END;
 $$ LANGUAGE plpgsql;
@@ -256,6 +265,21 @@ DROP FUNCTION IF EXISTS insert_event_requests_v3(TEXT, TEXT, JSONB, INT, INT[], 
 -- whose fields are all equality strings; criterion_shapes lists their sorted
 -- key sets. latest_query and predicate_query are rendered by the storage
 -- implementation from validated criteria, never taken from a client.
+--
+-- The caller knows the rules whose latest event is at expected_rule_gid, and
+-- knows of no later rule event up to verified_gid. If the log disagrees once the
+-- lock is held, the function writes nothing and returns one row with code ORRCH,
+-- so the caller can reload the rules and try again.
+--
+-- The function does not evaluate rules. A caller whose events rules apply to
+-- opens a transaction, takes the lock and reads what the rules need through
+-- <boundary>_orisun_begin_write, decides, and passes the accepted requests here
+-- without checks. created_at is then the time that the rules were given.
+--
+-- <boundary>_orisun_begin_write takes the writer lock for the transaction and
+-- returns row 0 with the last position and the time, then the rows of
+-- latest_query. Row -1 alone means that the rules changed. Later calls in the
+-- same transaction only read more.
 --
 -- Each boundary gets its own copy, <boundary>_orisun_write_events, with its
 -- tables, sequence, lock and channel bound as constants. The bulk insert is then
@@ -281,7 +305,10 @@ CREATE OR REPLACE FUNCTION {{write_function}}(
     latest_query TEXT,
     equality_criteria JSONB,
     criterion_shapes JSONB,
-    predicate_query TEXT
+    predicate_query TEXT,
+    expected_rule_gid BIGINT,
+    verified_gid BIGINT,
+    created_at TEXT
 )
     RETURNS TABLE
             (
@@ -325,7 +352,9 @@ DECLARE
     event_record              RECORD;
     event_criterion           JSONB;
     latest_record             RECORD;
-    created                   TEXT := orisun_date_created(statement_timestamp());
+    result_codes              TEXT[];
+    current_rule_gid          BIGINT;
+    created                   TEXT := COALESCE(created_at, orisun_date_created(statement_timestamp()));
 BEGIN
     IF requests IS NULL OR jsonb_typeof(requests) <> 'array' OR jsonb_array_length(requests) = 0 THEN
         RAISE EXCEPTION 'requests must be a non-empty JSON array';
@@ -339,6 +368,7 @@ BEGIN
     END IF;
     result_global_ids := array_fill(NULL::BIGINT, ARRAY[request_count]);
     result_errors := array_fill(NULL::TEXT, ARRAY[request_count]);
+    result_codes := array_fill(NULL::TEXT, ARRAY[request_count]);
 
     IF criterion_count > 0 THEN
         criterion_tx_ids := array_fill(-1::BIGINT, ARRAY[criterion_count]);
@@ -370,6 +400,16 @@ BEGIN
     -- Plan this per flush: a plan cached while the table was tiny could keep
     -- scanning it sequentially as it grows.
     EXECUTE {{tail_query}} INTO inserted_gid;
+
+    -- Only events that the caller has not verified can have changed the rules.
+    -- A node that wrote last therefore skips this lookup.
+    IF inserted_gid > verified_gid THEN
+        EXECUTE {{rule_tail_query}} INTO current_rule_gid;
+        IF current_rule_gid <> expected_rule_gid THEN
+            RETURN QUERY SELECT -1, NULL::BIGINT, NULL::BIGINT, NULL::BIGINT, 'ORRCH'::TEXT, 'rules changed'::TEXT;
+            RETURN;
+        END IF;
+    END IF;
 
     IF latest_query IS NOT NULL THEN
         FOR latest_record IN EXECUTE latest_query
@@ -404,6 +444,7 @@ BEGIN
                 result_errors[current_index + 1] := format(
                     'OptimisticConcurrencyException:StreamVersionConflict: Expected (%s, %s), Actual (%s, %s)',
                     expected_tx_id, expected_gid, criterion_tx_id, criterion_gid);
+                result_codes[current_index + 1] := 'P0001';
                 request_rejected := TRUE;
                 EXIT;
             END IF;
@@ -417,7 +458,6 @@ BEGIN
         inserted_gid := preceding_gid + jsonb_array_length(request -> 'events');
         inserted_tx_id := inserted_gid + 1;
 
-        last_inserted_gid := inserted_gid;
         -- Project each final event document onto each distinct key shape
         -- and look up its criterion ID directly. Work scales with shapes,
         -- not the number of criteria or requests in the batch. Processing
@@ -440,6 +480,9 @@ BEGIN
                 LOOP
                     FOREACH criterion_shape IN ARRAY shapes
                         LOOP
+                            -- System events match only criteria naming their type.
+                            CONTINUE WHEN left(event_record.document ->> '__eventType', 1) = '$'
+                                AND NOT criterion_shape ? '__eventType';
                             SELECT jsonb_object_agg(key, event_record.document ->> key)
                             INTO event_criterion
                             FROM jsonb_array_elements_text(criterion_shape) AS keys(key);
@@ -463,6 +506,7 @@ BEGIN
             END IF;
         END IF;
 
+        last_inserted_gid := inserted_gid;
         result_global_ids[current_index + 1] := inserted_gid;
     END LOOP;
 
@@ -504,15 +548,58 @@ BEGIN
                outcome.global_id,
                outcome.global_id + 1,
                outcome.global_id,
-               CASE WHEN outcome.message IS NOT NULL THEN 'P0001'::TEXT ELSE NULL::TEXT END,
+               outcome.code,
                outcome.message
-        FROM unnest(result_global_ids, result_errors) WITH ORDINALITY
-            AS outcome(global_id, message, ordinality)
+        FROM unnest(result_global_ids, result_codes, result_errors) WITH ORDINALITY
+            AS outcome(global_id, code, message, ordinality)
         ORDER BY outcome.ordinality;
 END;
 $write$
 $template$;
+    begin_definition TEXT := $template$
+CREATE OR REPLACE FUNCTION {{begin_function}}(
+    latest_query TEXT,
+    expected_rule_gid BIGINT,
+    verified_gid BIGINT
+)
+    RETURNS TABLE
+            (
+                criterion_id   INT,
+                transaction_id BIGINT,
+                global_id      BIGINT,
+                event_type     TEXT,
+                data           TEXT,
+                date_created   TEXT
+            )
+    LANGUAGE plpgsql
+    SET search_path = {{schema}}
+AS
+$begin$
+DECLARE
+    last_gid         BIGINT;
+    current_rule_gid BIGINT;
 BEGIN
+    -- Each statement below takes its snapshot after the lock is held.
+    PERFORM pg_advisory_xact_lock(hashtext({{lock_name}}));
+    EXECUTE {{tail_query}} INTO last_gid;
+    IF last_gid > verified_gid THEN
+        EXECUTE {{rule_tail_query}} INTO current_rule_gid;
+        IF current_rule_gid <> expected_rule_gid THEN
+            RETURN QUERY SELECT -1, NULL::BIGINT, NULL::BIGINT, NULL::TEXT, NULL::TEXT, NULL::TEXT;
+            RETURN;
+        END IF;
+    END IF;
+    RETURN QUERY SELECT 0, NULL::BIGINT, last_gid, NULL::TEXT, NULL::TEXT, orisun_date_created(statement_timestamp());
+    IF latest_query IS NOT NULL THEN
+        RETURN QUERY EXECUTE latest_query;
+    END IF;
+END;
+$begin$
+$template$;
+BEGIN
+    -- Both functions must agree on the lock and on the tail of the log.
+    definition := definition || ';' || begin_definition;
+    definition := replace(definition, '{{begin_function}}', format('%I.%I', schema_name, boundary_name || '_orisun_begin_write'));
     definition := replace(definition, '{{write_function}}', format('%I.%I', schema_name, boundary_name || '_orisun_write_events'));
     definition := replace(definition, '{{schema}}', quote_ident(schema_name));
     definition := replace(definition, '{{write_table}}', format('%I.%I', schema_name, boundary_name || '_orisun_es_write'));
@@ -520,6 +607,11 @@ BEGIN
     definition := replace(definition, '{{tail_query}}', quote_literal(format(
         'SELECT GREATEST((SELECT MAX(global_id) FROM %1$I.%2$I), (SELECT MAX(write_id) FROM %1$I.%3$I), -1)',
         schema_name, boundary_name || '_orisun_es_event', boundary_name || '_orisun_es_write')));
+    definition := replace(definition, '{{rule_tail_query}}', quote_literal((
+        -- These must equal rules.DefinitionEventTypes in Go.
+        SELECT format('SELECT GREATEST(%s, -1)', string_agg(format('(SELECT MAX(global_id) FROM %I.%I WHERE event_type = %L)',
+            schema_name, boundary_name || '_orisun_es_event', definition_type), ', '))
+        FROM unnest(ARRAY['$RuleDefined', '$RuleRetired', '$FunctionDefined', '$FunctionRetired', '$TypeDefined', '$TypeRetired', '$ViewDefined', '$ViewRetired', '$ReactionDefined', '$ReactionRetired']) AS definition_type)));
     definition := replace(definition, '{{lock_name}}', quote_literal(schema_name || '.' || boundary_name || '::position_draw'));
     EXECUTE definition;
 END;
@@ -540,6 +632,9 @@ $install$;
 --   after_position (JSONB): Optional {"transaction_id": ..., "global_id": ...}
 --   sort_dir (TEXT): Sort direction ('ASC' or 'DESC')
 --   max_count (INT): Maximum number of events to return, clamped to [1, 10000]
+--   hide_system_events (BOOLEAN): Exclude system events from criteria that do
+--     not name their type. A caller that passes FALSE must repeat the read with
+--     TRUE if it receives a system event that no criterion named.
 --
 -- Position filtering is inclusive: ASC reads from >= after_position and DESC
 -- reads from <= after_position. Every snapshot is a stable committed prefix
@@ -548,13 +643,17 @@ $install$;
 -- v5 drops event_id from the result row; v4 is superseded.
 DROP FUNCTION IF EXISTS get_matching_events_v4(TEXT, TEXT, JSONB, JSONB, TEXT, INT);
 
+-- The earlier form of v5 returned system events to every query.
+DROP FUNCTION IF EXISTS get_matching_events_v5(TEXT, TEXT, JSONB, JSONB, TEXT, INT);
+
 CREATE OR REPLACE FUNCTION get_matching_events_v5(
     boundary_name TEXT,
     schema TEXT,
     criteria JSONB DEFAULT NULL,
     after_position JSONB DEFAULT NULL,
     sort_dir TEXT DEFAULT 'ASC',
-    max_count INT DEFAULT 1000
+    max_count INT DEFAULT 1000,
+    hide_system_events BOOLEAN DEFAULT TRUE
 )
     RETURNS TABLE
             (
@@ -599,14 +698,17 @@ BEGIN
         FOR crit IN SELECT jsonb_array_elements(criteria_array)
             LOOP
                 IF crit <> '{}'::JSONB THEN
-                    all_parts := all_parts || orisun_stored_criterion_sql(crit);
+                    all_parts := all_parts || orisun_stored_criterion_sql(crit, '', hide_system_events);
                 END IF;
             END LOOP;
         criteria_sql := CASE
                             WHEN array_length(all_parts, 1) > 0
                                 THEN '(' || array_to_string(all_parts, ' OR ') || ')'
+                            WHEN hide_system_events THEN orisun_visible_event_sql()
                             ELSE 'TRUE'
             END;
+    ELSIF hide_system_events THEN
+        criteria_sql := orisun_visible_event_sql();
     ELSE
         criteria_sql := 'TRUE';
     END IF;
@@ -660,10 +762,15 @@ $$;
 -- v3 drops event_id from the result row; v2 is superseded.
 DROP FUNCTION IF EXISTS get_latest_by_criteria_v2(TEXT, TEXT, JSONB);
 
+-- The earlier form of v3 returned system events to every criterion. See
+-- get_matching_events_v5 for hide_system_events.
+DROP FUNCTION IF EXISTS get_latest_by_criteria_v3(TEXT, TEXT, JSONB);
+
 CREATE OR REPLACE FUNCTION get_latest_by_criteria_v3(
     boundary_name TEXT,
     schema TEXT,
-    criteria JSONB
+    criteria JSONB,
+    hide_system_events BOOLEAN DEFAULT TRUE
 )
     RETURNS TABLE
             (
@@ -704,10 +811,29 @@ BEGIN
             END IF;
             selects := selects || format(
                     '(SELECT %s AS criterion_idx, e.transaction_id, e.global_id, e.event_type, e.data, e.metadata, e.date_created::timestamptz, COALESCE(e.transaction_id::TEXT || '':'' || e.write_id::TEXT, '''') FROM %s e WHERE %s ORDER BY e.global_id DESC LIMIT 1)',
-                    idx, qualified_table_name, orisun_stored_criterion_sql(crit, 'e.'));
+                    idx, qualified_table_name, orisun_stored_criterion_sql(crit, 'e.', hide_system_events));
             idx := idx + 1;
         END LOOP;
 
     RETURN QUERY EXECUTE array_to_string(selects, ' UNION ALL ');
 END;
 $$;
+
+
+-- The builds of views, and how far each has come. The rows of a build are in
+-- orisun_view_<id>. Names leave the boundary out, because with it they could
+-- exceed what PostgreSQL keeps of a name.
+CREATE TABLE IF NOT EXISTS orisun_view_build (
+    id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    boundary        TEXT    NOT NULL,
+    view            TEXT    NOT NULL,
+    definition      TEXT    NOT NULL,
+    defined_commit  BIGINT  NOT NULL,
+    defined_prepare BIGINT  NOT NULL,
+    through_commit  BIGINT  NOT NULL,
+    through_prepare BIGINT  NOT NULL,
+    through_date    TEXT    NOT NULL,
+    serving         BOOLEAN NOT NULL DEFAULT FALSE,
+    failure         TEXT    NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS orisun_view_serving ON orisun_view_build (boundary, view) WHERE serving;

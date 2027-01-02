@@ -144,8 +144,8 @@ Use the same `createBoundary(...)` shape to attach existing supported storage.
 Retain its original boundary name and placement; there is no import flag.
 The command returns a definition in `PROVISIONING`; do
 not treat the response as readiness. In clustered deployments, retry an EventStore
-request that briefly returns `FAILED_PRECONDITION` after the shared catalog
-becomes `ACTIVE`; the selected node is still completing its local runtime
+request that briefly returns `FAILED_PRECONDITION` with the error reason
+`BOUNDARY_NOT_ACTIVE` after the shared catalog becomes `ACTIVE`; the selected node is still completing its local runtime
 installation.
 
 ## First program
@@ -307,7 +307,7 @@ try {
     ],
   });
 } catch (error) {
-  if (error.message.includes('AlreadyExists')) {
+  if (error.originalError?.code === 6) {
     // Concurrency conflict. Re-read the context and retry.
   } else {
     throw error;

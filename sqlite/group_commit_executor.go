@@ -3,9 +3,13 @@ package sqlite
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	eventstore "github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -33,10 +37,12 @@ func (s *SqliteSaveEvents) executeBatch(ctx context.Context, boundary string, li
 		s.gcTestFlushHook(len(live))
 	}
 	start := time.Now()
-	outcomes, err := s.executeTransaction(conn, live)
+	outcomes, active, err := s.executeTransaction(conn, pool.activeRules, live)
 	if err != nil {
 		return nil, err
 	}
+	// Published only after commit: a failed flush leaves the rules of the log.
+	pool.activeRules = active
 	accepted := 0
 	for _, outcome := range outcomes {
 		if outcome.err == nil {
@@ -55,14 +61,16 @@ func (s *SqliteSaveEvents) executeBatch(ctx context.Context, boundary string, li
 
 // executeTransaction keeps all CCC reads and mutations under BEGIN IMMEDIATE.
 // Savepoints isolate request failures. A transaction failure invalidates every
-// provisional outcome; no caller is completed before the deferred commit.
+// provisional outcome; no caller is completed before the deferred commit. The
+// returned rules are those in force after the flush, loaded first if active is nil.
 func (s *SqliteSaveEvents) executeTransaction(
 	conn *sqlite.Conn,
+	active *rules.Set,
 	live []preparedSQLiteSave,
-) (outcomes []sqliteSaveResult, flushErr error) {
+) (outcomes []sqliteSaveResult, next *rules.Set, flushErr error) {
 	endFn, beginErr := sqlitex.ImmediateTransaction(conn)
 	if beginErr != nil {
-		return nil, beginErr
+		return nil, nil, beginErr
 	}
 	defer endFn(&flushErr)
 
@@ -70,7 +78,12 @@ func (s *SqliteSaveEvents) executeTransaction(
 	// commit. Rolled-back requests leave no rows and so allocate nothing.
 	nextID, err := nextGlobalID(conn)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if active == nil {
+		if active, err = loadActiveRules(conn); err != nil {
+			return nil, nil, err
+		}
 	}
 	outcomes = make([]sqliteSaveResult, len(live))
 	for i := range live {
@@ -79,15 +92,30 @@ func (s *SqliteSaveEvents) executeTransaction(
 			outcomes[i].err = statuscode.FromContextError(ctxErr)
 			continue
 		}
-		txID, gid, err := s.saveSavepointed(conn, req, nextID)
+		original, err := originalSave(conn, req, active)
+		if err != nil {
+			outcomes[i].err = err
+			continue
+		}
+		if original != nil {
+			// The caller learns where the save already is. Nothing is stored.
+			last := original.CommitPosition
+			outcomes[i] = sqliteSaveResult{transactionID: strconv.FormatInt(last, 10), globalID: last}
+			continue
+		}
+		txID, gid, changes, err := s.saveSavepointed(conn, req, nextID, active)
 		if err != nil {
 			outcomes[i].err = err
 			continue
 		}
 		nextID = gid + 1
+		// A rule applies to saves after the one that defines it.
+		if len(changes) > 0 {
+			active = active.With(changes...)
+		}
 		outcomes[i] = sqliteSaveResult{transactionID: txID, globalID: gid}
 	}
-	return outcomes, nil
+	return outcomes, active, nil
 }
 
 // nextGlobalIDSQL continues after the highest position ever recorded. Each write
@@ -106,6 +134,19 @@ func nextGlobalID(conn *sqlite.Conn) (int64, error) {
 	return nextID, err
 }
 
+// originalSave finds the save that this one repeats, or nil. A save that cannot
+// be prepared repeats nothing, and is refused later in the usual order.
+func originalSave(conn *sqlite.Conn, req *preparedSQLiteSave, active *rules.Set) (*eventstore.Position, error) {
+	if !slices.ContainsFunc(req.inserts, func(event preparedEventRow) bool { return active.HasIdentity(event.eventType) }) {
+		return nil, nil
+	}
+	requests, err := requestsOf(req.inserts)
+	if err != nil {
+		return nil, nil
+	}
+	return active.Original(requests, findForRules(conn), savedEvents(conn))
+}
+
 // saveSavepointed checks CCC under the flush's IMMEDIATE transaction, which
 // retains the single-writer lock across both checks and writes. Read-only
 // rejections need no savepoint; every insertion remains protected by one.
@@ -113,17 +154,18 @@ func (s *SqliteSaveEvents) saveSavepointed(
 	conn *sqlite.Conn,
 	req *preparedSQLiteSave,
 	firstID int64,
-) (transactionID string, globalID int64, err error) {
+	active *rules.Set,
+) (transactionID string, globalID int64, changes []rules.Change, err error) {
 	for _, check := range req.preparedChecks {
 		if check.err != nil {
-			return "", 0, statuscode.Errorf(statuscode.InvalidArgument, "invalid consistency criteria: %v", check.err)
+			return "", 0, nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid consistency criteria: %v", check.err)
 		}
 		latestTx, latestGid, checkErr := latestPreparedCriteriaPosition(conn, check.queries)
 		if checkErr != nil {
-			return "", 0, checkErr
+			return "", 0, nil, checkErr
 		}
 		if latestTx != check.position.CommitPosition || latestGid != check.position.PreparePosition {
-			return "", 0, statuscode.Errorf(statuscode.AlreadyExists,
+			return "", 0, nil, statuscode.Errorf(statuscode.AlreadyExists,
 				"OptimisticConcurrencyException:StreamVersionConflict: Expected (%d, %d), Actual (%d, %d)",
 				check.position.CommitPosition, check.position.PreparePosition, latestTx, latestGid)
 		}
@@ -131,5 +173,5 @@ func (s *SqliteSaveEvents) saveSavepointed(
 
 	releaseFn := sqlitex.Save(conn)
 	defer releaseFn(&err)
-	return s.saveEventsOnConn(conn, req.inserts, req.consistencyJSON, firstID)
+	return s.saveEventsOnConn(conn, req.inserts, req.consistencyJSON, firstID, active)
 }

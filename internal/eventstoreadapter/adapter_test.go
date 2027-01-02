@@ -20,6 +20,7 @@ func TestAdapterConvertsNeutralAppend(t *testing.T) {
 			EventType: "$BoundaryCreated",
 			Data:      `{"boundary":"orders"}`,
 			Metadata:  `{"source":"test"}`,
+			NeedsRule: true,
 		}},
 		Consistency: []coreeventstore.ConsistencyObservation{{Position: coreeventstore.Position{CommitPosition: 3, PreparePosition: 4},
 			Query: coreeventstore.Query{Criteria: []coreeventstore.Criterion{{
@@ -31,6 +32,9 @@ func TestAdapterConvertsNeutralAppend(t *testing.T) {
 	}
 	if result.Position != (coreeventstore.Position{CommitPosition: 17, PreparePosition: 9}) {
 		t.Fatalf("Append() position = %#v", result.Position)
+	}
+	if !storage.events[0].NeedsRule {
+		t.Fatal("the event no longer needs a rule")
 	}
 	if storage.boundary != "admin" || storage.consistency[0].Position.CommitPosition != 3 ||
 		storage.consistency[0].Criteria[0].Tags[0].Value != "orders" {

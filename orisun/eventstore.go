@@ -29,6 +29,7 @@ type EventStore struct {
 	getEventsFn               EventsRetriever
 	lockProvider              LockProvider
 	indexManager              BoundaryIndexManager
+	viewReader                ViewReader
 	logger                    logging.Logger
 	subscriptionIdleThreshold time.Duration
 	metrics                   atomic.Pointer[eventStoreMetrics]
@@ -120,7 +121,8 @@ func (s *EventStore) RequireBoundaryActive(boundary string) error {
 		return statuscode.Errorf(statuscode.InvalidArgument, "invalid boundary %q: %v", boundary, err)
 	}
 	if !active {
-		return statuscode.Errorf(statuscode.FailedPrecondition, "boundary %q is not active", boundary)
+		return statuscode.WithReason(statuscode.FailedPrecondition, statuscode.ReasonBoundaryNotActive,
+			map[string]string{"boundary": boundary}, fmt.Sprintf("boundary %q is not active", boundary))
 	}
 	return nil
 }
@@ -156,6 +158,7 @@ func prepareRequestedEventsForSave(events []*EventToSave) (PreparedEventBatch, e
 			EventType:    event.EventType,
 			DataJSON:     dataJSON,
 			MetadataJSON: metadataJSON,
+			NeedsRule:    event.NeedsRule,
 		}
 	}
 	return prepared, nil
@@ -330,6 +333,9 @@ func (s *EventStore) saveEvents(
 	prepared, prepareErr := prepareRequestedEventsForSave(events)
 	if prepareErr != nil {
 		return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid event JSON: %v", prepareErr)
+	}
+	if err := prepared.checkCaller(); err != nil {
+		return nil, err
 	}
 	transactionID, globalID, err := s.savePreparedWithMetrics(
 		ctx,

@@ -14,6 +14,7 @@ import (
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/OrisunLabs/Orisun/orisun/grpcapi"
+	"github.com/OrisunLabs/Orisun/rules"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -588,6 +589,7 @@ func TestPostgresGroupCommit_CheckedBatchMatchesSequentialSemantics(t *testing.T
 	require.NoError(t, err)
 	defer db.Close()
 	require.NoError(t, RunDbScripts(db, "reference_boundary", "public", t.Context()))
+	require.NoError(t, emptyLog(db, "public", "reference_boundary"))
 
 	logger, err := logging.ZapLogger("error")
 	require.NoError(t, err)
@@ -1145,15 +1147,18 @@ func TestPostgresGroupCommit_InvalidRequestsDoNotAffectNeighbors(t *testing.T) {
 	cases := []struct {
 		name       string
 		invalidate func(*postgresTestRequest)
+		code       statuscode.Code
 	}{
-		{"empty_events", func(r *postgresTestRequest) { r.events = nil }},
-		{"empty_type", func(r *postgresTestRequest) { r.events[1].EventType = "" }},
-		{"invalid_data", func(r *postgresTestRequest) { r.events[1].DataJSON = `[]` }},
-		{"invalid_metadata", func(r *postgresTestRequest) { r.events[1].MetadataJSON = `{` }},
-		{"empty_query", func(r *postgresTestRequest) { r.consistency = []orisun.ConsistencyCheck{{}} }},
+		{"empty_events", func(r *postgresTestRequest) { r.events = nil }, statuscode.Internal},
+		{"empty_type", func(r *postgresTestRequest) { r.events[1].EventType = "" }, statuscode.Internal},
+		{"unreadable_rule", func(r *postgresTestRequest) { r.events[1].EventType = rules.DefinedEventType }, statuscode.InvalidArgument},
+		{"unreadable_retirement", func(r *postgresTestRequest) { r.events[1].EventType = rules.RetiredEventType }, statuscode.InvalidArgument},
+		{"invalid_data", func(r *postgresTestRequest) { r.events[1].DataJSON = `[]` }, statuscode.Internal},
+		{"invalid_metadata", func(r *postgresTestRequest) { r.events[1].MetadataJSON = `{` }, statuscode.Internal},
+		{"empty_query", func(r *postgresTestRequest) { r.consistency = []orisun.ConsistencyCheck{{}} }, statuscode.Internal},
 		{"empty_criterion", func(r *postgresTestRequest) {
 			r.consistency = []orisun.ConsistencyCheck{{Criteria: []orisun.ReadCriterion{{}}}}
-		}},
+		}, statuscode.Internal},
 	}
 	var lastGlobalID int64 = -1
 	for _, tc := range cases {
@@ -1185,7 +1190,7 @@ func TestPostgresGroupCommit_InvalidRequestsDoNotAffectNeighbors(t *testing.T) {
 				byRequest[outcome.req] = outcome
 			}
 			require.NoError(t, byRequest[before].err)
-			require.Equal(t, statuscode.Internal, statuscode.CodeOf(byRequest[invalid].err))
+			require.Equal(t, tc.code, statuscode.CodeOf(byRequest[invalid].err))
 			require.NoError(t, byRequest[after].err)
 			require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(byRequest[stale].err))
 			require.Equal(t, lastGlobalID+1, byRequest[before].globalID)
@@ -1211,6 +1216,7 @@ func TestPostgresGroupCommit_CriterionProjectionMatchesPersistedReads(t *testing
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, RunDbScripts(db, "reference_boundary", "public", t.Context()))
+	require.NoError(t, emptyLog(db, "public", "reference_boundary"))
 	logger, err := logging.ZapLogger("error")
 	require.NoError(t, err)
 	saver := NewPostgresSaveEvents(t.Context(), db, logger, map[string]config.BoundaryToPostgresSchemaMapping{

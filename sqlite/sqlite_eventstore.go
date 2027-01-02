@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,10 +16,13 @@ import (
 	common "github.com/OrisunLabs/Orisun/admin/slices/common"
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
 	config "github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/indexing"
 	"github.com/OrisunLabs/Orisun/internal/groupcommit"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/logging"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
+	"github.com/OrisunLabs/Orisun/views"
 	"github.com/goccy/go-json"
 	"github.com/google/uuid"
 
@@ -57,7 +61,7 @@ func jsonPathLiteral(key string) string {
 
 // buildCriteriaSQL ports the PL/pgSQL criteria builder (db_scripts_1.sql:165-180) to SQLite.
 // Each inner map ANDs key=value pairs; criteria OR across the outer slice.
-// Returns "1" (always-true) for empty input so callers can append to a WHERE.
+// Empty input matches every event except system events.
 //
 // Values are inlined as escaped SQL literals (PG parity: format('%L') in PL/pgSQL),
 // not bound parameters: SQLite's theorem prover only matches partial-index predicates
@@ -65,9 +69,12 @@ func jsonPathLiteral(key string) string {
 // Callers must execute the resulting SQL transiently — literal inlining gives the
 // statements unbounded cardinality, which would bloat the per-conn prepared-stmt cache.
 func buildCriteriaSQL(criteria []map[string]any) (string, error) {
-	if len(criteria) == 0 {
-		return "1", nil
-	}
+	return renderCriteriaSQL(criteria, true)
+}
+
+// renderCriteriaSQL excludes system events only if hide is set. Callers that
+// leave it unset must follow the protocol of CanHideSystemEventsLate.
+func renderCriteriaSQL(criteria []map[string]any, hide bool) (string, error) {
 	orParts := make([]string, 0, len(criteria))
 	for _, c := range criteria {
 		keys := make([]string, 0, len(c))
@@ -84,14 +91,24 @@ func buildCriteriaSQL(criteria []map[string]any) (string, error) {
 			andParts = append(andParts, predicate)
 		}
 		if len(andParts) > 0 {
+			if hide && !eventstore.RequiresEventType(c) {
+				andParts = append(andParts, visibleEventSQL)
+			}
 			orParts = append(orParts, "("+strings.Join(andParts, " AND ")+")")
 		}
 	}
 	if len(orParts) == 0 {
-		return "1", nil
+		if !hide {
+			return "1", nil
+		}
+		return visibleEventSQL, nil
 	}
 	return strings.Join(orParts, " OR "), nil
 }
+
+// visibleEventSQL excludes system events, which only a criterion that names their
+// type may match.
+const visibleEventSQL = "substr(event_type, 1, 1) <> '" + eventstore.SystemPrefix + "'"
 
 // renderCriterionPredicate owns content-query comparison for reads and CCC.
 // Index metadata must never change which events a content query observes.
@@ -284,6 +301,8 @@ type SqliteSaveEvents struct {
 	registry *BoundaryRegistry
 	logger   logging.Logger
 	notifier *eventstore.CommitNotifier
+	// now dates every save. It is set before the first one.
+	now func() time.Time
 
 	gc *groupcommit.Coordinator[preparedSQLiteSave, sqliteSaveResult]
 
@@ -341,7 +360,7 @@ func newSqliteSaveEventsWithRegistry(
 	if err != nil {
 		return nil, err
 	}
-	s := &SqliteSaveEvents{registry: registry, logger: logger}
+	s := &SqliteSaveEvents{registry: registry, logger: logger, now: time.Now}
 	s.initGroupCommit(gcCfg)
 	return s, nil
 }
@@ -366,33 +385,57 @@ func (s *SqliteSaveEvents) SavePrepared(
 
 // saveEventsOnConn inserts at the flush-owned position after CCC validation on an open
 // transaction (or savepoint). The caller owns transaction begin/commit/rollback.
+// It returns the rule changes that apply to later saves.
 func (s *SqliteSaveEvents) saveEventsOnConn(
 	conn *sqlite.Conn,
 	eventsToInsert []preparedEventRow,
 	consistencyJSON string,
 	firstID int64,
-) (transactionID string, globalID int64, err error) {
-
-	// Leave room for the next sequence value without overflowing int64.
-	if len(eventsToInsert) == 0 || int64(len(eventsToInsert)) > math.MaxInt64-firstID {
-		return "", 0, statuscode.Errorf(statuscode.Internal, "event position range exhausted or empty batch")
+	active *rules.Set,
+) (transactionID string, globalID int64, changes []rules.Change, err error) {
+	requests, err := requestsOf(eventsToInsert)
+	if err != nil {
+		return "", 0, nil, asSaveError(err)
 	}
-	lastID := firstID + int64(len(eventsToInsert)) - 1
+	dateCreated := storedTime(s.now())
+	facts, err := active.Answer(requests, dateCreated, findForRules(conn))
+	if err != nil {
+		return "", 0, nil, asSaveError(err)
+	}
+	count := int64(len(eventsToInsert))
+	for _, recorded := range facts {
+		count += int64(len(recorded))
+	}
+	// Leave room for the next sequence value without overflowing int64.
+	if count == 0 || count > math.MaxInt64-firstID {
+		return "", 0, nil, statuscode.Errorf(statuscode.Internal, "event position range exhausted or empty batch")
+	}
+	lastID := firstID + count - 1
 
 	if err = insertWriteContext(conn, lastID, consistencyJSON); err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
-	if err = insertEventBatch(conn, eventsToInsert, firstID, lastID); err != nil {
-		return "", 0, statuscode.Errorf(statuscode.Internal, "insert events: %v", err)
+	if err = insertEventBatch(conn, eventsToInsert, facts, firstID, lastID, dateCreated); err != nil {
+		return "", 0, nil, asSaveError(err)
 	}
-
-	return strconv.FormatInt(lastID, 10), lastID, nil
+	return strconv.FormatInt(lastID, 10), lastID, rules.Changes(requests, facts, firstID, lastID), nil
 }
+
+func asSaveError(err error) error {
+	if _, _, coded := statuscode.FromError(err); coded {
+		return err
+	}
+	return statuscode.Errorf(statuscode.Internal, "insert events: %v", err)
+}
+
+// storedTime is the text of date_created.
+func storedTime(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
 
 // insertEventBatch binds one cached statement per event. Callers hold an open
 // transaction, so the full batch commits atomically. The write row precedes the
-// events because write_id references it.
-func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, transactionID int64) error {
+// events because write_id references it. Facts follow the request that caused
+// them, and facts may be nil if there are none.
+func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, facts [][]rules.Fact, firstID, transactionID int64, dateCreated string) error {
 	stmt, err := conn.Prepare(insertEventSQL)
 	if err != nil {
 		return err
@@ -401,26 +444,40 @@ func insertEventBatch(conn *sqlite.Conn, events []preparedEventRow, firstID, tra
 		_ = stmt.Reset()
 		_ = stmt.ClearBindings()
 	}()
-	dateCreated := time.Now().UTC().Format(time.RFC3339Nano)
-	for i := range events {
-		event := &events[i]
-		// Keep validation errors at the insertion boundary: CCC rejection must
-		// retain precedence, and failed requests must not affect their neighbors.
-		if event.err != nil {
-			return event.err
-		}
-		stmt.BindInt64(1, firstID+int64(i))
+	nextID := firstID
+	insert := func(eventType, metadata, data string) error {
+		stmt.BindInt64(1, nextID)
 		stmt.BindInt64(2, transactionID)
 		stmt.BindInt64(3, transactionID)
-		stmt.BindText(4, event.eventType)
+		stmt.BindText(4, eventType)
 		stmt.BindText(5, dateCreated)
-		stmt.BindText(6, event.metadata)
-		stmt.BindText(7, event.data)
+		stmt.BindText(6, metadata)
+		stmt.BindText(7, data)
 		if _, err := stmt.Step(); err != nil {
 			return err
 		}
-		if err := stmt.Reset(); err != nil {
+		nextID++
+		return stmt.Reset()
+	}
+	for i := range events {
+		event := &events[i]
+		if event.err != nil {
+			return event.err
+		}
+		if err := insert(event.eventType, event.metadata, event.data); err != nil {
 			return err
+		}
+		if facts == nil {
+			continue
+		}
+		for _, fact := range facts[i] {
+			metadata, err := fact.Metadata(event.metadata)
+			if err != nil {
+				return err
+			}
+			if err := insert(fact.EventType, metadata, fact.Data); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -462,21 +519,32 @@ func (s *SqliteGetEvents) GetBatch(ctx context.Context, req *eventstore.GetEvent
 	}
 	defer pool.Read.Put(conn)
 
+	criteria := criteriaAsList(req.Query)
+	if eventstore.CanHideSystemEventsLate(criteria) {
+		batch, err := readEvents(conn, req, criteria, false)
+		if err != nil || !slices.ContainsFunc(batch, isSystemEvent) {
+			return batch, err
+		}
+	}
+	return readEvents(conn, req, criteria, true)
+}
+
+func isSystemEvent(event eventstore.ReadEvent) bool {
+	return eventstore.IsSystemEventType(event.EventType)
+}
+
+// readEvents runs one read statement. See renderCriteriaSQL for hide.
+func readEvents(conn *sqlite.Conn, req *eventstore.GetEventsRequest, criteria []map[string]any, hide bool) (eventstore.ReadEventBatch, error) {
 	var (
 		whereParts []string
 		args       []any
 	)
 
-	if req.Query != nil && len(req.Query.Criteria) > 0 {
-		critList := criteriaAsList(req.Query)
-		if len(critList) > 0 {
-			where, buildErr := buildCriteriaSQL(critList)
-			if buildErr != nil {
-				return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid criteria: %v", buildErr)
-			}
-			whereParts = append(whereParts, "("+where+")")
-		}
+	where, buildErr := renderCriteriaSQL(criteria, hide)
+	if buildErr != nil {
+		return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid criteria: %v", buildErr)
 	}
+	whereParts = append(whereParts, "("+where+")")
 
 	dirSQL, positionSQL := "ASC", fromPositionAscSQL
 	if req.Direction == eventstore.Direction_DESC {
@@ -488,10 +556,7 @@ func (s *SqliteGetEvents) GetBatch(ctx context.Context, req *eventstore.GetEvent
 		args = append(args, req.FromPosition.CommitPosition, req.FromPosition.PreparePosition)
 	}
 
-	whereSQL := "1"
-	if len(whereParts) > 0 {
-		whereSQL = strings.Join(whereParts, " AND ")
-	}
+	whereSQL := strings.Join(whereParts, " AND ")
 
 	count := req.Count
 	if count == 0 {
@@ -569,35 +634,48 @@ func (s *SqliteGetEvents) GetLatestByCriteria(ctx context.Context, query eventst
 		if len(anded) == 0 {
 			return eventstore.LatestByCriteriaBatch{}, statuscode.Errorf(statuscode.InvalidArgument, "criterion has no tags")
 		}
-		where, buildErr := buildCriteriaSQL([]map[string]any{anded})
-		if buildErr != nil {
-			return eventstore.LatestByCriteriaBatch{}, statuscode.Errorf(statuscode.InvalidArgument, "invalid criteria: %v", buildErr)
+		match, err := latestMatch(conn, anded)
+		if err != nil {
+			return eventstore.LatestByCriteriaBatch{}, err
 		}
-		q := "SELECT " + eventReadColumns + " FROM orisun_es_event WHERE " + where +
-			" ORDER BY global_id DESC LIMIT 1"
-
-		// Transient: criteria literals are inlined (see buildCriteriaSQL).
-		if err := sqlitex.ExecuteTransient(conn, q, &sqlitex.ExecOptions{
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				event, scanErr := scanReadEventRow(stmt)
-				if scanErr != nil {
-					return scanErr
-				}
-				batch.Matches[i] = eventstore.LatestCriterionMatch{Event: event, Found: true}
-				if !found || (event.CommitPosition > batch.ContextCommitPosition ||
-					(event.CommitPosition == batch.ContextCommitPosition &&
-						event.PreparePosition > batch.ContextPreparePosition)) {
-					batch.ContextCommitPosition = event.CommitPosition
-					batch.ContextPreparePosition = event.PreparePosition
-					found = true
-				}
-				return nil
-			},
-		}); err != nil {
-			return eventstore.LatestByCriteriaBatch{}, statuscode.Errorf(statuscode.Internal, "query latest by criteria: %v", err)
+		batch.Matches[i] = match
+		event := match.Event
+		if match.Found && (!found || event.CommitPosition > batch.ContextCommitPosition ||
+			(event.CommitPosition == batch.ContextCommitPosition &&
+				event.PreparePosition > batch.ContextPreparePosition)) {
+			batch.ContextCommitPosition = event.CommitPosition
+			batch.ContextPreparePosition = event.PreparePosition
+			found = true
 		}
 	}
 	return batch, nil
+}
+
+func latestMatch(conn *sqlite.Conn, criterion map[string]any) (eventstore.LatestCriterionMatch, error) {
+	criteria := []map[string]any{criterion}
+	read := func(hide bool) (match eventstore.LatestCriterionMatch, err error) {
+		where, err := renderCriteriaSQL(criteria, hide)
+		if err != nil {
+			return match, statuscode.Errorf(statuscode.InvalidArgument, "invalid criteria: %v", err)
+		}
+		// Transient: criteria literals are inlined (see buildCriteriaSQL).
+		err = sqlitex.ExecuteTransient(conn, "SELECT "+eventReadColumns+" FROM orisun_es_event WHERE "+where+
+			" ORDER BY global_id DESC LIMIT 1", &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) (err error) {
+			match.Event, err = scanReadEventRow(stmt)
+			match.Found = err == nil
+			return err
+		}})
+		if err != nil {
+			return match, statuscode.Errorf(statuscode.Internal, "query latest by criteria: %v", err)
+		}
+		return match, nil
+	}
+	if eventstore.CanHideSystemEventsLate(criteria) {
+		if match, err := read(false); err != nil || !isSystemEvent(match.Event) {
+			return match, err
+		}
+	}
+	return read(true)
 }
 
 // endReadTransaction closes the snapshot before conn returns to its pool. The
@@ -767,7 +845,7 @@ func (a *SqliteAdminDB) GetEventsCount(ctx context.Context, boundary string) (in
 		return 0, err
 	}
 	defer eventPool.Read.Put(conn)
-	err = sqlitex.Execute(conn, "SELECT COUNT(*) FROM orisun_es_event", &sqlitex.ExecOptions{
+	err = sqlitex.Execute(conn, "SELECT COUNT(*) FROM orisun_es_event WHERE "+visibleEventSQL, &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			total = stmt.ColumnInt64(0)
 			return nil
@@ -841,7 +919,7 @@ func countEventsThrough(ctx context.Context, pool *BoundaryPools, globalID int64
 		return 0, err
 	}
 	defer pool.Read.Put(conn)
-	count, _, err := queryInt64(conn, "SELECT COUNT(*) FROM orisun_es_event WHERE global_id <= ?", globalID)
+	count, _, err := queryInt64(conn, "SELECT COUNT(*) FROM orisun_es_event WHERE global_id <= ? AND "+visibleEventSQL, globalID)
 	return count, err
 }
 
@@ -922,189 +1000,9 @@ func buildSQLiteBoundaryIndexDDL(
 		whereClause = " WHERE " + strings.Join(predicates, " "+combinator+" ")
 	}
 
-	ddl := fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON orisun_es_event (%s)%s",
+	ddl := fmt.Sprintf("CREATE INDEX %s ON orisun_es_event (%s)%s",
 		quoteIdent(name+"_idx"), strings.Join(exprs, ", "), whereClause)
 	return ddl, normalizedFields, nil
-}
-
-// CreateBoundaryIndex builds a partial expression index over event keys.
-// Index name = "{name}_idx" inside the boundary's database.
-func (a *SqliteAdminDB) CreateBoundaryIndex(
-	ctx context.Context,
-	boundary, name string,
-	fields []eventstore.BoundaryIndexField,
-	conditions []eventstore.BoundaryIndexCondition,
-	combinator string,
-) (err error) {
-	pool, ok := a.registry.eventPool(boundary)
-	if !ok {
-		return fmt.Errorf("unknown boundary: %s", boundary)
-	}
-	ddl, normalizedFields, err := buildSQLiteBoundaryIndexDDL(
-		name, fields, conditions, combinator,
-	)
-	if err != nil {
-		return err
-	}
-	if combinator == "" {
-		combinator = eventstore.IndexCombinatorAND
-	}
-
-	conn, err := pool.Write.Take(ctx)
-	if err != nil {
-		return err
-	}
-	defer pool.Write.Put(conn)
-
-	endFn, err := sqlitex.ImmediateTransaction(conn)
-	if err != nil {
-		return err
-	}
-	defer endFn(&err)
-
-	if err = verifyBoundaryIndexDefinition(conn, name, ddl); err != nil {
-		return err
-	}
-
-	if err = sqlitex.Execute(conn, ddl, nil); err != nil {
-		return err
-	}
-
-	fieldsJSON, err := json.Marshal(normalizedFields)
-	if err != nil {
-		return err
-	}
-	conditionsJSON, err := json.Marshal(conditions)
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	err = sqlitex.Execute(conn,
-		`INSERT INTO orisun_boundary_index_metadata (name, fields, conditions, combinator, date_created, date_updated)
-		 VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(name) DO NOTHING`,
-		&sqlitex.ExecOptions{
-			Args: []any{name, string(fieldsJSON), string(conditionsJSON), combinator, now, now},
-		})
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func (a *SqliteAdminDB) DropBoundaryIndex(ctx context.Context, boundary, name string) (err error) {
-	pool, ok := a.registry.eventPool(boundary)
-	if !ok {
-		return fmt.Errorf("unknown boundary: %s", boundary)
-	}
-	if err := validateIdentifier(name); err != nil {
-		return fmt.Errorf("invalid index name %s: %w", name, err)
-	}
-	conn, err := pool.Write.Take(ctx)
-	if err != nil {
-		return err
-	}
-	defer pool.Write.Put(conn)
-
-	endFn, err := sqlitex.ImmediateTransaction(conn)
-	if err != nil {
-		return err
-	}
-	defer endFn(&err)
-
-	err = sqlitex.Execute(conn,
-		fmt.Sprintf("DROP INDEX IF EXISTS %s", quoteIdent(name+"_idx")), nil)
-	if err != nil {
-		return err
-	}
-	err = sqlitex.Execute(conn,
-		"DELETE FROM orisun_boundary_index_metadata WHERE name = ?",
-		&sqlitex.ExecOptions{Args: []any{name}})
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func (a *SqliteAdminDB) ListBoundaryIndexes(ctx context.Context, boundary string) ([]eventstore.BoundaryIndex, error) {
-	pool, ok := a.registry.eventPool(boundary)
-	if !ok {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "unknown boundary: %s", boundary)
-	}
-	conn, err := pool.Read.Take(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer pool.Read.Put(conn)
-
-	indexes := make([]eventstore.BoundaryIndex, 0)
-	err = sqlitex.Execute(conn,
-		`SELECT name, fields, conditions, combinator
-		 FROM orisun_boundary_index_metadata
-		 ORDER BY name`,
-		&sqlitex.ExecOptions{
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				index, err := sqliteBoundaryIndexFromRow(
-					stmt.ColumnText(0),
-					stmt.ColumnText(1),
-					stmt.ColumnText(2),
-					stmt.ColumnText(3),
-				)
-				if err != nil {
-					return err
-				}
-				indexes = append(indexes, index)
-				return nil
-			},
-		})
-	if err != nil {
-		return nil, err
-	}
-	return indexes, nil
-}
-
-func (a *SqliteAdminDB) GetBoundaryIndex(ctx context.Context, boundary, name string) (*eventstore.BoundaryIndex, error) {
-	pool, ok := a.registry.eventPool(boundary)
-	if !ok {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "unknown boundary: %s", boundary)
-	}
-	if err := validateIdentifier(name); err != nil {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid index name %s: %v", name, err)
-	}
-	conn, err := pool.Read.Take(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer pool.Read.Put(conn)
-
-	var result *eventstore.BoundaryIndex
-	err = sqlitex.Execute(conn,
-		`SELECT name, fields, conditions, combinator
-		 FROM orisun_boundary_index_metadata
-		 WHERE name = ?`,
-		&sqlitex.ExecOptions{
-			Args: []any{name},
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				index, err := sqliteBoundaryIndexFromRow(
-					stmt.ColumnText(0),
-					stmt.ColumnText(1),
-					stmt.ColumnText(2),
-					stmt.ColumnText(3),
-				)
-				if err != nil {
-					return err
-				}
-				result = &index
-				return nil
-			},
-		})
-	if err != nil {
-		return nil, err
-	}
-	if result == nil {
-		return nil, statuscode.Errorf(statuscode.NotFound, "index %q does not exist in boundary %q", name, boundary)
-	}
-	return result, nil
 }
 
 func sqliteBoundaryIndexFromRow(name, fieldsJSON, conditionsJSON, combinator string) (eventstore.BoundaryIndex, error) {
@@ -1173,6 +1071,30 @@ type DatabaseRuntime struct {
 	SignalProvider    func(string) eventstore.EventSignal
 	ProvisionBoundary func(context.Context, boundarymodel.Definition) error
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
+	DryRunRule        rules.DryRunner
+	Indexes           indexing.Physical
+	Views             views.Storage
+	// Closed is closed once the runtime's context has ended and every file is
+	// closed. Only then can another runtime open the same directory.
+	Closed <-chan struct{}
+}
+
+// RuntimeOption adjusts a DatabaseRuntime.
+type RuntimeOption func(*runtimeOptions)
+
+type runtimeOptions struct {
+	now func() time.Time
+}
+
+// WithClock makes now the source of every stored event's date, which rules read
+// as __dateCreated. Positions still define the order of events. Saves call now
+// concurrently. A nil now keeps the default, the system time.
+func WithClock(now func() time.Time) RuntimeOption {
+	return func(o *runtimeOptions) {
+		if now != nil {
+			o.now = now
+		}
+	}
 }
 
 func InitializeSqliteDatabaseRuntimeWithLockProvider(
@@ -1181,24 +1103,40 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 	adminCfg config.AdminConfig,
 	lockProvider eventstore.LockProvider,
 	logger logging.Logger,
-) (*DatabaseRuntime, error) {
+	opts ...RuntimeOption,
+) (_ *DatabaseRuntime, err error) {
+	options := runtimeOptions{now: time.Now}
+	for _, apply := range opts {
+		apply(&options)
+	}
 	if !sqliteCfg.InMemory && sqliteCfg.Dir == "" {
 		return nil, errors.New("sqlite dir is empty")
 	}
 	if lockProvider == nil {
 		return nil, errors.New("sqlite lock provider is nil")
 	}
+	unlock := func() {}
 	if !sqliteCfg.InMemory {
 		if err := os.MkdirAll(sqliteCfg.Dir, 0o755); err != nil {
 			return nil, fmt.Errorf("create sqlite dir: %w", err)
 		}
+		lock, err := lockDirectory(sqliteCfg.Dir)
+		if err != nil {
+			return nil, err
+		}
+		unlock = func() { _ = lock.Close() }
 	}
+	defer func() {
+		if err != nil {
+			unlock()
+		}
+	}()
 
 	adminBoundary := adminCfg.Boundary
 	if err := validateIdentifier(adminBoundary); err != nil {
 		return nil, fmt.Errorf("invalid admin boundary %q: %w", adminBoundary, err)
 	}
-	bp, err := OpenBoundaryPoolsWithConfig(ctx, sqliteCfg, adminBoundary)
+	bp, err := openEventPools(ctx, sqliteCfg, adminBoundary, options.now)
 	if err != nil {
 		return nil, err
 	}
@@ -1219,18 +1157,24 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		return nil, fmt.Errorf("init sqlite saver: %w", err)
 	}
 	saver.notifier = notifier
+	saver.now = options.now
 	getter := newSqliteGetEventsWithRegistry(registry, logger)
 	admin := newSqliteAdminDBWithRegistry(registry, adminCfg.Boundary, logger)
 	provisioner := NewSqliteBoundaryProvisioner(sqliteCfg, adminCfg, registry, saver)
 
+	viewStorage := newViewStorage(sqliteCfg, registry, options.now)
+	closed := make(chan struct{})
 	go func() {
+		defer close(closed)
 		<-ctx.Done()
 		// Stop the group-commit workers before the pools close so no flush
 		// runs against a closed pool.
 		saver.close()
+		viewStorage.close()
 		eventPools, metadataPools := registry.snapshots()
 		closeAll(eventPools)
 		closeAll(metadataPools)
+		unlock()
 	}()
 
 	return &DatabaseRuntime{
@@ -1238,6 +1182,10 @@ func InitializeSqliteDatabaseRuntimeWithLockProvider(
 		AdminDB: admin, SignalProvider: notifier.Signal,
 		ProvisionBoundary: provisioner.ProvisionBoundary,
 		InstallBoundary:   provisioner.InstallBoundary,
+		DryRunRule:        getter.DryRunRule,
+		Indexes:           physicalIndexes{registry: registry},
+		Views:             viewStorage,
+		Closed:            closed,
 	}, nil
 }
 

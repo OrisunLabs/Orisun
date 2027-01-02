@@ -24,7 +24,7 @@ func TestGroupCommitSequenceTracksOnlyAcceptedRequests(t *testing.T) {
 	dir := t.TempDir()
 	logger, err := logging.ZapLogger("error")
 	require.NoError(t, err)
-	pool, err := OpenBoundaryPools(t.Context(), dir, gcBoundary)
+	pool, err := openEmptyLog(t.Context(), dir, gcBoundary)
 	require.NoError(t, err)
 	saver := NewSqliteSaveEvents(map[string]*BoundaryPools{gcBoundary: pool}, logger)
 	defer func() { saver.close(); require.NoError(t, pool.Close()) }()

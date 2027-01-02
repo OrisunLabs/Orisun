@@ -106,6 +106,31 @@ store, err := embeddedsqlite.Start(
 
 SQLite remains single-node only. Keep `cfg.Nats.Cluster.Enabled = false`.
 
+One store at a time can use a SQLite directory. While it runs, `Start` returns
+`ErrDirectoryInUse` from `github.com/OrisunLabs/Orisun/sqlite` for any other
+store on that directory, in this process or another. An application that runs
+several worker processes needs one process that owns the store, or the PostgreSQL
+backend. After `Close` returns, the directory can be opened again.
+
+## Supplying the clock
+
+Orisun sets each stored event's date. Rules read it as `__dateCreated`. By default
+it is the system time on SQLite and the database's time on PostgreSQL. To use your
+application's clock instead, for example to create sample data with dates in the
+past, pass it at startup:
+
+```go
+store, err := embeddedsqlite.Start(ctx, cfg, logger, embeddedsqlite.WithClock(clock.Now))
+```
+
+`embeddedpg.WithClock` does the same for PostgreSQL. The clock dates all events,
+including those Orisun saves itself. Saves call it concurrently. Leases and
+timeouts keep using the system time.
+
+Events are ordered by position, not by date, so a clock that moves backwards does
+not reorder them. If several processes write to one PostgreSQL database, give them
+all the same clock.
+
 ## Embedded boundary management
 
 The examples below use:
@@ -153,7 +178,7 @@ for {
 	switch boundary.Status {
 	case boundarymodel.StatusActive:
 		// Shared provisioning completed; the local runtime may still be installing.
-		// Retry a brief FAILED_PRECONDITION from event operations.
+		// Retry a brief BOUNDARY_NOT_ACTIVE error from event operations.
 		goto ready
 	case boundarymodel.StatusFailed:
 		// Provisioning is retried automatically; expose the current cause.
@@ -226,6 +251,116 @@ also installs application boundaries only from catalog definitions.
 
 Startup upgrades storage from `0.13.0` without rewriting event
 documents. Older formats are rejected; historical boundary mappings are not imported.
+
+## Query
+
+`Query` covers every read: pages, the latest match of each criterion, and
+subscriptions. The calls in the following sections are narrower forms of it.
+
+```go
+import coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
+
+query := coreeventstore.Query{Criteria: []coreeventstore.Criterion{{
+	Tags: []coreeventstore.Tag{{Key: "orderId", Value: "o-1"}},
+}}}
+observed := coreeventstore.NotExistsPosition()
+err := store.Query(ctx, coreeventstore.QueryRequest{
+	Boundary: "orders",
+	Query:    query,
+}, func(ctx context.Context, response coreeventstore.QueryResponse) error {
+	switch {
+	case response.Event != nil:
+		return apply(*response.Event)
+	case response.ContextPosition != nil:
+		observed = *response.ContextPosition
+	}
+	return nil
+})
+```
+
+| Request field | Meaning |
+| --- | --- |
+| `Query` | Criteria to match. None selects every application event. |
+| `AfterPosition` | Exclusive start. A descending read continues with the events before it. |
+| `Direction` | Ascending by default. |
+| `Limit` | Maximum number of events. `0` reads every match. |
+| `LatestPerCriterion` | Only the newest match of each criterion, from one snapshot. |
+| `Follow` | Keep delivering new events until `ctx` ends. |
+| `SubscriberName` | With `Follow`, allow one follower with this name at a time. |
+
+The handler runs for one response at a time, and an error from it ends the query.
+Exactly one field of each response is set:
+
+- `Event` is one matching event.
+- `Latest` is the result for one criterion, in request order, with a `Found` flag.
+- `ContextPosition` is the newest matching position. It arrives after every
+  existing match. Use it with the same criteria as the observation of the next
+  save. It is left out when `Limit` ended the read, or when a descending read
+  started at a position, because the handler has then not seen every match.
+
+`Follow` works in ascending order only and cannot be combined with `Limit` or
+`LatestPerCriterion`. It delivers existing events first, then `ContextPosition`,
+then new events. Delivery is at least once across restarts: store the position of
+the last event you handled, and pass it as `AfterPosition`.
+
+## Reading a view
+
+`Query` also reads the rows of a [view](../concepts/views). This reads the 20 newest
+accounts of a customer, and how many accounts there are:
+
+```go
+byOpening := []coreeventstore.ViewOrder{{Field: "opened_on", Descending: true}}
+err := store.Query(ctx, coreeventstore.QueryRequest{
+	Boundary: "bank",
+	Query: coreeventstore.Query{Criteria: []coreeventstore.Criterion{{
+		Tags: []coreeventstore.Tag{{Key: "customer", Value: "c-1"}},
+	}}},
+	Limit: 20,
+	View: &coreeventstore.ViewRead{
+		Name:    "accounts",
+		OrderBy: byOpening,
+		Reached: &saved,
+		Totals:  []coreeventstore.ViewTotal{{Sum: "balance"}},
+	},
+}, func(ctx context.Context, response coreeventstore.QueryResponse) error {
+	switch {
+	case response.Row != nil:
+		return show(response.Row.Data)
+	case response.Total != nil:
+		return showTotal(response.Total.Count, response.Total.Sum)
+	}
+	return nil
+})
+```
+
+`Query` selects rows by their fields, as it selects events, and `Limit` bounds them. The
+other fields of `QueryRequest` cannot be used with `View`.
+
+| Field of `View` | Meaning |
+| --- | --- |
+| `Name` | The view to read. |
+| `OrderBy` | The order of the rows. Equal rows follow the key. |
+| `AfterRow` | Continue after the row with this `Cursor`. `OrderBy` must have the same fields. |
+| `Reached` | Wait until the rows include every event up to this position, such as the one that a save returned. |
+| `Totals` | Counts and sums over every row that `Query` selects, whatever `Limit` is. |
+
+- For the page before a row, pass its cursor as `AfterRow` and turn every direction in
+  `OrderBy` around. The rows then arrive in the opposite order.
+- Each total can select among the rows with its own `Query`. `Sum` adds up a field
+  exactly, and `By` gives one total for each value of a field.
+- Rows come first, then totals, then a `ContextPosition`, which is the last event that
+  the rows include. All are from one snapshot.
+- Numbers order by value, and text by its characters. Decimals in text are text: they
+  can be added up, but `"10"` comes before `"9"`.
+- An [index of the view](../concepts/views#parts-of-a-view) makes selecting and ordering
+  fast. Without one, a read goes through every row.
+
+| Status | Meaning |
+| --- | --- |
+| `NOT_FOUND` | No such view is defined. |
+| `UNAVAILABLE` | The view is being built for the first time. |
+| `FAILED_PRECONDITION` | The view [has stopped](../concepts/views#when-a-view-stops), or a field to add up holds something other than numbers. |
+| `INVALID_ARGUMENT` | The request combines fields that do not fit together. |
 
 ## Reading events in-process
 
@@ -338,7 +473,9 @@ use it to apply backpressure while updating a projection and its checkpoint.
 
 ## Embedded Index Management
 
-Embedded stores expose boundary index management directly. Applications do not need to expose Admin to create JSON expression indexes.
+Embedded stores expose boundary index management directly. `CreateBoundaryIndex`
+saves a `$IndexDefined` event and waits until the index is ready; see
+[Indexes are events](../concepts/indexing#indexes-are-events).
 
 ```go
 err := store.CreateBoundaryIndex(
@@ -353,16 +490,136 @@ err := store.CreateBoundaryIndex(
 )
 ```
 
+## Dry-Run a Rule
+
+A [rule](../concepts/rules) is an event that Orisun enforces on every later save
+to the same boundary. This one allows a username to be registered only once:
+
+```go
+rule := map[string]any{
+	"rule": "username-registered-once",
+	"on":   "UserRegistered",
+	"find": map[string]any{
+		"earlier": []any{map[string]any{
+			"__eventType": "UserRegistered",
+			"username":    map[string]any{"$": "event.username"},
+		}},
+	},
+	"require": []any{map[string]any{
+		"username is free": map[string]any{
+			"$not": map[string]any{"$equal": []any{
+				map[string]any{"$": "earlier.username"},
+				map[string]any{"$": "event.username"},
+			}},
+		},
+	}},
+}
+```
+
+`DryRunRule` reports how the rule would have judged the events already in the
+boundary. It saves nothing and does not block writers:
+
+```go
+definition, err := json.Marshal(rule)
+if err != nil {
+	return err
+}
+result, err := store.DryRunRule(ctx, "users", string(definition), 10)
+if err != nil {
+	return err
+}
+```
+
+- `Evaluated` and `Rejected` count the events that the rule judges and the ones
+  that break it.
+- `Violations` holds the earliest rejected events with their positions and
+  reasons, up to the limit, which is `10` here.
+- `UnseenFields` lists fields that the rule reads but that no judged event had.
+  Check them for spelling mistakes: a missing field equals nothing, so a `$not`
+  around it always holds.
+- `MissingIndexes` lists the fields of each index that the rule needs. Create
+  them with `CreateBoundaryIndex` before enabling the rule; otherwise saves
+  that the rule judges can scan the boundary's history.
+
+A dry run judges each event against the log as it stood when that event was saved.
+It does not add the facts that the rule would have recorded.
+Facts are checked against their [event types](../concepts/event-types), but the stored
+events are not.
+If the rule calls [functions](../concepts/rule-expressions#functions), they must
+already be saved.
+
+A dry run reads every event that can affect the result, so run it on demand and
+not on a request path. On PostgreSQL it judges events as JSONB stores them: only
+the last of repeated fields remains, and `1e2` reads as `100`.
+
+Existing violations do not prevent you from enabling the rule, because rules
+never judge events that are already saved. To enable it, save it:
+
+```go
+_, err = store.SaveEventsV2(ctx, []orisun.EventWithMapTags{
+	{EventType: "$RuleDefined", Data: rule},
+}, "users", nil)
+```
+
+## Preview views and reactions
+
+`PreviewView` builds a proposed [view](../concepts/views) from the whole log, without
+saving it or serving it to readers:
+
+```go
+preview, err := store.PreviewView(ctx, "bank", viewDefinition, 10)
+if err != nil {
+	return err
+}
+```
+
+- `Rows` holds the first rows in order of their key, up to the limit in the last argument, or 100
+  if it is 0. `Count` is the number of all rows.
+- `Failure` names the event that would stop the view, and why.
+- `MissingIndexes` lists the fields of each event index that its lookups need. Create them
+  with `CreateBoundaryIndex` first. Without them, building the view can take very long.
+  The list is filled even if `ctx` ends before the rows are built.
+
+`PreviewReaction` shows what a proposed [reaction](../concepts/reactions) would save now.
+It saves nothing. The view that the reaction follows must be defined. If the reaction saves to
+another boundary, that one must be active, with rules that can answer the request:
+
+```go
+preview, err := store.PreviewReaction(ctx, "bank", reactionDefinition, 10)
+if err != nil {
+	return err
+}
+```
+
+- `Requests` holds the first requests. `Problem` is set if a row does not give one. Rules
+  have not judged these requests, so some may still be refused.
+- `Due` is the number of rows that are due now, and `Later` that of the others.
+
+Both return `Definitions`, an observation of every definition in the boundary. Save with it
+to adopt exactly what you previewed. If a definition has changed meanwhile, the save is
+refused with `ALREADY_EXISTS`, and you can preview again:
+
+```go
+_, err = store.SaveEventsV2(ctx, []orisun.EventWithMapTags{
+	{EventType: "$ReactionDefined", Data: reaction},
+}, "bank", []*orisun.ConsistencyObservation{preview.Definitions})
+```
+
+The observation does not cover other events, so the rows can have changed since the
+preview.
+
 ## Capabilities
 
 Embedded stores expose the same high-level behavior as the server:
 
 - save events
-- query events
-- subscribe to events
+- query events, once or continuously
+- read views
 - create and import boundaries
 - list and inspect boundary lifecycle state
 - create and drop boundary indexes
+- dry-run rules against existing events
+- preview views and reactions
 - deliver ordered events from durable backend reads
 
 ## Shutdown

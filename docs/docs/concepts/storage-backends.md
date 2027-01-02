@@ -19,11 +19,11 @@ PostgreSQL is the clustered backend. Multiple Orisun nodes can share one databas
 
 PostgreSQL stores:
 
-- event log tables
+- event log tables, including rules and index definitions
 - per-boundary position state
 - projector checkpoints
-- index metadata
 - admin state
+- the rows of [views](./views)
 
 Choose PostgreSQL when you need horizontal Orisun nodes, database-managed backup/restore, mature operational tooling, or PgBouncer integration.
 
@@ -40,14 +40,15 @@ storage formats before `0.13.0` are rejected. See [Positions and Ordering](./pos
 
 SQLite is a complete single-node implementation, not a development-only fallback. It includes:
 
-- event log tables
-- index metadata
+- event log tables, including rules and index definitions
 - admin state
 - projector checkpoints
 - JSON criteria queries
 - the same CCC save semantics as PostgreSQL
 
-SQLite creates one event-log database file and one metadata database file per boundary in `ORISUN_SQLITE_DIR`. `{boundary}_metadata.db` stores projector checkpoints and count caches for that boundary. Keeping derived operational state out of the boundary event files prevents projector writes from contending with the event writer.
+SQLite creates one event-log database file and one metadata database file per boundary in `ORISUN_SQLITE_DIR`. `{boundary}_metadata.db` stores projector checkpoints and count caches for that boundary. Keeping derived operational state out of the boundary event files prevents projector writes from contending with the event writer. A boundary with
+[views](./views) also has `{boundary}.views.db`, which holds their rows and can be built again
+from the log.
 
 ```bash
 ORISUN_BACKEND=sqlite

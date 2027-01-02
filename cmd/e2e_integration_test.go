@@ -16,8 +16,11 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/OrisunLabs/Orisun/orisun/grpcapi"
 )
@@ -226,6 +229,13 @@ func (s *E2ETestSuite) createBoundary(t *testing.T, name, backend, namespace str
 		return getErr == nil &&
 			response.Boundary != nil &&
 			response.Boundary.Status == pb.BoundaryLifecycleStatus_BOUNDARY_LIFECYCLE_STATUS_ACTIVE
+	}, 10*time.Second, 25*time.Millisecond)
+	// The catalog can report a boundary active shortly before this node serves it.
+	require.Eventually(t, func() bool {
+		_, getErr := s.eventStoreClient.GetEvents(ctx, &pb.GetEventsRequest{
+			Boundary: name, Count: 1, Direction: pb.Direction_ASC,
+		})
+		return getErr == nil
 	}, 10*time.Second, 25*time.Millisecond)
 }
 
@@ -471,6 +481,10 @@ func catalogEventCounts(
 		Boundary:  "orisun_admin",
 		Count:     100,
 		Direction: pb.Direction_ASC,
+		Query: &pb.Query{Criteria: []*pb.Criterion{
+			{Tags: []*pb.Tag{{Key: "__eventType", Value: boundaryevents.EventTypeBoundaryCreated}}},
+			{Tags: []*pb.Tag{{Key: "__eventType", Value: boundaryevents.EventTypeBoundaryActivated}}},
+		}},
 	})
 	require.NoError(t, err)
 	counts := boundaryCatalogEventCounts{}
@@ -503,15 +517,56 @@ func appendBoundaryEvent(
 	t.Helper()
 	dataJSON, err := json.Marshal(data)
 	require.NoError(t, err)
-	_, err = suite.eventStoreClient.SaveEventsV2(ctx, &pb.SaveEventsV2Request{
-		Boundary: boundary,
-		Events: []*pb.EventToSave{{
-			EventType: eventType,
-			Data:      string(dataJSON),
-			Metadata:  `{"source":"catalog-migration-e2e"}`,
-		}},
-	})
-	require.NoError(t, err)
+	require.NoError(t, saveOnceActive(suite, ctx, boundary, eventType, string(dataJSON)))
+}
+
+// saveOnceActive follows the documented protocol: the catalog can report a
+// boundary active shortly before the node that serves the request does.
+func saveOnceActive(suite *E2ETestSuite, ctx context.Context, boundary, eventType, data string) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, err := suite.eventStoreClient.SaveEventsV2(ctx, &pb.SaveEventsV2Request{
+			Boundary: boundary,
+			Events: []*pb.EventToSave{{
+				EventType: eventType,
+				Data:      data,
+				Metadata:  `{"source":"catalog-migration-e2e"}`,
+			}},
+		})
+		if errorReason(err) != "BOUNDARY_NOT_ACTIVE" || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func errorReason(err error) string {
+	for _, detail := range status.Convert(err).Details() {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.Domain == "orisun" {
+			return info.Reason
+		}
+	}
+	return ""
+}
+
+func TestE2E_SQLite_RuleRejectsRawSave(t *testing.T) {
+	const boundary = "orisun_test_1"
+	suite := prepareSQLiteE2ETest(t)
+	defer suite.teardown(t)
+	suite.startBinary(t)
+	suite.waitForGRPCServer(t)
+	suite.createGRPCClient(t)
+	suite.createBoundary(t, boundary, "sqlite", boundary)
+
+	ctx := context.Background()
+	const registered = `{"username":"ada"}`
+	require.NoError(t, saveOnceActive(suite, ctx, boundary, "$RuleDefined", `{"rule":"username-registered-once","on":"UserRegistered",
+ "find":{"found":[{"__eventType":"UserRegistered","username":{"$":"event.username"}}]},
+ "require":[{"allowed":{"$not":{"$equal":[{"$":"found.__eventType"},"UserRegistered"]}}}]}`))
+	require.NoError(t, saveOnceActive(suite, ctx, boundary, "UserRegistered", registered))
+	err := saveOnceActive(suite, ctx, boundary, "UserRegistered", registered)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err), "%v", err)
+	require.Equal(t, "RULE_VIOLATION", errorReason(err))
 }
 
 func requireBoundaryEventTypes(
@@ -562,13 +617,7 @@ func TestE2E_SQLite_CreateBoundary(t *testing.T) {
 		return getErr == nil && response.Boundary.Status == pb.BoundaryLifecycleStatus_BOUNDARY_LIFECYCLE_STATUS_ACTIVE
 	}, 5*time.Second, 25*time.Millisecond)
 
-	_, err = suite.eventStoreClient.SaveEventsV2(ctx, &pb.SaveEventsV2Request{
-		Boundary: "dynamic_sales",
-		Events: []*pb.EventToSave{{
-			EventType: "SaleOpened", Data: `{"sale_id":"1"}`, Metadata: `{}`,
-		}},
-	})
-	require.NoError(t, err)
+	require.NoError(t, saveOnceActive(suite, ctx, "dynamic_sales", "SaleOpened", `{"sale_id":"1"}`))
 	require.FileExists(t, filepath.Join(suite.sqliteDir, "dynamic_sales.db"))
 }
 

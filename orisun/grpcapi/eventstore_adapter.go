@@ -18,6 +18,7 @@ type EventStoreAdapter struct {
 	UnimplementedEventStoreServer
 	eventStore *orisun.EventStore
 	serverInfo ServerRuntimeInfo
+	proposals  Proposals
 }
 
 type ServerRuntimeInfo struct {
@@ -35,14 +36,15 @@ func AdaptEventStore(eventStore *orisun.EventStore) *EventStoreAdapter {
 		Version:   version,
 		GitCommit: gitCommit,
 		BuildTime: buildTime,
-	})
+	}, Proposals{})
 }
 
-func AdaptEventStoreWithServerInfo(eventStore *orisun.EventStore, info ServerRuntimeInfo) *EventStoreAdapter {
+func AdaptEventStoreWithServerInfo(eventStore *orisun.EventStore, info ServerRuntimeInfo, proposals Proposals) *EventStoreAdapter {
 	info.Capabilities = append([]ServerCapability(nil), info.Capabilities...)
 	return &EventStoreAdapter{
 		eventStore: eventStore,
 		serverInfo: info,
+		proposals:  proposals,
 	}
 }
 
@@ -180,6 +182,7 @@ func eventsToSaveFromProto(events []*EventToSave) []*orisun.EventToSave {
 			EventType: event.EventType,
 			Data:      event.Data,
 			Metadata:  event.Metadata,
+			NeedsRule: event.NeedsRule,
 		}
 	}
 	return result
@@ -316,19 +319,6 @@ func indexDefinitionToProto(index *orisun.BoundaryIndex) *IndexDefinition {
 	if index == nil {
 		return nil
 	}
-	fields := make([]*IndexField, len(index.Fields))
-	for i, field := range index.Fields {
-		valueType := ValueType_TEXT
-		switch field.ValueType {
-		case "numeric":
-			valueType = ValueType_NUMERIC
-		case "boolean":
-			valueType = ValueType_BOOLEAN
-		case "timestamptz":
-			valueType = ValueType_TIMESTAMPTZ
-		}
-		fields[i] = &IndexField{JsonKey: field.JsonKey, ValueType: valueType}
-	}
 	conditions := make([]*IndexCondition, len(index.Conditions))
 	for i, condition := range index.Conditions {
 		conditions[i] = &IndexCondition{
@@ -350,11 +340,28 @@ func indexDefinitionToProto(index *orisun.BoundaryIndex) *IndexDefinition {
 	}
 	return &IndexDefinition{
 		Name:                index.Name,
-		Fields:              fields,
+		Fields:              indexFieldsToProto(index.Fields),
 		Conditions:          conditions,
 		ConditionCombinator: combinator,
 		State:               state,
 	}
+}
+
+func indexFieldsToProto(fields []orisun.BoundaryIndexField) []*IndexField {
+	result := make([]*IndexField, len(fields))
+	for i, field := range fields {
+		valueType := ValueType_TEXT
+		switch field.ValueType {
+		case "numeric":
+			valueType = ValueType_NUMERIC
+		case "boolean":
+			valueType = ValueType_BOOLEAN
+		case "timestamptz":
+			valueType = ValueType_TIMESTAMPTZ
+		}
+		result[i] = &IndexField{JsonKey: field.JsonKey, ValueType: valueType}
+	}
+	return result
 }
 
 func domainPositionFromProto(position *Position) *orisun.Position {
@@ -493,9 +500,16 @@ func (a *EventStoreAdapter) GetWriteContext(ctx context.Context, req *GetWriteCo
 	}
 	response := &WriteContext{WriteId: result.WriteId, Consistency: make([]*ConsistencyObservation, len(result.Consistency))}
 	for i, observation := range result.Consistency {
-		response.Consistency[i] = &ConsistencyObservation{Query: queryToProto(observation.Query), Position: positionToProto(observation.Position)}
+		response.Consistency[i] = observationToProto(observation)
 	}
 	return response, nil
+}
+
+func observationToProto(observation *orisun.ConsistencyObservation) *ConsistencyObservation {
+	if observation == nil {
+		return nil
+	}
+	return &ConsistencyObservation{Query: queryToProto(observation.Query), Position: positionToProto(observation.Position)}
 }
 
 func queryToProto(query *orisun.Query) *Query {

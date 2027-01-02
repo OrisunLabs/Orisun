@@ -78,7 +78,7 @@ Operational notes:
 
 - Persist `/var/lib/orisun` or the configured `ORISUN_SQLITE_DIR`.
 - Run exactly one active Orisun writer node.
-- Back up every `{boundary}.db` file, every `{boundary}_metadata.db` file using a consistent backup of both databases for each boundary. Persist the configured NATS store separately; notifications have no retained event history.
+- Back up every `{boundary}.db` file, every `{boundary}_metadata.db` file using a consistent backup of both databases for each boundary. `{boundary}.views.db` needs no backup, because Orisun builds it again from the log. Persist the configured NATS store separately; notifications have no retained event history.
 - Treat the admin boundary files as mandatory: its event log contains the
   boundary catalog. Restoring application files without the matching admin
   boundary requires an explicit `CreateBoundary` call before those files are usable.
@@ -94,6 +94,7 @@ thousands of events per second on their stated machine and workload; those
 historical measurements are not a capacity guarantee for this release. Before adding infrastructure:
 
 - batch writes, because the per-transaction cost dominates the per-event cost
+- give each server its own `ORISUN_SQLITE_DIR`: a server locks the directory through `orisun.lock` while it runs, and a second one refuses to start. The lock ends with the process, so never delete the file
 - keep `ORISUN_SQLITE_DIR` on local NVMe, never on NFS or other network filesystems (file locking is unreliable there)
 - raise `LimitNOFILE` and give the node enough memory for the page cache
 

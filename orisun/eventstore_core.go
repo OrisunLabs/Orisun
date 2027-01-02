@@ -52,6 +52,10 @@ type EventWithMapTags struct {
 	EventType string `json:"event_type"`
 	Data      any    `json:"data"`
 	Metadata  any    `json:"metadata"`
+	// NeedsRule refuses the save unless a rule applies to the event. Set it on
+	// requests: without their rules, they would be stored and nothing would
+	// answer them. It is not stored.
+	NeedsRule bool `json:"-"`
 }
 
 // PreparedEvent is the validated backend-facing event envelope; DataJSON contains only application data.
@@ -59,6 +63,7 @@ type PreparedEvent struct {
 	EventType    string
 	DataJSON     string
 	MetadataJSON string
+	NeedsRule    bool // see EventWithMapTags; never stored
 }
 
 type preparedWireEvent struct {
@@ -111,6 +116,7 @@ func PrepareEventsForSave(events []EventWithMapTags) (PreparedEventBatch, error)
 			EventType:    event.EventType,
 			DataJSON:     dataJSON,
 			MetadataJSON: metadataJSON,
+			NeedsRule:    event.NeedsRule,
 		}
 	}
 	return prepared, nil

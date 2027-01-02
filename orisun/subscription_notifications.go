@@ -36,23 +36,45 @@ func (s *EventStore) SubscribeToAllEvents(ctx context.Context, request coreevent
 	if err := ValidateQuery(query); err != nil {
 		return err
 	}
-	if s.js == nil || s.js.Conn() == nil {
-		return statuscode.New(statuscode.FailedPrecondition, "subscription notification connection is required")
+	if err := s.requireNotifications(); err != nil {
+		return err
 	}
 	subscriptionCtx, cancelSubscription := context.WithCancel(ctx)
 	defer cancelSubscription()
-	lease, err := s.lockProvider.AcquireLock(subscriptionCtx, request.Boundary+"__"+request.SubscriberName)
+	lease, err := s.acquireSubscriber(subscriptionCtx, request.Boundary, request.SubscriberName)
 	if err != nil {
-		return statuscode.Errorf(statuscode.AlreadyExists, "failed to acquire lock: %v", err)
+		return err
 	}
 	defer lease.Release()
-	workCtx, cancelWork := context.WithCancel(lease.Context())
+	return s.follow(lease.Context(), request.Boundary, query, subscriptionPosition(request.AfterPosition), handler, lease.Check)
+}
+
+func (s *EventStore) requireNotifications() error {
+	if s.js == nil || s.js.Conn() == nil {
+		return statuscode.New(statuscode.FailedPrecondition, "subscription notification connection is required")
+	}
+	return nil
+}
+
+func (s *EventStore) acquireSubscriber(ctx context.Context, boundary, name string) (LockLease, error) {
+	lease, err := s.lockProvider.AcquireLock(ctx, boundary+"__"+name)
+	if err != nil {
+		return nil, statuscode.Errorf(statuscode.AlreadyExists, "failed to acquire lock: %v", err)
+	}
+	return lease, nil
+}
+
+// follow delivers the events after a position, or the newest event and those
+// after it when the position is nil, until the context ends. check runs before
+// each read and delivery.
+func (s *EventStore) follow(ctx context.Context, boundary string, query *Query, after *Position, handler coreeventstore.EventHandler, check func(context.Context) error) error {
+	workCtx, cancelWork := context.WithCancel(ctx)
 	defer cancelWork()
-	drain := newSubscriptionDrain(s.getEventsFn, request.Boundary, query, subscriptionPosition(request.AfterPosition), handler, func(ctx context.Context) error {
-		if err := s.RequireBoundaryActive(request.Boundary); err != nil {
+	drain := newSubscriptionDrain(s.getEventsFn, boundary, query, after, handler, func(ctx context.Context) error {
+		if err := s.RequireBoundaryActive(boundary); err != nil {
 			return err
 		}
-		return lease.Check(ctx)
+		return check(ctx)
 	})
 
 	// Register before the first backend read. Setup failures retry registration;
@@ -62,7 +84,7 @@ func (s *EventStore) SubscribeToAllEvents(ctx context.Context, request coreevent
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.receiveSubscriptionNotifications(workCtx, request.Boundary, onHint, activity)
+		s.receiveSubscriptionNotifications(workCtx, boundary, onHint, activity)
 	}()
 	defer func() {
 		cancelWork()

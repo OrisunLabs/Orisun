@@ -1,0 +1,283 @@
+{
+  "applications": [
+    {
+      "name": "a rule looks up the latest event and requires something of it",
+      "steps": [
+        {"save": [{"__eventType": "$RuleDefined", "rule": "username-once", "on": "UserRegistered",
+          "find": {"last": [{"__eventType": ["UserRegistered", "UserDeregistered"], "username": {"$": "event.username"}}]},
+          "require": [{"username is free": {"$not": {"$equal": [{"$": "last.__eventType"}, "UserRegistered"]}}}]}]},
+        {"save": [{"__eventType": "UserRegistered", "username": "ada"}]},
+        {"save": [{"__eventType": "UserRegistered", "username": "ada"}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION", "metadata": {"rule": "username-once", "event_type": "UserRegistered", "requirement": "username is free"}}},
+        {"save": [{"__eventType": "UserRegistered", "username": "bob"}, {"__eventType": "UserRegistered", "username": "bob"}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION"}},
+        {"save": [{"__eventType": "UserDeregistered", "username": "ada"}]},
+        {"save": [{"__eventType": "UserRegistered", "username": "ada"}]},
+        {"save": [{"__eventType": "$RuleRetired", "rule": "username-once", "why": "other fields are allowed"}]},
+        {"save": [{"__eventType": "UserRegistered", "username": "ada"}]},
+        {"holds": {"UserRegistered": [{"username": "ada"}, {"username": "ada"}, {"username": "ada"}]}}
+      ]
+    },
+    {
+      "name": "a rule records facts, checks conditions in written order, and is skipped if when is false",
+      "steps": [
+        {"save": [{"__eventType": "$RuleDefined", "rule": "enroll", "on": "Enroll",
+          "find": {"course": [{"__eventType": ["CourseOpened", "Enrolled"], "course": {"$": "event.course"}}],
+            "enrollment": [{"__eventType": "Enrolled", "course": {"$": "event.course"}, "student": {"$": "event.student"}}]},
+          "when": {"$not": {"$equal": [{"$": "event.course"}, "draft"]}},
+          "require": [
+            {"the student is new": {"$not": {"$equal": [{"$": "enrollment.student"}, {"$": "event.student"}]}}},
+            {"a seat is free": {"$less_than": [{"$": "course.taken"}, {"$": "course.seats"}]}}],
+          "record": [{"__eventType": "Enrolled", "course": {"$": "event.course"}, "student": {"$": "event.student"},
+            "seats": {"$": "course.seats"}, "taken": {"$add": [{"$": "course.taken"}, 1]}}]}]},
+        {"save": [{"__eventType": "CourseOpened", "course": "go", "seats": 2, "taken": 0}]},
+        {"save": [{"__eventType": "Enroll", "course": "go", "student": "ada"}, {"__eventType": "Enroll", "course": "go", "student": "bob"}]},
+        {"save": [{"__eventType": "Enroll", "course": "go", "student": "ada"}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION", "metadata": {"requirement": "the student is new"}}},
+        {"save": [{"__eventType": "Enroll", "course": "go", "student": "eve"}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION", "metadata": {"requirement": "a seat is free"}}},
+        {"save": [{"__eventType": "Enroll", "course": "none", "student": "eve"}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION"}},
+        {"save": [{"__eventType": "Enroll", "course": "draft", "student": "eve"}]},
+        {"save": [{"__eventType": "$RuleRetired", "rule": "enroll"}]},
+        {"save": [{"__eventType": "Enrolled", "course": "go", "student": "eve"}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION"}},
+        {"holds": {
+          "Enroll": [{"course": "go", "student": "ada"}, {"course": "go", "student": "bob"}, {"course": "draft", "student": "eve"}],
+          "Enrolled": [{"course": "go", "student": "ada", "seats": 2, "taken": 1}, {"course": "go", "student": "bob", "seats": 2, "taken": 2}]}}
+      ]
+    },
+    {
+      "name": "each runs a rule for every item or group, and id recognizes a repeated request",
+      "steps": [
+        {"save": [
+          {"__eventType": "$RuleDefined", "rule": "journal-balances", "on": "PostJournal", "id": "journal",
+            "require": [{"debits equal credits": {"$equal": [{"$sum": "event.lines.debit"}, {"$sum": "event.lines.credit"}]}}]},
+          {"__eventType": "$RuleDefined", "rule": "line-amounts", "on": "PostJournal", "each": {"line": {"in": "event.lines"}},
+            "require": [{"debit is not negative": {"$at_most": [0, {"$": "line.debit"}]}}]},
+          {"__eventType": "$RuleDefined", "rule": "post-account", "on": "PostJournal", "each": {"line": {"in": "event.lines", "by": "account"}},
+            "find": {"account": [{"__eventType": "AccountPosted", "account": {"$": "line.account"}}]},
+            "record": [{"__eventType": "AccountPosted", "account": {"$": "line.account"},
+              "balance": {"$subtract": [{"$add": [{"$default": [{"$": "account.balance"}, 0]}, {"$sum": "line.credit"}]}, {"$sum": "line.debit"}]}}]}]},
+        {"save": [{"__eventType": "PostJournal", "journal": "j1", "lines": [
+          {"account": "a", "debit": "3.00", "credit": 0}, {"account": "b", "debit": 0, "credit": "1.00"}, {"account": "b", "debit": 0, "credit": "2.00"}]}]},
+        {"save": [{"__eventType": "PostJournal", "journal": "j1", "lines": [
+          {"account": "a", "debit": "3.00", "credit": 0}, {"account": "b", "debit": 0, "credit": "1.00"}, {"account": "b", "debit": 0, "credit": "2.00"}]}]},
+        {"save": [{"__eventType": "PostJournal", "journal": "j1", "lines": []}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION"}},
+        {"save": [{"__eventType": "PostJournal", "journal": "j2", "lines": [{"account": "a", "debit": 1, "credit": 0}]}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION", "metadata": {"requirement": "debits equal credits"}}},
+        {"save": [{"__eventType": "PostJournal", "journal": "j2", "lines": [{"account": "a", "debit": -1, "credit": -1}]}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION", "metadata": {"rule": "line-amounts"}}},
+        {"save": [{"__eventType": "PostJournal", "journal": "j2"}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION"}},
+        {"save": [{"__eventType": "PostJournal", "journal": "j3", "lines": []}]},
+        {"save": [{"__eventType": "PostJournal", "journal": "j4", "lines": [{"account": "b", "debit": 1, "credit": 0}, {"account": "a", "debit": 0, "credit": 1}]}]},
+        {"holds": {"AccountPosted": [{"account": "a", "balance": "-3.00"}, {"account": "b", "balance": "3.00"}, {"account": "b", "balance": "2.00"}, {"account": "a", "balance": "-2.00"}]}}
+      ]
+    },
+    {
+      "name": "steps have one value, limits bound a lookup, and a lookup can depend on another",
+      "steps": [
+        {"at": "2026-03-01T23:30:00Z", "save": [{"__eventType": "$RuleDefined", "rule": "pay", "on": "PayBill",
+          "find": {
+            "rate": [{"__eventType": "RateSet", "from": {"$at_least": "2026-01-01", "$at_most": {"$": "event.day"}}}],
+            "bill": [{"__eventType": "BillSent", "bill": {"$": "event.bill"}}, {"__eventType": "BillImported", "number": {"$": "event.bill"}}],
+            "customer": [{"__eventType": "CustomerNamed", "customer": {"$": "bill.customer"}}]},
+          "let": {"journal": {"$new_id": "uuid"}, "fee": {"$multiply": [{"$": "event.amount"}, {"$": "rate.rate"}]}, "total": {"$add": [{"$": "event.amount"}, {"$": "fee"}]}},
+          "record": [
+            {"__eventType": "BillPaid", "journal": {"$": "journal"}, "total": {"$": "total"}, "name": {"$default": [{"$": "customer.name"}, "unknown"]},
+              "on": {"$date_in": [{"$": "event.__dateCreated"}, "Africa/Lagos"]}},
+            {"__eventType": "FeePosted", "journal": {"$": "journal"}, "id": {"$new_id": "uuid"}, "fee": {"$": "fee"}}]}]},
+        {"save": [{"__eventType": "RateSet", "from": "2026-01-01", "rate": "0.1"}, {"__eventType": "RateSet", "from": "2026-02-01", "rate": "0.2"}, {"__eventType": "RateSet", "from": "2025-01-01", "rate": "0.9"},
+          {"__eventType": "CustomerNamed", "customer": "c1", "name": "Ada"}, {"__eventType": "BillSent", "bill": "b1", "customer": "c1"}, {"__eventType": "BillImported", "number": "b2", "customer": "c1"}]},
+        {"save": [{"__eventType": "PayBill", "bill": "b1", "amount": "10.00", "day": "2026-01-31"}]},
+        {"save": [{"__eventType": "PayBill", "bill": "b2", "amount": "10.00", "day": "2026-02-01"}]},
+        {"save": [{"__eventType": "PayBill", "bill": "b3", "amount": "10.00", "day": "2026-02-01"}]},
+        {"save": [{"__eventType": "PayBill", "bill": "b1", "amount": "10.00", "day": "2025-12-31"}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION"}},
+        {"holds": {
+          "BillPaid": [{"journal": "<1>", "total": "11.000", "name": "Ada", "on": "2026-03-02"}, {"journal": "<2>", "total": "12.000", "name": "Ada", "on": "2026-03-02"}, {"journal": "<3>", "total": "12.000", "name": "unknown", "on": "2026-03-02"}],
+          "FeePosted": [{"journal": "<1>", "id": "<4>", "fee": "1.000"}, {"journal": "<2>", "id": "<5>", "fee": "2.000"}, {"journal": "<3>", "id": "<6>", "fee": "2.000"}]}}
+      ]
+    },
+    {
+      "name": "rules do not see each other's facts, and a lost change is refused",
+      "steps": [
+        {"save": [
+          {"__eventType": "$RuleDefined", "rule": "count-a", "on": "Visit", "find": {"total": [{"__eventType": "VisitCounted"}]},
+            "record": [{"__eventType": "VisitCounted", "n": {"$add": [{"$default": [{"$": "total.n"}, 0]}, 1]}}]},
+          {"__eventType": "$RuleDefined", "rule": "count-b", "on": "Visit", "find": {"total": [{"__eventType": "VisitCounted"}]},
+            "record": [{"__eventType": "VisitSeen", "before": {"$default": [{"$": "total.n"}, 0]}}]}]},
+        {"save": [{"__eventType": "Visit"}, {"__eventType": "Visit"}]},
+        {"save": [{"__eventType": "$RuleDefined", "rule": "count-b", "on": "Visit", "find": {"total": [{"__eventType": "VisitCounted"}]},
+          "record": [{"__eventType": "VisitCounted", "n": {"$add": [{"$": "total.n"}, 1]}}]}]},
+        {"save": [{"__eventType": "Visit"}], "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION"}},
+        {"holds": {"VisitCounted": [{"n": 1}, {"n": 2}], "VisitSeen": [{"before": 0}, {"before": 1}]}}
+      ]
+    },
+    {
+      "name": "a type checks requests, and shapes facts",
+      "steps": [
+        {"save": [
+          {"__eventType": "$TypeDefined", "type": "Freeze", "fields": {"id": {"is": "text"}, "account": {"is": "text"}, "amount": {"is": "whole"}, "until": {"is": "date", "optional": true}},
+            "require": [{"the freeze has its own id": {"$not": {"$equal": [{"$": "event.id"}, {"$": "event.account"}]}}}]},
+          {"__eventType": "$TypeDefined", "type": "Frozen", "fields": {"amount": {"is": "decimal"}, "count": {"is": "whole"}, "until": {"is": "date", "optional": true}}},
+          {"__eventType": "$RuleDefined", "rule": "freeze", "on": "Freeze",
+            "record": [{"__eventType": "Frozen", "amount": {"$add": [{"$": "event.amount"}, 1]}, "count": {"$add": ["1", 0]}, "until": {"$": "event.until"}}]}]},
+        {"save": [{"__eventType": "Freeze", "id": "f1", "account": "a", "amount": 1}]},
+        {"save": [{"__eventType": "Freeze", "id": "f2", "account": "a", "amount": 1, "until": "2026-12-31"}]},
+        {"save": [{"__eventType": "Freeze", "id": "f3", "amount": 1}],
+          "refused": {"code": "INVALID_ARGUMENT", "reason": "TYPE_VIOLATION", "metadata": {"event_type": "Freeze", "field": "account"}}},
+        {"save": [{"__eventType": "Freeze", "id": "f3", "account": "a", "amount": 1, "acount": "a"}],
+          "refused": {"code": "INVALID_ARGUMENT", "reason": "TYPE_VIOLATION", "metadata": {"field": "acount"}}},
+        {"save": [{"__eventType": "Freeze", "id": "a", "account": "a", "amount": 1}],
+          "refused": {"code": "INVALID_ARGUMENT", "reason": "TYPE_VIOLATION", "metadata": {"requirement": "the freeze has its own id"}}},
+        {"save": [{"__eventType": "$TypeDefined", "type": "Freeze", "fields": {"id": {"is": "text"}}}], "refused": {"code": "FAILED_PRECONDITION"}},
+        {"save": [{"__eventType": "$TypeRetired", "type": "Freeze"}]},
+        {"save": [{"__eventType": "Freeze", "amount": 1, "other": true}]},
+        {"holds": {"Frozen": [{"amount": "2", "count": 1}, {"amount": "2", "count": 1, "until": "2026-12-31"}, {"amount": "2", "count": 1}]}}
+      ]
+    },
+    {
+      "name": "a function can be replaced, and cannot be retired while it is called",
+      "steps": [
+        {"save": [{"__eventType": "$RuleDefined", "rule": "charge", "on": "Charge", "record": [{"__eventType": "Charged", "fee": {"$call": ["fee-of", {"$": "event.amount"}]}}]}],
+          "refused": {"code": "FAILED_PRECONDITION"}},
+        {"save": [
+          {"__eventType": "$RuleDefined", "rule": "charge", "on": "Charge", "record": [{"__eventType": "Charged", "fee": {"$call": ["fee-of", {"$": "event.amount"}]}}]},
+          {"__eventType": "$FunctionDefined", "function": "fee-of", "of": ["amount"], "is": {"$add": [{"$": "amount"}, 1]}}]},
+        {"save": [{"__eventType": "Charge", "amount": 1}]},
+        {"save": [{"__eventType": "$FunctionDefined", "function": "fee-of", "of": ["amount"], "is": {"$add": [{"$": "amount"}, 2]}}]},
+        {"save": [{"__eventType": "Charge", "amount": 1}]},
+        {"save": [{"__eventType": "$FunctionRetired", "function": "fee-of"}], "refused": {"code": "FAILED_PRECONDITION"}},
+        {"save": [{"__eventType": "$RuleRetired", "rule": "charge"}, {"__eventType": "$FunctionRetired", "function": "fee-of"}]},
+        {"save": [{"__eventType": "$FunctionDefined", "function": "round-and-round", "of": ["n"], "is": {"$call": ["round-and-round", {"$": "n"}]}}], "refused": {"code": "FAILED_PRECONDITION"}},
+        {"save": [{"__eventType": "$FunctionDefined", "function": "no-body", "of": []}], "refused": {"code": "INVALID_ARGUMENT"}},
+        {"holds": {"Charged": [{"fee": 2}, {"fee": 3}]}}
+      ]
+    },
+    {
+      "name": "a view keeps rows",
+      "steps": [
+        {"save": [{"__eventType": "ClientNamed", "client": "c1", "name": "Ada"}, {"__eventType": "OrderPlaced", "order": "o1", "client": "c1", "note": "first"}]},
+        {"save": [{"__eventType": "$ViewDefined", "view": "orders", "key": ["order"], "indexes": [["client", "total"]],
+          "on": {
+            "OrderPlaced": {
+              "find": {"client": [{"__eventType": "ClientNamed", "client": {"$": "event.client"}}]},
+              "rows": {"order": {"$": "event.order"}},
+              "set": {"client": {"$": "event.client"}, "name": {"$": "client.name"}, "note": {"$": "event.note"}, "total": 0, "changes": 0}},
+            "LinesAdded": [
+              {"each": {"line": {"in": "event.lines"}},
+                "let": {"price": {"$multiply": [{"$": "line.price"}, {"$": "line.count"}]}},
+                "rows": {"order": {"$": "event.order"}}, "when": {"$equal": [{"$": "row.order"}, {"$": "event.order"}]},
+                "set": {"total": {"$add": [{"$": "row.total"}, {"$": "price"}]}}},
+              {"rows": {"order": {"$": "event.order"}}, "set": {"changes": {"$add": [{"$default": [{"$": "row.changes"}, 0]}, 1]}, "note": {"$": "event.note"}}}],
+            "ClientNamed": {"rows": {"client": {"$": "event.client"}}, "set": {"name": {"$": "event.name"}}},
+            "OrderCancelled": {"rows": {"order": {"$": "event.order"}}, "remove": true}},
+          "derive": {"size": {"$if": [{"$less_than": [{"$default": [{"$": "row.total"}, 0]}, 10]}, "small", "large"]}}}]},
+        {"rows": {"orders": [{"order": "o1", "client": "c1", "name": "Ada", "note": "first", "total": 0, "changes": 0, "size": "small"}]}},
+        {"save": [
+          {"__eventType": "OrderPlaced", "order": "o2", "client": "c1"}, {"__eventType": "OrderPlaced", "order": "o3", "client": "c2"},
+          {"__eventType": "LinesAdded", "order": "o1", "lines": [{"price": "2.50", "count": 3}, {"price": 5, "count": 1}]},
+          {"__eventType": "LinesAdded", "order": "o9", "lines": [{"price": 1, "count": 1}]},
+          {"__eventType": "ClientNamed", "client": "c1", "name": "Grace"},
+          {"__eventType": "ClientNamed", "client": "c2", "name": "Bob"},
+          {"__eventType": "OrderCancelled", "order": "o2"}]},
+        {"rows": {"orders": [
+          {"order": "o1", "client": "c1", "name": "Grace", "total": "12.50", "changes": 1, "size": "large"},
+          {"order": "o3", "client": "c2", "name": "Bob", "total": 0, "changes": 0, "size": "small"},
+          {"order": "o9", "changes": 1, "size": "small"}]}},
+        {"save": [{"__eventType": "$ViewDefined", "view": "orders", "key": ["client"], "on": {"OrderPlaced": {"rows": {"client": {"$": "event.client"}}, "set": {"orders": {"$add": [{"$default": [{"$": "row.orders"}, 0]}, 1]}}}}}]},
+        {"rows": {"orders": [{"client": "c1", "orders": 2}, {"client": "c2", "orders": 1}]}},
+        {"save": [{"__eventType": "$ViewDefined", "view": "orders", "key": ["order"], "on": {"OrderPlaced": {"rows": {"client": {"$": "event.client"}}, "set": {"n": 1}}}}], "refused": {"code": "INVALID_ARGUMENT"}},
+        {"save": [{"__eventType": "$ViewRetired", "view": "orders"}]}
+      ]
+    },
+    {
+      "name": "a reaction saves a request for each row that is due",
+      "steps": [
+        {"at": "2026-04-01T12:00:00Z", "save": [
+          {"__eventType": "$RuleDefined", "rule": "remind", "on": "Remind", "id": "reminder", "record": [{"__eventType": "Reminded", "reminder": {"$": "event.reminder"}, "text": {"$": "event.text"}}]},
+          {"__eventType": "$ViewDefined", "view": "reminders", "key": ["reminder"], "indexes": [["day"]], "on": {
+            "ReminderSet": {"rows": {"reminder": {"$": "event.reminder"}}, "set": {"day": {"$": "event.day"}}},
+            "Reminded": {"rows": {"reminder": {"$": "event.reminder"}}, "remove": true}}}]},
+        {"save": [{"__eventType": "$ReactionDefined", "reaction": "remind", "for": "reminders", "due": "day", "time_zone": "Africa/Lagos",
+          "save": {"__eventType": "Remind", "reminder": {"$": "row.reminder"}, "text": {"$join": [["due", {"$": "row.day"}], " "]}}}]},
+        {"save": [{"__eventType": "ReminderSet", "reminder": "r1", "day": "2026-04-03"}, {"__eventType": "ReminderSet", "reminder": "r2", "day": "2026-04-02"}]},
+        {"at": "2026-04-01T23:00:00Z", "holds": {"Reminded": [{"reminder": "r2", "text": "due 2026-04-02"}]}},
+        {"rows": {"reminders": [{"reminder": "r1", "day": "2026-04-03"}]}},
+        {"at": "2026-04-02T23:00:00Z", "holds": {"Reminded": [{"reminder": "r2", "text": "due 2026-04-02"}, {"reminder": "r1", "text": "due 2026-04-03"}]}},
+        {"save": [{"__eventType": "$RuleRetired", "rule": "remind"}], "refused": {"code": "FAILED_PRECONDITION"}},
+        {"save": [{"__eventType": "$ReactionRetired", "reaction": "remind"}]},
+        {"save": [{"__eventType": "$RuleRetired", "rule": "remind"}]}
+      ]
+    },
+    {
+      "name": "a reaction sends a request to another boundary, then saves one in its own",
+      "steps": [
+        {"boundary": "other", "save": [{"__eventType": "$RuleDefined", "rule": "receive", "on": "Receive", "id": "parcel", "record": [{"__eventType": "Received", "parcel": {"$": "event.parcel"}}]}]},
+        {"save": [
+          {"__eventType": "$RuleDefined", "rule": "parcel-sent", "on": "ParcelSent", "id": "parcel"},
+          {"__eventType": "$ViewDefined", "view": "to-send", "key": ["parcel"], "on": {
+            "ParcelPacked": {"rows": {"parcel": {"$": "event.parcel"}}, "set": {"weight": {"$": "event.weight"}}},
+            "ParcelSent": {"rows": {"parcel": {"$": "event.parcel"}}, "remove": true}}}]},
+        {"save": [{"__eventType": "$ReactionDefined", "reaction": "send-parcels", "for": "to-send", "to": "other",
+          "save": {"__eventType": "Receive", "parcel": {"$": "row.parcel"}, "weight": {"$": "row.weight"}},
+          "then": {"__eventType": "ParcelSent", "parcel": {"$": "row.parcel"}}}]},
+        {"save": [{"__eventType": "ParcelPacked", "parcel": "p1", "weight": "2.5"}]},
+        {"boundary": "other", "holds": {"Receive": [{"parcel": "p1", "weight": "2.5"}], "Received": [{"parcel": "p1"}]}},
+        {"holds": {"ParcelSent": [{"parcel": "p1"}]}},
+        {"save": [{"__eventType": "$ReactionRetired", "reaction": "send-parcels"}]}
+      ]
+    },
+    {
+      "name": "an index is built from its definition",
+      "steps": [
+        {"save": [{"__eventType": "$IndexDefined", "index": "packed", "fields": [{"key": "parcel", "type": "text"}, {"key": "weight", "type": "numeric"}],
+          "conditions": [{"key": "__eventType", "operator": "=", "value": "ParcelPacked"}, {"key": "__eventType", "operator": "=", "value": "ParcelSent"}], "combinator": "OR"}]},
+        {"holds": {"$IndexReady": [{"index": "packed"}]}},
+        {"save": [{"__eventType": "$IndexDropRequested", "index": "packed"}]},
+        {"holds": {"$IndexDropped": [{"index": "packed"}]}}
+      ]
+    },
+    {
+      "name": "a rule takes over definitions",
+      "steps": [
+        {"boundary": "other", "save": [{"__eventType": "$RuleDefined", "rule": "approve", "on": "Approve", "record": [{"__eventType": "$RuleDefined", "$fields": {"$": "event.definition"}}]}],
+          "refused": {"code": "INVALID_ARGUMENT"}},
+        {"boundary": "other", "save": [{"__eventType": "$RuleDefined", "rule": "approve", "on": "Approve", "takes_over": ["$RuleDefined"],
+          "record": [{"__eventType": "$RuleDefined", "$fields": {"$": "event.definition"}}]}]},
+        {"boundary": "other", "save": [{"__eventType": "$RuleDefined", "rule": "limit", "on": "Spend", "require": [{"never": false}]}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION"}},
+        {"boundary": "other", "save": [{"__eventType": "Approve", "definition": {"rule": "limit", "on": "Spend", "require": [{"at most ten": {"$at_most": [{"$": "event.amount"}, 10]}}]}}]},
+        {"boundary": "other", "save": [{"__eventType": "Spend", "amount": 10}]},
+        {"boundary": "other", "save": [{"__eventType": "Spend", "amount": 11}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION", "metadata": {"requirement": "at most ten"}}},
+        {"boundary": "other", "save": [{"__eventType": "Approve", "definition": {"rule": "broken"}}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION"}},
+        {"boundary": "other", "holds": {"Spend": [{"amount": 10}]}}
+      ]
+    },
+    {
+      "name": "a rule writes another rule, whose conditions stay conditions. It comes last, because callers cannot save rules afterwards",
+      "steps": [
+        {"save": [{"__eventType": "$RuleDefined", "rule": "set-limit", "on": "SetLimit", "takes_over": ["$RuleDefined"],
+          "record": [{"__eventType": "$RuleDefined", "$fields": {"rule": "limit", "on": "Withdraw", "require": [{"small": true}]}}]}],
+          "refused": {"code": "INVALID_ARGUMENT"}},
+        {"save": [{"__eventType": "$RuleDefined", "rule": "set-limit", "on": "SetLimit", "takes_over": ["$RuleDefined"],
+          "record": [{"__eventType": "$RuleDefined", "$fields": {"$quote": {
+            "rule": {"$unquote": {"$join": [["limit", {"$": "event.account"}], "/"]}}, "on": "Withdraw",
+            "when": {"$equal": [{"$": "event.account"}, {"$unquote": {"$": "event.account"}}]},
+            "require": [{"the amount is within the limit": {"$at_most": [{"$": "event.amount"}, {"$unquote": {"$": "event.limit"}}]}}]}}}]}]},
+        {"save": [{"__eventType": "SetLimit", "account": "a", "limit": 100}, {"__eventType": "SetLimit", "account": "b", "limit": 5}]},
+        {"save": [{"__eventType": "Withdraw", "account": "a", "amount": 100}]},
+        {"save": [{"__eventType": "Withdraw", "account": "a", "amount": 101}],
+          "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION", "metadata": {"rule": "limit/a", "requirement": "the amount is within the limit"}}},
+        {"save": [{"__eventType": "Withdraw", "account": "b", "amount": 6}], "refused": {"code": "FAILED_PRECONDITION", "reason": "RULE_VIOLATION", "metadata": {"rule": "limit/b"}}},
+        {"save": [{"__eventType": "SetLimit", "account": "b", "limit": 6}]},
+        {"save": [{"__eventType": "Withdraw", "account": "b", "amount": 6}]}
+      ]
+    }
+  ]
+}

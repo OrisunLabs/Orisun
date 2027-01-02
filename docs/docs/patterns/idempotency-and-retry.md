@@ -166,7 +166,7 @@ for (;;) {
     });
     return;
   } catch (error) {
-    if (!error.message.includes('AlreadyExists')) throw error;
+    if (!error.originalError?.code === 6) throw error;
     // Context changed between read and write, so loop re-reads and re-decides.
   }
 }

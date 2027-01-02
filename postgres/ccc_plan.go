@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ type compiledCriterion struct {
 }
 
 type compiledCheck struct {
+	read          []eventstore.ReadCriterion
 	criteria      []compiledCriterion
 	transactionID int64
 	globalID      int64
@@ -38,6 +40,9 @@ func compileConsistencyChecks(checks []eventstore.ConsistencyCheck) ([]compiledC
 		c := &compiled[i]
 		c.transactionID = check.Position.CommitPosition
 		c.globalID = check.Position.PreparePosition
+		for _, criterion := range check.Criteria {
+			c.read = append(c.read, eventstore.ReadCriterion{Tags: slices.Clone(criterion.Tags)})
+		}
 		c.criteria = make([]compiledCriterion, len(check.Criteria))
 		for j, criterion := range eventstore.EncodeReadCriteria(check.Criteria) {
 			var err error
@@ -97,11 +102,34 @@ type postgresFlushPlan struct {
 }
 
 func planPostgresFlush(table string, requests [][]compiledCheck) postgresFlushPlan {
-	plan := postgresFlushPlan{requestCheckOffsets: make([]int32, 0, len(requests)+1)}
+	plan := postgresFlushPlan{
+		requestCheckOffsets: make([]int32, 0, len(requests)+1),
+	}
 	ids := make(map[string]int32)
 	var latest, predicates, equality []string
 	shapes := make(map[string]bool)
 	var shapeList []string
+	criterionID := func(criterion compiledCriterion) int32 {
+		id, ok := ids[criterion.canonical]
+		if ok {
+			return id
+		}
+		id = int32(len(ids) + 1)
+		ids[criterion.canonical] = id
+		idText := strconv.Itoa(int(id))
+		latest = append(latest, "(SELECT "+idText+"::INT AS criterion_id, stored.transaction_id, stored.global_id FROM "+table+
+			" stored WHERE "+criterion.storedSQL+" ORDER BY stored.global_id DESC LIMIT 1)")
+		if criterion.isEquality {
+			equality = append(equality, "["+idText+","+criterion.canonical+"]")
+			if !shapes[criterion.shape] {
+				shapes[criterion.shape] = true
+				shapeList = append(shapeList, criterion.shape)
+			}
+		} else {
+			predicates = append(predicates, "CASE WHEN "+criterion.matchSQL+" THEN "+idText+" END")
+		}
+		return id
+	}
 	for _, checks := range requests {
 		plan.requestCheckOffsets = append(plan.requestCheckOffsets, int32(len(plan.expectedTransactions)+1))
 		for _, check := range checks {
@@ -109,24 +137,7 @@ func planPostgresFlush(table string, requests [][]compiledCheck) postgresFlushPl
 			plan.expectedTransactions = append(plan.expectedTransactions, check.transactionID)
 			plan.expectedGlobals = append(plan.expectedGlobals, check.globalID)
 			for _, criterion := range check.criteria {
-				id, ok := ids[criterion.canonical]
-				if !ok {
-					id = int32(len(ids) + 1)
-					ids[criterion.canonical] = id
-					idText := strconv.Itoa(int(id))
-					latest = append(latest, "(SELECT "+idText+"::INT AS criterion_id, stored.transaction_id, stored.global_id FROM "+table+
-						" stored WHERE "+criterion.storedSQL+" ORDER BY stored.global_id DESC LIMIT 1)")
-					if criterion.isEquality {
-						equality = append(equality, "["+idText+","+criterion.canonical+"]")
-						if !shapes[criterion.shape] {
-							shapes[criterion.shape] = true
-							shapeList = append(shapeList, criterion.shape)
-						}
-					} else {
-						predicates = append(predicates, "CASE WHEN "+criterion.matchSQL+" THEN "+idText+" END")
-					}
-				}
-				plan.checkCriterionIDs = append(plan.checkCriterionIDs, id)
+				plan.checkCriterionIDs = append(plan.checkCriterionIDs, criterionID(criterion))
 			}
 		}
 	}

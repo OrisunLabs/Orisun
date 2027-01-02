@@ -163,7 +163,7 @@ cancelled, and executes the remaining requests through one database call and
 one outer transaction. The flush uses its own timeout context so cancellation
 of one caller cannot interrupt unrelated requests in the same batch.
 
-Every flush calls the boundary's own write function,
+Every flush writes through the boundary's own write function,
 `<boundary>_orisun_write_events`, including batches of one, unconditional
 writes, and all CCC query shapes. Boundary initialization installs it from one
 template with the boundary's tables and lock
@@ -192,9 +192,27 @@ state in order, so later requests observe earlier accepted writes, including
 queries on store-owned envelope fields. A CCC conflict rejects only that request.
 Accepted events and their write contexts are bulk-inserted together.
 
-An error that aborts the PostgreSQL statement or transaction rolls back all
-writes in that SQL batch. Examples include a database constraint violation, a
-failed numeric cast in an index expression, statement cancellation due to a
+A flush that contains an event which [rules](./concepts/rules) apply to takes a
+different route to the same write function. The worker opens a transaction and
+calls `<boundary>_orisun_begin_write`, which takes the same advisory lock and
+returns the events that the whole flush is expected to look up. The worker then
+judges requests in Go, in queue order: retries by `id` first, then CCC
+observations, then rules. Accepted requests and their facts stay in memory, where
+later requests can find them, until one call to the write function stores them. A
+lookup whose answer was not read ahead costs another round trip. Both functions
+first check that the node's copy of the rules is current. If it is not, the flush
+writes nothing, reloads the rules, and starts again.
+
+PostgreSQL can refuse data that is valid JSON. Examples are the escape `\u0000`, a
+number outside the range of `numeric`, a value that is too large for an index,
+and text in a field that a numeric index covers. The refusal rolls back the whole
+transaction, so the worker splits the batch in halves, each in its own
+transaction, until the refused request is alone. That request returns
+`INVALID_ARGUMENT`; the others are committed in queue order. One refused request
+in a batch of 512 adds about ten transactions.
+
+Any other error that aborts the statement or transaction fails every request in
+it. Examples are a database constraint violation, statement cancellation due to a
 timeout, a deadlock, or an unexpected exception from a database function. These
 errors differ from a CCC conflict, which rejects only the affected request with
 `ALREADY_EXISTS`, and invalid requests caught by Go validation, which are excluded
@@ -259,8 +277,8 @@ not a portable database sequence.
 
 ### Why PostgreSQL reads are stable
 
-The boundary write function takes a transaction-scoped advisory lock before it
-draws any position, and holds it until the transaction ends. PostgreSQL makes a
+Every flush takes a transaction-scoped advisory lock before it draws any
+position, and holds it until the transaction ends. PostgreSQL makes a
 commit visible to new snapshots before it releases that transaction's locks, so
 the next writer cannot draw a position until the previous commit is visible.
 Position order is therefore commit order, and every snapshot contains a
@@ -296,14 +314,21 @@ and advance from the last successfully delivered position.
 
 ## Content-query indexes
 
-Indexes are explicit, boundary-scoped resources managed through the EventStore
-index API:
+Indexes are explicit and boundary-scoped. Their definitions and state are events
+in the boundary's log; no other table records them. One index controller per
+boundary follows those events under a JetStream lease and makes the database
+match:
 
-- PostgreSQL creates targeted JSON expression indexes concurrently and records
-  their definitions in boundary metadata.
-- SQLite creates targeted expression indexes in the boundary event database
-  and records their definitions in metadata.
+1. It takes the boundary's exclusive hold, then reads the latest event for the
+   index. On PostgreSQL the hold is a session advisory lock, separate from the
+   write lock, so builds never block saves.
+2. It creates or drops the index. PostgreSQL builds concurrently.
+3. It saves the outcome with a CCC observation of the event it read. If a caller
+   changed the request meanwhile, that save is rejected and the controller starts
+   again from the latest event.
 
+A process builds at most two indexes at a time. Losing the lease cancels the
+build, and the next controller continues from the log.
 
 PostgreSQL and SQLite preserve correctness without a matching user index, but a
 CCC check or read may scan the boundary event table. Orisun does not create a
@@ -377,7 +402,7 @@ at-least-once delivery.
 | --- | --- | --- |
 | Events | Selected backend | Source of truth, partitioned by boundary |
 | Boundary catalog | Admin boundary event log | Replayed to recover lifecycle state |
-| Index definitions and build state | Selected backend | Boundary-scoped; physical indexes are reconciled from it |
+| Rules, index definitions, and index state | Boundary event log | Events; physical indexes are reconciled from them |
 | Projector checkpoints and projections | Selected backend | Rebuilt or resumed from durable events |
 | Core NATS notification listener | Process memory | One pending hint; recovery comes from subscription backend reads |
 | Active-boundary gate | Process memory | Rebuilt from activation replay before requests are admitted |
@@ -394,9 +419,12 @@ durable event history or advancing a checkpoint incorrectly.
 | Failure | Result |
 | --- | --- |
 | Any CCC observation no longer equals the latest position of its query | That request returns `ALREADY_EXISTS`; none of its events are appended |
+| An event breaks a rule | That request returns `FAILED_PRECONDITION`; neither its events nor any facts are appended |
+| Index build fails | `$IndexFailed` records the reason; saving `$IndexDefined` again retries |
 | CCC conflict in a group flush | Only that request is rejected; later requests continue in queue order |
 | SQLite request-local validation or insert failure | Its savepoint rolls back; later requests continue |
-| PostgreSQL SQL statement failure | The outer transaction rolls back every accepted request in that flush |
+| PostgreSQL refuses the data of a request | That request returns `INVALID_ARGUMENT`; the rest of the flush is split into several transactions and committed |
+| Other PostgreSQL statement failure | The transaction rolls back every accepted request in it |
 | Known outer transaction rollback | No accepted request in that transaction persists |
 | Caller cancellation or connection loss around commit | Outcome may be unknown; retry idempotently |
 | Subscription crash before application checkpoint | Resume from the durable application checkpoint; events can be delivered again |

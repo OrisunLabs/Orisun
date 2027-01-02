@@ -85,7 +85,7 @@ func TestLatestCriteriaPositionMatchesOrderedReads(t *testing.T) {
 	defer pool.Write.Put(conn)
 	for i, query := range queries {
 		var plan []string
-		require.NoError(t, sqlitex.ExecuteTransient(conn, "EXPLAIN QUERY PLAN "+query, &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error { plan = append(plan, stmt.ColumnText(3)); return nil }}))
+		require.NoError(t, sqlitex.ExecuteTransient(conn, "EXPLAIN QUERY PLAN "+query.sql(false), &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error { plan = append(plan, stmt.ColumnText(3)); return nil }}))
 		require.Contains(t, strings.Join(plan, "\n"), []string{"context", "reference"}[i]+"_idx")
 		require.NotContains(t, strings.Join(plan, "\n"), "TEMP B-TREE")
 	}
@@ -130,7 +130,7 @@ func TestPreparedConsistencyChecksPreserveOrderAndSnapshot(t *testing.T) {
 
 	checks := gcConsistency(orisun.NotExistsPosition(), gcReadCriterion(orisun.ReadTag{Key: "tenant", Value: "original"}))
 	prepared := prepareConsistencyChecks(checks)
-	before := append([]string(nil), prepared[0].queries...)
+	before := append([]latestQuery(nil), prepared[0].queries...)
 	checks[0].Criteria[0].Tags[0].Value = "changed"
 	checks[0].Position = orisun.Position{CommitPosition: 99, PreparePosition: 99}
 	require.Equal(t, before, prepared[0].queries)

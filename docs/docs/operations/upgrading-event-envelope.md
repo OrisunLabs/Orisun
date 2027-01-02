@@ -5,7 +5,7 @@ description: Upgrade seamlessly from the immediately preceding storage version.
 
 ## Supported upgrade
 
-Startup upgrades storage from the `0.13.0`, `0.14.x`, `0.15.0`, and `0.16.0` releases automatically.
+Startup upgrades storage from every release since `0.13.0` automatically.
 Stop all old server nodes first, retain a backup, then start one upgraded node and
 wait for every catalogued boundary to initialize before starting the remaining nodes.
 The upgrade preserves event documents, positions, write contexts, index definitions,
@@ -14,22 +14,23 @@ needed for this upgrade.
 
 | Backend | Previous release | Current storage marker |
 | --- | --- | --- |
-| PostgreSQL | v0.13.0: per-boundary schema version `4`; v0.14.0 to v0.16.0: version `5`. | Schema version `6`; moves envelope fields into typed columns, discards the legacy `__eventId` key and the internal `pg_xact_id` column and `global_id` sequence, and removes the obsolete publisher checkpoint table when upgrading from version `4`. |
-| SQLite | v0.13.0: event version `6`, metadata version `1`; v0.14.0: event version `7`, metadata version `2`; v0.14.1 to v0.14.3: event version `8`; v0.15.0: event version `9`; v0.16.0: event version `10`. | Event version `11`, metadata version `3`; moves envelope fields into typed columns, drops the `event_id` column, rebuilds indexes without stored positions, and removes the obsolete publisher checkpoint table when upgrading metadata version `1`. Metadata version `3` recomputes event counts from the log. |
+| PostgreSQL | v0.13.0: per-boundary schema version `4`; v0.14.0 to v0.16.0: version `5`; v0.17.x and v0.18.0: version `6`. | Schema version `7`; moves [index definitions into the log](#index-definitions-move-into-the-log), and, from version `4` or `5`, moves envelope fields into typed columns, discards the legacy `__eventId` key and the internal `pg_xact_id` column and `global_id` sequence, and removes the obsolete publisher checkpoint table when upgrading from version `4`. |
+| SQLite | v0.13.0: event version `6`, metadata version `1`; v0.14.0: event version `7`, metadata version `2`; v0.14.1 to v0.14.3: event version `8`; v0.15.0: event version `9`; v0.16.0: event version `10`; v0.17.x and v0.18.0: event version `11`. | Event version `12`, metadata version `3`; moves [index definitions into the log](#index-definitions-move-into-the-log), and, from earlier versions, moves envelope fields into typed columns, drops the `event_id` column, rebuilds indexes without stored positions, and removes the obsolete publisher checkpoint table when upgrading metadata version `1`. Metadata version `3` recomputes event counts from the log. |
 
 PostgreSQL upgrades commit with boundary initialization. SQLite upgrades commit
 inside a savepoint.
 Interrupted transactions leave the previous markers intact, so startup can retry.
-PostgreSQL schema versions `4` and `5` upgrade atomically to `6`; SQLite event
-versions `6`, `7`, and `8` upgrade atomically to `11`. Both upgrades rewrite every
+PostgreSQL schema versions `4` and `5` and SQLite event versions `6`, `7`, and `8`
+upgrade atomically to the current version. These upgrades rewrite every
 event: envelope fields move to typed columns, and `data` keeps only application
 fields. Positions, write contexts, application values, and metadata are
 preserved, and criteria on reserved fields select the same events. All indexes
 are rebuilt, with managed indexes regenerated from their stored definitions.
 
-SQLite event versions `9` and `10` upgrade to `11` without copying events. Version
+PostgreSQL schema version `6` and SQLite event versions `9`, `10`, and `11` upgrade
+without copying events. Version
 `9` first drops its `event_id` column as described in
-[Event ID removal](#event-id-removal). Both then drop the separate position index
+[Event ID removal](#event-id-removal). Versions `9` and `10` then drop the separate position index
 and rebuild the event-type and managed indexes, which no longer store positions.
 Unmanaged SQLite indexes are left as they are, but one ending in
 `transaction_id, global_id` no longer avoids a sort; recreate it with only its own
@@ -85,8 +86,7 @@ events are out of position order. Both
 backends refuse a managed index that reads `__eventId`, and PostgreSQL also
 refuses an index not managed by Orisun whose definition references reserved
 `__*` fields; drop such an index first and recreate it on the envelope columns
-afterwards. Earlier binaries reject PostgreSQL schema version `6` and SQLite
-event versions `9` to `11`, so rollback requires restoring the pre-upgrade
+afterwards. Earlier binaries reject the current versions, so rollback requires restoring the pre-upgrade
 backup.
 
 The runtime uses only the current format; it does not resume unfinished old
@@ -95,6 +95,32 @@ conversion jobs or serve multiple event formats.
 Events saved before write-context recording retain their missing evidence: their
 `write_id` is empty, and no consistency observations are fabricated. New writes
 always persist their actual context.
+
+## Index definitions move into the log
+
+This applies to every upgrade to PostgreSQL schema version `7` or SQLite event
+version `12`. In one transaction per boundary, startup:
+
+1. Refuses to continue, changing nothing, if an event already has a type that starts
+   with `$`, which are now [system events](../concepts/rules#system-events). Events that
+   Orisun itself saved in the admin boundary are fine.
+2. Saves the five rules that keep index events in order.
+3. Saves `$IndexDefined` for each managed index, followed by `$IndexReady` if the
+   database index is valid and matches its definition, or `$IndexFailed` if it
+   does not.
+4. Drops the `orisun_boundary_index_metadata` table.
+
+No index is built or dropped. Existing events keep their positions, and the new
+events take the positions after them. Queries, subscriptions, and event counts
+leave them out unless a criterion names their type.
+
+After the upgrade:
+
+- Check `ListIndexes`. Call `CreateIndex` for an index that is not `READY`.
+- An index that Orisun did not create is no longer adopted by `CreateIndex` or
+  removed by `DropIndex`.
+- A new boundary starts with the five rules, so its first application event is
+  not at the first position.
 
 ## Event ID removal
 

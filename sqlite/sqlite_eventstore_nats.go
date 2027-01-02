@@ -18,12 +18,13 @@ func InitializeSqliteDatabaseRuntime(
 	adminCfg config.AdminConfig,
 	js jetstream.JetStream,
 	logger logging.Logger,
+	opts ...RuntimeOption,
 ) (*DatabaseRuntime, error) {
 	lockProvider, err := eventstore.NewJetStreamLockProvider(ctx, js, logger)
 	if err != nil {
 		return nil, fmt.Errorf("init lock provider: %w", err)
 	}
 	return InitializeSqliteDatabaseRuntimeWithLockProvider(
-		ctx, sqliteCfg, adminCfg, lockProvider, logger,
+		ctx, sqliteCfg, adminCfg, lockProvider, logger, opts...,
 	)
 }

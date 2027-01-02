@@ -38,10 +38,42 @@ func CodeOf(err error) Code {
 	return code
 }
 
+// Reasons identify errors that share a code but need different handling. They
+// are part of the public API: gRPC clients receive them as ErrorInfo details.
+const (
+	// ReasonRuleViolation means a rule does not allow the event in the current
+	// state. Retrying the same request does not help.
+	ReasonRuleViolation = "RULE_VIOLATION"
+	// ReasonRuleMissing means the caller asked for a rule to judge the event,
+	// and none did. The boundary lacks the rule, or the rule's "when" left the
+	// event out.
+	ReasonRuleMissing = "RULE_MISSING"
+	// ReasonTypeViolation means an event does not have the form that its type
+	// defines. The event must change before it can be saved.
+	ReasonTypeViolation = "TYPE_VIOLATION"
+	// ReasonBoundaryNotActive means this node does not serve the boundary, or
+	// not yet. After the catalog reports it active, retrying succeeds.
+	ReasonBoundaryNotActive = "BOUNDARY_NOT_ACTIVE"
+)
+
 type Error struct {
-	code    Code
-	message string
+	code     Code
+	message  string
+	reason   string
+	metadata map[string]string
 }
+
+// WithReason returns an error that callers can identify without parsing its
+// message. Metadata must not be modified afterwards.
+func WithReason(code Code, reason string, metadata map[string]string, message string) error {
+	return &Error{code: code, message: message, reason: reason, metadata: metadata}
+}
+
+// Reason is empty unless the error was created by WithReason.
+func (e *Error) Reason() string { return e.reason }
+
+// Metadata describes the reason. Callers must not modify it.
+func (e *Error) Metadata() map[string]string { return e.metadata }
 
 func New(code Code, message string) error {
 	return &Error{code: code, message: message}

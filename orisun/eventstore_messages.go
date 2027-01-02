@@ -26,6 +26,7 @@ type EventToSave struct {
 	EventType string
 	Data      string
 	Metadata  string
+	NeedsRule bool // see EventWithMapTags
 }
 
 // Event is the transport-neutral event shape used by in-process

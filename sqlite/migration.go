@@ -3,14 +3,19 @@ package sqlite
 import (
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/OrisunLabs/Orisun/indexing"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
 // Event per-boundary tables: event log, write contexts, and index metadata.
-const eventSchemaVersion = 11
+//
+// Version 12 changes no tables. It marks logs whose rule events are enforced, so
+// that earlier releases, which would silently ignore them, refuse to open one.
+const eventSchemaVersion = 12
 const metadataSchemaVersion = 3
 
 // eventTableDDL keeps the envelope in typed columns and application JSON in
@@ -35,17 +40,7 @@ CREATE TABLE orisun_es_write (
  write_id INTEGER PRIMARY KEY,
  consistency TEXT NOT NULL CHECK (json_valid(consistency) AND json_type(consistency) = 'array')
 );
-` + eventTableDDL("orisun_es_event") + eventTypeOrderIndexDDL + `
-
-CREATE TABLE IF NOT EXISTS orisun_boundary_index_metadata (
-    name         TEXT PRIMARY KEY,
-    fields       TEXT NOT NULL CHECK (json_valid(fields)),
-    conditions   TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(conditions)),
-    combinator   TEXT NOT NULL DEFAULT 'AND',
-    date_created TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-    date_updated TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
-`
+` + eventTableDDL("orisun_es_event") + eventTypeOrderIndexDDL
 
 // The built-in index must use the same scalar representation as reads and CCC.
 // SQLite expression indexes require structural equality with the query expression.
@@ -71,7 +66,10 @@ CREATE TABLE IF NOT EXISTS projector_checkpoint (
 );
 `
 
-func applyMigrations(conn *sqlite.Conn) (err error) {
+func applyMigrations(conn *sqlite.Conn) error { return applyMigrationsAt(conn, time.Now) }
+
+// applyMigrationsAt dates the events that it adds to the log with now.
+func applyMigrationsAt(conn *sqlite.Conn, now func() time.Time) (err error) {
 	version, err := schemaVersion(conn)
 	if err != nil {
 		return err
@@ -87,7 +85,7 @@ func applyMigrations(conn *sqlite.Conn) (err error) {
 			}
 		}()
 	}
-	return initializeSchema(conn, eventDDL, eventSchemaVersion)
+	return initializeSchema(conn, eventDDL, eventSchemaVersion, now)
 }
 
 func eventUpgradePending(version int) bool {
@@ -115,11 +113,11 @@ func spillTempStoreToFile(conn *sqlite.Conn) (func() error, error) {
 }
 
 func applyMetadataMigrations(conn *sqlite.Conn) error {
-	return initializeSchema(conn, metadataDDL, metadataSchemaVersion)
+	return initializeSchema(conn, metadataDDL, metadataSchemaVersion, time.Now)
 }
 
 // Upgrade supported storage schemas in one savepoint, so failure keeps the old format.
-func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) {
+func initializeSchema(conn *sqlite.Conn, ddl string, supported int, now func() time.Time) (err error) {
 	release := sqlitex.Save(conn)
 	defer release(&err)
 	version, err := schemaVersion(conn)
@@ -131,6 +129,12 @@ func initializeSchema(conn *sqlite.Conn, ddl string, supported int) (err error) 
 	}
 	if supported == eventSchemaVersion && eventUpgradePending(version) {
 		if err := upgradeEventStorage(conn, version); err != nil {
+			return fmt.Errorf("upgrade event storage: %w", err)
+		}
+		if err := refuseReservedEventTypes(conn); err != nil {
+			return fmt.Errorf("upgrade event storage: %w", err)
+		}
+		if err := moveIndexesIntoLog(conn, now); err != nil {
 			return fmt.Errorf("upgrade event storage: %w", err)
 		}
 		return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
@@ -157,12 +161,84 @@ DELETE FROM events_count;`, nil); err != nil {
 	if err := sqlitex.ExecuteScript(conn, ddl, nil); err != nil {
 		return err
 	}
+	if supported == eventSchemaVersion {
+		if err := saveFirstEvents(conn, nil, now); err != nil {
+			return err
+		}
+	}
 	return sqlitex.ExecuteTransient(conn, fmt.Sprintf("PRAGMA user_version = %d", supported), nil)
+}
+
+// saveFirstEvents puts the index rules into the log in the transaction that
+// makes it usable, so no save can ever precede them.
+func saveFirstEvents(conn *sqlite.Conn, existing []eventstore.BoundaryIndex, now func() time.Time) error {
+	events, err := indexing.FirstEvents(existing)
+	if err != nil {
+		return err
+	}
+	firstID, err := nextGlobalID(conn)
+	if err != nil {
+		return err
+	}
+	lastID := firstID + int64(len(events)) - 1
+	if err := insertWriteContext(conn, lastID, "[]"); err != nil {
+		return err
+	}
+	// Orisun wrote these itself, under names that callers cannot use.
+	rows := make([]preparedEventRow, len(events))
+	for i, event := range events {
+		rows[i] = preparedEventRow{eventType: event.EventType, data: event.DataJSON, metadata: event.MetadataJSON}
+	}
+	return insertEventBatch(conn, rows, nil, firstID, lastID, storedTime(now()))
+}
+
+// moveIndexesIntoLog replaces the definitions that earlier releases kept in a
+// table of their own. It records what the database holds and builds nothing.
+func moveIndexesIntoLog(conn *sqlite.Conn, now func() time.Time) error {
+	indexes, err := managedBoundaryIndexes(conn)
+	if err != nil {
+		return err
+	}
+	for i := range indexes {
+		index := &indexes[i]
+		for j := range index.Fields {
+			index.Fields[j].ValueType = normalizeIndexValueType(index.Fields[j].ValueType)
+		}
+		ddl, _, err := buildSQLiteBoundaryIndexDDL(index.Name, index.Fields, index.Conditions, index.Combinator)
+		if err != nil {
+			return err
+		}
+		stored, _, err := storedIndexDDL(conn, index.Name)
+		if err != nil {
+			return err
+		}
+		if stored != ddl {
+			index.State = eventstore.BoundaryIndexStateFailed
+		}
+	}
+	if err := saveFirstEvents(conn, indexes, now); err != nil {
+		return err
+	}
+	return sqlitex.ExecuteTransient(conn, "DROP TABLE orisun_boundary_index_metadata", nil)
+}
+
+// refuseReservedEventTypes stops an upgrade from giving meaning to events that
+// an earlier release stored as ordinary application data, or hiding them.
+func refuseReservedEventTypes(conn *sqlite.Conn) error {
+	return sqlitex.ExecuteTransient(conn, "SELECT global_id, event_type FROM orisun_es_event WHERE NOT ("+visibleEventSQL+") AND event_type NOT IN ('"+
+		strings.Join(eventstore.EarlierSystemEventTypes(), "', '")+"') ORDER BY global_id LIMIT 1", &sqlitex.ExecOptions{
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			return fmt.Errorf("the event at position %d has the type %s; types that start with $ now belong to Orisun", stmt.ColumnInt64(0), stmt.ColumnText(1))
+		},
+	})
 }
 
 func upgradeEventStorage(conn *sqlite.Conn, version int) error {
 	if version <= 8 {
 		return splitEventEnvelope(conn)
+	}
+	if version == 11 {
+		return nil
 	}
 	if version == 9 {
 		if err := dropEventIDColumn(conn); err != nil {

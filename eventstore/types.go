@@ -124,6 +124,10 @@ type EventToAppend struct {
 	EventType string `json:"event_type"`
 	Data      string `json:"data"`
 	Metadata  string `json:"metadata"`
+	// NeedsRule refuses the append unless a rule applies to the event. Set it on
+	// requests: without their rules, they would be stored and nothing would
+	// answer them. It is not stored.
+	NeedsRule bool `json:"needs_rule,omitempty"`
 }
 
 // AppendRequest describes one atomic append and its consistency condition.
@@ -145,6 +149,103 @@ type SubscribeRequest struct {
 	AfterPosition  *Position `json:"after_position,omitempty"`
 	Query          Query     `json:"query"`
 }
+
+// QueryRequest reads matching events once, or continuously with Follow.
+type QueryRequest struct {
+	Boundary string `json:"boundary"`
+	// Query with no criteria selects every event except the system events that
+	// describe rules and indexes.
+	Query Query `json:"query"`
+	// AfterPosition is exclusive and follows Direction: a descending read
+	// continues with the events before it. Nil starts at the first event in that
+	// direction.
+	AfterPosition *Position `json:"after_position,omitempty"`
+	Direction     Direction `json:"direction"`
+	// Limit bounds the number of events. Zero reads every match.
+	Limit uint32 `json:"limit"`
+	// LatestPerCriterion reads only the newest match of each criterion, all from
+	// one snapshot.
+	LatestPerCriterion bool `json:"latest_per_criterion"`
+	// Follow keeps delivering new events until the context ends.
+	Follow bool `json:"follow"`
+	// SubscriberName allows one follower with this name in the boundary at a
+	// time. Empty means that followers do not exclude each other.
+	SubscriberName string `json:"subscriber_name,omitempty"`
+	// View reads the rows of a view instead of events. Query then selects rows by
+	// their fields, and Limit bounds them. The other fields must be empty.
+	View *ViewRead `json:"view,omitempty"`
+}
+
+// ViewRead says how to read the rows of a view. All of it is answered from one
+// snapshot.
+type ViewRead struct {
+	Name string `json:"name"`
+	// OrderBy puts rows in order. Rows that are equal in all of it follow the key
+	// of the view. A row without a field comes before those that have it.
+	OrderBy []ViewOrder `json:"order_by,omitempty"`
+	// AfterRow continues after the row with this cursor. To read the page before a
+	// row, turn every direction around.
+	AfterRow string `json:"after_row,omitempty"`
+	// Reached waits until the view includes every event up to this position, such
+	// as the one that a save returned.
+	Reached *Position `json:"reached,omitempty"`
+	// Totals describe every selected row, whatever Limit and AfterRow are.
+	Totals []ViewTotal `json:"totals,omitempty"`
+}
+
+type ViewOrder struct {
+	Field      string `json:"field"`
+	Descending bool   `json:"descending,omitempty"`
+}
+
+// ViewTotal counts the selected rows that also match its own Query.
+type ViewTotal struct {
+	Query Query `json:"query"`
+	// Sum names a field to add up. Rows without it add nothing.
+	Sum string `json:"sum,omitempty"`
+	// By gives one total for each value of this field.
+	By string `json:"by,omitempty"`
+}
+
+// ViewRow is one row of a view.
+type ViewRow struct {
+	// Data is a JSON object.
+	Data string `json:"data"`
+	// Cursor continues a read after this row, in the same order.
+	Cursor string `json:"cursor"`
+}
+
+// ViewTotalResult answers the ViewTotal at index Total of the request. Without
+// By there is one result for each; with it, one for each value, in order.
+type ViewTotalResult struct {
+	Total int    `json:"total"`
+	By    string `json:"by,omitempty"`
+	Count int64  `json:"count"`
+	Sum   string `json:"sum,omitempty"`
+}
+
+// QueryResponse carries exactly one of its fields.
+type QueryResponse struct {
+	Event *ReadEvent `json:"event,omitempty"`
+	// Latest arrives once per criterion, in request order, whether or not the
+	// criterion has a match.
+	Latest *LatestCriterionMatch `json:"latest,omitempty"`
+	// ContextPosition is the newest matching position, or NotExistsPosition. A
+	// save that observes the same Query at this position is rejected if a newer
+	// match exists. It arrives once, after every existing match, and never when
+	// that would be untrue: when Limit ended the read, or when a descending read
+	// began at a position and so did not see the events after it.
+	//
+	// For a view it is the position of the last event that the rows include.
+	ContextPosition *Position `json:"context_position,omitempty"`
+	// Row and Total answer a read of a view. Rows come first.
+	Row   *ViewRow         `json:"row,omitempty"`
+	Total *ViewTotalResult `json:"total,omitempty"`
+}
+
+// QueryHandler receives one response at a time. Returning an error ends the
+// query with that error.
+type QueryHandler = func(context.Context, QueryResponse) error
 
 // EventHandler receives one event at a time in subscription order. Returning
 // an error stops the subscription.

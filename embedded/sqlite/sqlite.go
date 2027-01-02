@@ -3,17 +3,21 @@ package sqlite
 import (
 	"context"
 	"fmt"
+	"time"
 
 	boundarycatalog "github.com/OrisunLabs/Orisun/admin/slices/boundary_catalog"
 	boundaryprovisioning "github.com/OrisunLabs/Orisun/admin/slices/boundary_provisioning"
 	createboundary "github.com/OrisunLabs/Orisun/admin/slices/create_boundary"
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
 	c "github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/indexing"
 	"github.com/OrisunLabs/Orisun/internal/eventstoreadapter"
 	l "github.com/OrisunLabs/Orisun/logging"
 	natsruntime "github.com/OrisunLabs/Orisun/nats"
 	"github.com/OrisunLabs/Orisun/orisun"
+	"github.com/OrisunLabs/Orisun/rules"
 	sqlitebackend "github.com/OrisunLabs/Orisun/sqlite"
+	"github.com/OrisunLabs/Orisun/views"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
@@ -23,18 +27,31 @@ type Store struct {
 	notifications *orisun.BoundaryNotificationManager
 	*orisun.OrisunServer
 
-	indexManager    orisun.BoundaryIndexManager
-	adminBoundary   string
-	boundaryEvents  *eventstoreadapter.Adapter
-	cancel          context.CancelFunc
-	boundaryWorkers *errgroup.Group
-	natsRuntime     *natsruntime.Runtime
+	indexManager     orisun.BoundaryIndexManager
+	indexControllers *indexing.Controllers
+	viewControllers  *views.Controllers
+	previewer        *views.Previewer
+	dryRunRule       rules.DryRunner
+	storageClosed    <-chan struct{}
+	adminBoundary    string
+	boundaryEvents   *eventstoreadapter.Adapter
+	cancel           context.CancelFunc
+	boundaryWorkers  *errgroup.Group
+	natsRuntime      *natsruntime.Runtime
 }
 
 type StartOption func(*startOptions)
 
 type startOptions struct {
 	natsOptions []natsruntime.Option
+	now         func() time.Time
+}
+
+// WithClock makes now the source of every stored event's date, which rules read
+// as __dateCreated. Positions still define the order of events. Saves call now
+// concurrently. The default is the system time.
+func WithClock(now func() time.Time) StartOption {
+	return func(o *startOptions) { o.now = now }
 }
 
 func WithNATSURL(url string, opts ...natsgo.Option) StartOption {
@@ -55,7 +72,7 @@ func WithJetStream(js jetstream.JetStream) StartOption {
 	}
 }
 
-func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...StartOption) (*Store, error) {
+func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...StartOption) (_ *Store, err error) {
 	config.Backend.Type = "sqlite"
 	if config.Nats.Cluster.Enabled {
 		return nil, fmt.Errorf("embedded sqlite does not support NATS clustering")
@@ -82,12 +99,21 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		config.Admin,
 		js,
 		logger,
+		sqlitebackend.WithClock(startOpts.now),
 	)
 	if err != nil {
 		cancel()
 		natsRuntime.Close()
 		return nil, err
 	}
+
+	// Every failure below cancels runCtx. Wait for the files to close, so that
+	// the caller can start again on the same directory.
+	defer func() {
+		if err != nil {
+			<-runtime.Closed
+		}
+	}()
 
 	store, err := orisun.NewOrisunServer(runCtx, runtime.SaveEvents, runtime.GetEvents, runtime.LockProvider, js, logger)
 	if err != nil {
@@ -121,6 +147,11 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		natsRuntime.Close()
 		return nil, err
 	}
+	indexControllers := indexing.StartControllers(runCtx, runtime.SaveEvents, runtime.GetEvents, runtime.Indexes, runtime.LockProvider, store.SubscribeToEvents, logger)
+	indexControllers.StartBoundary(config.Admin.Boundary)
+	viewControllers := views.StartControllers(runCtx, runtime.Views, runtime.SaveEvents, runtime.GetEvents, runtime.LockProvider, store.SubscribeToEvents, store.RequireBoundaryActive, logger)
+	viewControllers.StartBoundary(config.Admin.Boundary)
+	store.SetViewReader(views.NewReader(runtime.Views, runtime.GetEvents).Query)
 	provisionBoundary := func(provisionCtx context.Context, definition boundarymodel.Definition) error {
 		return runtime.ProvisionBoundary(provisionCtx, definition)
 	}
@@ -141,7 +172,14 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		config.Admin.Boundary,
 		boundaryEvents,
 		installBoundary,
-		store.ActivateBoundary,
+		func(activateCtx context.Context, boundary string) error {
+			if err := store.ActivateBoundary(activateCtx, boundary); err != nil {
+				return err
+			}
+			indexControllers.StartBoundary(boundary)
+			viewControllers.StartBoundary(boundary)
+			return nil
+		},
 	)
 	createdAdmin, err := createboundary.EnsureBootstrapBoundary(
 		runCtx,
@@ -152,6 +190,8 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	)
 	if err != nil {
 		cancel()
+		indexControllers.Stop()
+		viewControllers.Stop()
 		notificationManager.Stop()
 		natsRuntime.Close()
 		return nil, fmt.Errorf("bootstrap admin boundary catalog: %w", err)
@@ -173,6 +213,8 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	)
 	if err := runtimeSubscriber.Replay(runCtx); err != nil {
 		cancel()
+		indexControllers.Stop()
+		viewControllers.Stop()
 		notificationManager.Stop()
 		natsRuntime.Close()
 		return nil, fmt.Errorf("replay boundary catalog into embedded SQLite runtime: %w", err)
@@ -188,14 +230,19 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	})
 
 	return &Store{
-		OrisunServer:    store,
-		indexManager:    runtime.AdminDB,
-		adminBoundary:   config.Admin.Boundary,
-		boundaryEvents:  boundaryEvents,
-		cancel:          cancel,
-		notifications:   notificationManager,
-		boundaryWorkers: boundaryWorkers,
-		natsRuntime:     natsRuntime,
+		OrisunServer:     store,
+		indexManager:     indexing.NewManager(runtime.SaveEvents, runtime.GetEvents, runtime.Indexes),
+		indexControllers: indexControllers,
+		viewControllers:  viewControllers,
+		previewer:        views.NewPreviewer(runtime.Views, runtime.GetEvents, store.RequireBoundaryActive),
+		dryRunRule:       runtime.DryRunRule,
+		storageClosed:    runtime.Closed,
+		adminBoundary:    config.Admin.Boundary,
+		boundaryEvents:   boundaryEvents,
+		cancel:           cancel,
+		notifications:    notificationManager,
+		boundaryWorkers:  boundaryWorkers,
+		natsRuntime:      natsRuntime,
 	}, nil
 }
 
@@ -254,6 +301,36 @@ func (s *Store) GetBoundaryIndex(ctx context.Context, boundary, name string) (*o
 	return s.indexManager.GetBoundaryIndex(ctx, boundary, name)
 }
 
+// DryRunRule reports how a proposed rule would have judged the boundary's
+// history, and which indexes it needs. definition is the JSON payload of a
+// $RuleDefined event; saving that event is what enables the rule. All
+// violations are counted, and the earliest limit of them are returned.
+func (s *Store) DryRunRule(ctx context.Context, boundary, definition string, limit int) (rules.DryRunResult, error) {
+	if err := s.RequireBoundaryActive(boundary); err != nil {
+		return rules.DryRunResult{}, err
+	}
+	return s.dryRunRule(ctx, boundary, definition, limit)
+}
+
+// PreviewView builds a proposed view from the whole log without saving it, and
+// shows its first rows. definition is the JSON payload of a $ViewDefined event.
+func (s *Store) PreviewView(ctx context.Context, boundary, definition string, limit int) (views.ViewPreview, error) {
+	if err := s.RequireBoundaryActive(boundary); err != nil {
+		return views.ViewPreview{}, err
+	}
+	return s.previewer.View(ctx, boundary, definition, limit)
+}
+
+// PreviewReaction shows the first requests that a proposed reaction would save
+// now, and how many there are. It saves none. definition is the JSON payload of
+// a $ReactionDefined event, whose view must be defined.
+func (s *Store) PreviewReaction(ctx context.Context, boundary, definition string, limit int) (views.ReactionPreview, error) {
+	if err := s.RequireBoundaryActive(boundary); err != nil {
+		return views.ReactionPreview{}, err
+	}
+	return s.previewer.Reaction(ctx, boundary, definition, limit)
+}
+
 func (s *Store) NATSConnection() *natsgo.Conn {
 	if s == nil || s.natsRuntime == nil {
 		return nil
@@ -268,12 +345,20 @@ func (s *Store) JetStream() jetstream.JetStream {
 	return s.natsRuntime.JetStream
 }
 
+// Close stops the store and returns once its files are closed, after which
+// another store may open the same directory.
 func (s *Store) Close() {
 	if s == nil {
 		return
 	}
 	if s.cancel != nil {
 		s.cancel()
+		if s.indexControllers != nil {
+			s.indexControllers.Stop()
+		}
+		if s.viewControllers != nil {
+			s.viewControllers.Stop()
+		}
 		if s.notifications != nil {
 			s.notifications.Stop()
 		}
@@ -283,5 +368,8 @@ func (s *Store) Close() {
 	}
 	if s.natsRuntime != nil {
 		s.natsRuntime.Close()
+	}
+	if s.storageClosed != nil {
+		<-s.storageClosed
 	}
 }

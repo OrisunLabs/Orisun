@@ -22,6 +22,7 @@ func newExecutionTest(t *testing.T) (*sql.DB, *PostgresSaveEvents, *PostgresGetE
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, RunDbScripts(db, "reference_boundary", "public", t.Context()))
+	require.NoError(t, emptyLog(db, "public", "reference_boundary"))
 	logger, err := logging.ZapLogger("error")
 	require.NoError(t, err)
 	mappings := map[string]config.BoundaryToPostgresSchemaMapping{

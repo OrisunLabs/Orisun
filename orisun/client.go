@@ -102,6 +102,9 @@ func (c *OrisunServer) saveWithConsistency(
 	if prepareErr != nil {
 		return nil, fmt.Errorf("failed to prepare events: %w", prepareErr)
 	}
+	if err := prepared.checkCaller(); err != nil {
+		return nil, err
+	}
 	transactionID, globalID, err := c.eventStore.savePreparedWithMetrics(
 		ctx,
 		c.saveEvents,
@@ -123,6 +126,15 @@ func (c *OrisunServer) saveWithConsistency(
 		CommitPosition:  transID,
 		PreparePosition: globalID,
 	}, nil
+}
+
+// SetViewReader must be called before the store is used.
+func (c *OrisunServer) SetViewReader(read ViewReader) { c.eventStore.SetViewReader(read) }
+
+// Query reads matching events once, or continuously when the request follows.
+// It covers GetEvents, GetLatestByCriteria, and SubscribeToEvents.
+func (c *OrisunServer) Query(ctx context.Context, request coreeventstore.QueryRequest, handler coreeventstore.QueryHandler) error {
+	return c.eventStore.Query(ctx, request, handler)
 }
 
 // GetEvents retrieves events from the event store based on the request.

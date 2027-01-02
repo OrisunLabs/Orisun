@@ -24,6 +24,10 @@ const (
 	EventStore_GetEvents_FullMethodName                = "/orisun.EventStore/GetEvents"
 	EventStore_GetLatestByCriteria_FullMethodName      = "/orisun.EventStore/GetLatestByCriteria"
 	EventStore_CatchUpSubscribeToEvents_FullMethodName = "/orisun.EventStore/CatchUpSubscribeToEvents"
+	EventStore_Query_FullMethodName                    = "/orisun.EventStore/Query"
+	EventStore_DryRunRule_FullMethodName               = "/orisun.EventStore/DryRunRule"
+	EventStore_PreviewView_FullMethodName              = "/orisun.EventStore/PreviewView"
+	EventStore_PreviewReaction_FullMethodName          = "/orisun.EventStore/PreviewReaction"
 	EventStore_Ping_FullMethodName                     = "/orisun.EventStore/Ping"
 	EventStore_GetServerInfo_FullMethodName            = "/orisun.EventStore/GetServerInfo"
 	EventStore_CreateIndex_FullMethodName              = "/orisun.EventStore/CreateIndex"
@@ -43,6 +47,15 @@ type EventStoreClient interface {
 	GetEvents(ctx context.Context, in *GetEventsRequest, opts ...grpc.CallOption) (*GetEventsResponse, error)
 	GetLatestByCriteria(ctx context.Context, in *GetLatestByCriteriaRequest, opts ...grpc.CallOption) (*GetLatestByCriteriaResponse, error)
 	CatchUpSubscribeToEvents(ctx context.Context, in *CatchUpSubscribeToEventStoreRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Event], error)
+	// Read events page by page, the latest per criterion, or continuously; or read
+	// the rows of a view.
+	Query(ctx context.Context, in *QueryRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[QueryResponse], error)
+	// Judge the history of a boundary by a proposed rule. Saves nothing.
+	DryRunRule(ctx context.Context, in *DryRunRuleRequest, opts ...grpc.CallOption) (*DryRunRuleResponse, error)
+	// Build a proposed view from the whole log and show its rows. Saves nothing.
+	PreviewView(ctx context.Context, in *PreviewViewRequest, opts ...grpc.CallOption) (*PreviewViewResponse, error)
+	// Show the requests that a proposed reaction would save now. Saves nothing.
+	PreviewReaction(ctx context.Context, in *PreviewReactionRequest, opts ...grpc.CallOption) (*PreviewReactionResponse, error)
 	Ping(ctx context.Context, in *PingRequest, opts ...grpc.CallOption) (*PingResponse, error)
 	GetServerInfo(ctx context.Context, in *GetServerInfoRequest, opts ...grpc.CallOption) (*GetServerInfoResponse, error)
 	CreateIndex(ctx context.Context, in *CreateIndexRequest, opts ...grpc.CallOption) (*CreateIndexResponse, error)
@@ -118,6 +131,55 @@ func (c *eventStoreClient) CatchUpSubscribeToEvents(ctx context.Context, in *Cat
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type EventStore_CatchUpSubscribeToEventsClient = grpc.ServerStreamingClient[Event]
 
+func (c *eventStoreClient) Query(ctx context.Context, in *QueryRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[QueryResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &EventStore_ServiceDesc.Streams[1], EventStore_Query_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[QueryRequest, QueryResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type EventStore_QueryClient = grpc.ServerStreamingClient[QueryResponse]
+
+func (c *eventStoreClient) DryRunRule(ctx context.Context, in *DryRunRuleRequest, opts ...grpc.CallOption) (*DryRunRuleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DryRunRuleResponse)
+	err := c.cc.Invoke(ctx, EventStore_DryRunRule_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *eventStoreClient) PreviewView(ctx context.Context, in *PreviewViewRequest, opts ...grpc.CallOption) (*PreviewViewResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PreviewViewResponse)
+	err := c.cc.Invoke(ctx, EventStore_PreviewView_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *eventStoreClient) PreviewReaction(ctx context.Context, in *PreviewReactionRequest, opts ...grpc.CallOption) (*PreviewReactionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PreviewReactionResponse)
+	err := c.cc.Invoke(ctx, EventStore_PreviewReaction_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *eventStoreClient) Ping(ctx context.Context, in *PingRequest, opts ...grpc.CallOption) (*PingResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PingResponse)
@@ -189,6 +251,15 @@ type EventStoreServer interface {
 	GetEvents(context.Context, *GetEventsRequest) (*GetEventsResponse, error)
 	GetLatestByCriteria(context.Context, *GetLatestByCriteriaRequest) (*GetLatestByCriteriaResponse, error)
 	CatchUpSubscribeToEvents(*CatchUpSubscribeToEventStoreRequest, grpc.ServerStreamingServer[Event]) error
+	// Read events page by page, the latest per criterion, or continuously; or read
+	// the rows of a view.
+	Query(*QueryRequest, grpc.ServerStreamingServer[QueryResponse]) error
+	// Judge the history of a boundary by a proposed rule. Saves nothing.
+	DryRunRule(context.Context, *DryRunRuleRequest) (*DryRunRuleResponse, error)
+	// Build a proposed view from the whole log and show its rows. Saves nothing.
+	PreviewView(context.Context, *PreviewViewRequest) (*PreviewViewResponse, error)
+	// Show the requests that a proposed reaction would save now. Saves nothing.
+	PreviewReaction(context.Context, *PreviewReactionRequest) (*PreviewReactionResponse, error)
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
 	GetServerInfo(context.Context, *GetServerInfoRequest) (*GetServerInfoResponse, error)
 	CreateIndex(context.Context, *CreateIndexRequest) (*CreateIndexResponse, error)
@@ -219,6 +290,18 @@ func (UnimplementedEventStoreServer) GetLatestByCriteria(context.Context, *GetLa
 }
 func (UnimplementedEventStoreServer) CatchUpSubscribeToEvents(*CatchUpSubscribeToEventStoreRequest, grpc.ServerStreamingServer[Event]) error {
 	return status.Errorf(codes.Unimplemented, "method CatchUpSubscribeToEvents not implemented")
+}
+func (UnimplementedEventStoreServer) Query(*QueryRequest, grpc.ServerStreamingServer[QueryResponse]) error {
+	return status.Errorf(codes.Unimplemented, "method Query not implemented")
+}
+func (UnimplementedEventStoreServer) DryRunRule(context.Context, *DryRunRuleRequest) (*DryRunRuleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DryRunRule not implemented")
+}
+func (UnimplementedEventStoreServer) PreviewView(context.Context, *PreviewViewRequest) (*PreviewViewResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PreviewView not implemented")
+}
+func (UnimplementedEventStoreServer) PreviewReaction(context.Context, *PreviewReactionRequest) (*PreviewReactionResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PreviewReaction not implemented")
 }
 func (UnimplementedEventStoreServer) Ping(context.Context, *PingRequest) (*PingResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Ping not implemented")
@@ -341,6 +424,71 @@ func _EventStore_CatchUpSubscribeToEvents_Handler(srv interface{}, stream grpc.S
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type EventStore_CatchUpSubscribeToEventsServer = grpc.ServerStreamingServer[Event]
+
+func _EventStore_Query_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(QueryRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(EventStoreServer).Query(m, &grpc.GenericServerStream[QueryRequest, QueryResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type EventStore_QueryServer = grpc.ServerStreamingServer[QueryResponse]
+
+func _EventStore_DryRunRule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DryRunRuleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EventStoreServer).DryRunRule(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EventStore_DryRunRule_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EventStoreServer).DryRunRule(ctx, req.(*DryRunRuleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EventStore_PreviewView_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PreviewViewRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EventStoreServer).PreviewView(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EventStore_PreviewView_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EventStoreServer).PreviewView(ctx, req.(*PreviewViewRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EventStore_PreviewReaction_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PreviewReactionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EventStoreServer).PreviewReaction(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EventStore_PreviewReaction_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EventStoreServer).PreviewReaction(ctx, req.(*PreviewReactionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
 
 func _EventStore_Ping_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PingRequest)
@@ -474,6 +622,18 @@ var EventStore_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _EventStore_GetLatestByCriteria_Handler,
 		},
 		{
+			MethodName: "DryRunRule",
+			Handler:    _EventStore_DryRunRule_Handler,
+		},
+		{
+			MethodName: "PreviewView",
+			Handler:    _EventStore_PreviewView_Handler,
+		},
+		{
+			MethodName: "PreviewReaction",
+			Handler:    _EventStore_PreviewReaction_Handler,
+		},
+		{
 			MethodName: "Ping",
 			Handler:    _EventStore_Ping_Handler,
 		},
@@ -502,6 +662,11 @@ var EventStore_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "CatchUpSubscribeToEvents",
 			Handler:       _EventStore_CatchUpSubscribeToEvents_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "Query",
+			Handler:       _EventStore_Query_Handler,
 			ServerStreams: true,
 		},
 	},
