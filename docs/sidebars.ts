@@ -72,7 +72,7 @@ const sidebars: SidebarsConfig = {
         slug: '/embedding',
         description: 'Run Orisun inside your own process.',
       },
-      items: ['embedding/go'],
+      items: ['embedding/go', 'embedding/node'],
     },
 
     {type: 'html', value: 'Operate', className: 'sidebar-section-title'},

@@ -507,7 +507,7 @@ export default function Home(): ReactNode {
           <div className={clsx('container', styles.startGrid)}>
             <div className={styles.startCopy}>
               <span className={styles.eyebrow}>Start locally</span>
-              <h2>A complete event database inside your Go application.</h2>
+              <h2>A complete event database inside your Go or Node.js application.</h2>
               <p>
                 Import a package and call it. The event log, context checks, and subscriptions
                 run in your process, with no server to deploy. Both backends have the same methods.

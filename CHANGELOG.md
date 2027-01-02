@@ -6,7 +6,8 @@
 
 - **Breaking:** the gRPC server, its `orisun-pg` and `orisun-sqlite` binaries, its
   Docker images, the protobuf definitions, and the Go, Node.js, and Java clients.
-  Orisun is now a Go library: use `embedded/postgres` or `embedded/sqlite`.
+  Orisun now runs inside your application: use `embedded/postgres` or
+  `embedded/sqlite` in Go, or `@orisun/embedded` in Node.js.
   Applications that need the server or a client stay on `0.18.0`.
 - **Breaking:** `ORISUN_NATS_PORT` and `NatsConfig.Port`. The embedded NATS server no
   longer opens a client port for other processes.
@@ -14,6 +15,8 @@
 
 ### Added
 
+- `@orisun/embedded`, a Node.js package that runs the store in the application's
+  process, and the C library behind it.
 - `EnableOpenTelemetryMetrics` on embedded stores.
 
 ### Changed
@@ -35,6 +38,7 @@
   NATS cluster port or route is unusable. These ended the host process.
 - The embedded NATS server no longer exits the host process on `SIGINT` or `SIGTERM`
   before the application can close the store.
+- Each logger keeps its own level. Every logger in a process used the level of the first.
 - PostgreSQL connection settings may contain spaces, quotes, and backslashes. Such a
   password failed to connect, and the error repeated part of it.
 - Nodes that start together on an empty PostgreSQL database no longer collide while

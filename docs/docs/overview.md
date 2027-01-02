@@ -7,7 +7,7 @@ slug: /
 
 Orisun is an open-source event database for decisions that must stay correct as facts change. It preserves complete event history and lets applications declare the events a command depends on. Orisun commits the resulting events only if that declared context is still current, then delivers matching committed events sequentially within each subscription.
 
-Orisun runs inside your application. You import a Go package and call it
+Orisun runs inside your application. You import a Go or Node.js package and call it
 directly; there is no server to deploy and no network API. Release `0.18.0` and
 earlier also shipped a gRPC server with client libraries. To keep using that
 server, stay on `0.18.0` and select it in the version menu; to leave it, see
@@ -54,6 +54,7 @@ want database-managed operations. SQLite supports one process only.
 | --- | --- | --- |
 | Try Orisun locally | [Getting Started](getting-started.md) | [Tutorial](tutorial.md) |
 | Add Orisun to a Go service | [Go Embedding](embedding/go.md) | [Storage Backends](concepts/storage-backends.md) |
+| Add Orisun to a Node.js service | [Node.js Embedding](embedding/node.md) | [Storage Backends](concepts/storage-backends.md) |
 | Move an application off the gRPC server | [Moving from the server](operations/moving-from-the-server.md) | [Go Embedding](embedding/go.md) |
 | Model a business invariant | [Command Context Consistency](concepts/command-context-consistency.md) | [Positions](concepts/positions.md) |
 | Save, query, and subscribe | [Store API](api/eventstore.md) | [Delivery Guarantees](concepts/delivery-guarantees.md) |

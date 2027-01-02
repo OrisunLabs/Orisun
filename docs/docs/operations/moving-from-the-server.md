@@ -4,7 +4,8 @@ description: Replace the gRPC server and its clients with an embedded store.
 ---
 
 The release after `0.18.0` removes the standalone server. Orisun is now a library
-that runs inside your application.
+that runs inside your application, in [Go](../embedding/go) or
+[Node.js](../embedding/node).
 
 ## What is removed
 
@@ -15,7 +16,7 @@ that runs inside your application.
   application now owns these
 - `GetEventCount`, `Ping`, and `GetServerInfo`
 
-Applications that are not written in Go, or that need a network API, should stay on
+Applications in other languages, or that need a network API, should stay on
 `0.18.0`.
 
 ## What stays the same
@@ -25,6 +26,9 @@ An embedded store opens the same PostgreSQL database or SQLite files that the
 `0.18.0` server used. Saved consumer positions stay valid.
 
 ## Replace client calls
+
+These are the Go calls. [Node.js Embedding](../embedding/node) covers the Node.js
+ones.
 
 | Client call | Embedded store |
 | --- | --- |

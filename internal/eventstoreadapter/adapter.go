@@ -47,7 +47,7 @@ func (a *Adapter) Append(ctx context.Context, request coreeventstore.AppendReque
 	observations := make([]*orisun.ConsistencyObservation, len(request.Consistency))
 	for i, observation := range request.Consistency {
 		position := observation.Position
-		observations[i] = &orisun.ConsistencyObservation{Query: storageQuery(observation.Query), Position: storagePosition(&position)}
+		observations[i] = &orisun.ConsistencyObservation{Query: StorageQuery(observation.Query), Position: StoragePosition(&position)}
 	}
 	consistency, err := orisun.ConsistencyChecksFromObservations(observations)
 	if err != nil {
@@ -73,17 +73,17 @@ func (a *Adapter) Read(ctx context.Context, request coreeventstore.ReadRequest) 
 	}
 	batch, err := a.retriever.GetBatch(ctx, &orisun.GetEventsRequest{
 		Boundary:     request.Boundary,
-		FromPosition: storagePosition(request.FromPosition),
+		FromPosition: StoragePosition(request.FromPosition),
 		Count:        request.Count,
-		Direction:    storageDirection(request.Direction),
-		Query:        storageQuery(request.Query),
+		Direction:    StorageDirection(request.Direction),
+		Query:        StorageQuery(request.Query),
 	})
 	if err != nil {
 		return nil, err
 	}
 	result := make(coreeventstore.ReadEventBatch, len(batch))
 	for index, event := range batch {
-		result[index] = neutralReadEvent(event)
+		result[index] = NeutralReadEvent(event)
 	}
 	return result, nil
 }
@@ -95,7 +95,7 @@ func (a *Adapter) LatestByCriteria(
 	if a == nil || a.retriever == nil {
 		return coreeventstore.LatestByCriteriaResult{}, fmt.Errorf("event-store latest-by-criteria adapter is not configured")
 	}
-	criteria := readCriteria(request.Criteria)
+	criteria := ReadCriteria(request.Criteria)
 	batch, err := a.retriever.GetLatestByCriteria(ctx, orisun.LatestByCriteriaQuery{
 		Boundary: request.Boundary,
 		Criteria: criteria,
@@ -112,14 +112,14 @@ func (a *Adapter) LatestByCriteria(
 	}
 	for index, match := range batch.Matches {
 		result.Matches[index] = coreeventstore.LatestCriterionMatch{
-			Event: neutralReadEvent(match.Event),
+			Event: NeutralReadEvent(match.Event),
 			Found: match.Found,
 		}
 	}
 	return result, nil
 }
 
-func readCriteria(criteria []coreeventstore.Criterion) []orisun.ReadCriterion {
+func ReadCriteria(criteria []coreeventstore.Criterion) []orisun.ReadCriterion {
 	result := make([]orisun.ReadCriterion, len(criteria))
 	for index, criterion := range criteria {
 		result[index] = orisun.ReadCriterion{Tags: make([]orisun.ReadTag, len(criterion.Tags))}
@@ -141,7 +141,7 @@ func (a *Adapter) Subscribe(
 	return a.subscribe(ctx, request, handle)
 }
 
-func storagePosition(position *coreeventstore.Position) *orisun.Position {
+func StoragePosition(position *coreeventstore.Position) *orisun.Position {
 	if position == nil {
 		return nil
 	}
@@ -151,7 +151,7 @@ func storagePosition(position *coreeventstore.Position) *orisun.Position {
 	}
 }
 
-func storageQuery(query coreeventstore.Query) *orisun.Query {
+func StorageQuery(query coreeventstore.Query) *orisun.Query {
 	if len(query.Criteria) == 0 {
 		return nil
 	}
@@ -166,14 +166,14 @@ func storageQuery(query coreeventstore.Query) *orisun.Query {
 	return result
 }
 
-func storageDirection(direction coreeventstore.Direction) orisun.Direction {
+func StorageDirection(direction coreeventstore.Direction) orisun.Direction {
 	if direction == coreeventstore.DirectionDescending {
 		return orisun.Direction_DESC
 	}
 	return orisun.Direction_ASC
 }
 
-func neutralReadEvent(event orisun.ReadEvent) coreeventstore.ReadEvent {
+func NeutralReadEvent(event orisun.ReadEvent) coreeventstore.ReadEvent {
 	return coreeventstore.ReadEvent{
 		WriteID:   event.WriteId,
 		EventType: event.EventType,
