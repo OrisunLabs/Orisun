@@ -9,22 +9,24 @@ Orisun.
 
 ## Network ports
 
-An embedded store offers no API over the network, but its embedded NATS server does
-open ports in your process:
+A store in a single process opens no network port. Its embedded NATS server accepts
+only connections from inside your process.
 
-| Port | When | Access |
+[Clustering embedded NATS](./deployment#several-processes) opens two:
+
+| Port | Listens on | Access |
 | --- | --- | --- |
-| `4224` (`ORISUN_NATS_PORT`) | Always, unless you supply NATS | Every interface, no authentication |
-| `6222` (`ORISUN_NATS_CLUSTER_PORT`) | `ORISUN_NATS_CLUSTER_ENABLED=true` | `ORISUN_NATS_CLUSTER_HOST`, no authentication |
+| `ORISUN_NATS_CLUSTER_PORT` (`6222`) | `ORISUN_NATS_CLUSTER_HOST` | The cluster username and password |
+| A random client port | `127.0.0.1` | A random token that never leaves the process |
 
 :::warning
-Do not let untrusted networks reach these ports. Event data does not pass through
-NATS, but anyone who can connect can disturb leases and subscription wake-ups.
+Cluster traffic, including the password, is not encrypted. Keep the cluster port on
+a private network. If nodes must connect across an untrusted one, give `Start` a
+[NATS connection of your own](../embedding/go#nats) that uses TLS.
 :::
 
-Block the ports with a firewall or network policy. To open none, give `Start` a
-[NATS connection of your own](../embedding/go#nats), secured with NATS
-authentication and TLS.
+Event data does not pass through NATS, but anyone who joins the cluster can disturb
+leases and subscription wake-ups.
 
 ## Storage
 

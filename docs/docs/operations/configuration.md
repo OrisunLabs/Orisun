@@ -138,7 +138,6 @@ Orisun uses per-boundary group commit plus separate PostgreSQL pools for writes,
 | --- | --- | --- |
 | `ORISUN_NATS_URL` | empty | External JetStream-enabled NATS URL. When set, Orisun connects to it instead of starting embedded NATS. |
 | `ORISUN_NATS_SERVER_NAME` | `orisun-nats-2` | Embedded NATS server name. Use a unique value per clustered node. |
-| `ORISUN_NATS_PORT` | `4224` | Embedded NATS client port. It listens on every interface without authentication. `-1` picks a free port. |
 | `ORISUN_NATS_MAX_PAYLOAD` | `1048576` | NATS max payload. |
 | `ORISUN_NATS_STORE_DIR` | `./data/orisun/nats` | NATS data directory. |
 | `ORISUN_NATS_PUBLISH_ASYNC_MAX_PENDING` | `8192` | In-flight JetStream async publish acknowledgements for admin messaging; does not buffer subscription hints. |
@@ -158,12 +157,14 @@ backend read load. Healthy NATS is required for ongoing subscription delivery.
 | `ORISUN_NATS_CLUSTER_NAME` | `orisun-nats-cluster` |
 | `ORISUN_NATS_CLUSTER_HOST` | `0.0.0.0` |
 | `ORISUN_NATS_CLUSTER_PORT` | `6222` |
+| `ORISUN_NATS_CLUSTER_USERNAME` | `nats` |
+| `ORISUN_NATS_CLUSTER_PASSWORD` | empty; required for clustering |
 | `ORISUN_NATS_CLUSTER_ROUTES` | `nats://0.0.0.0:6223,nats://0.0.0.0:6224` |
 | `ORISUN_NATS_CLUSTER_TIMEOUT` | `1800s` |
 
-These settings cluster the NATS servers that Orisun embeds. Routes between them
-are not authenticated: `ORISUN_NATS_CLUSTER_USERNAME` and
-`ORISUN_NATS_CLUSTER_PASSWORD` are read but not applied. Keep the cluster port on a
-private network.
+These settings cluster the NATS servers that Orisun embeds. Every node needs the
+same username and password; a node with others cannot join. Orisun adds them to the
+routes, so leave them out of `ORISUN_NATS_CLUSTER_ROUTES`. Keep the cluster port on a
+private network; see [Security](./security#network-ports).
 
 Clustering requires the PostgreSQL backend. SQLite startup fails when `ORISUN_NATS_CLUSTER_ENABLED=true`.

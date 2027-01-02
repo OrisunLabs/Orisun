@@ -51,7 +51,11 @@ larger count is reduced to 10,000.
 5. Start the application. Check that `ListBoundaries` reports every boundary as
    `ACTIVE`, then that a save and a subscription work.
 6. Remove the settings that no longer exist: `ORISUN_GRPC_*`, `ORISUN_ADMIN_PORT`,
-   `ORISUN_OTEL_*`, and `ORISUN_PPROF_*`. They are ignored.
+   `ORISUN_OTEL_*`, `ORISUN_PPROF_*`, and `ORISUN_NATS_PORT`. They are ignored.
+
+If you cluster embedded NATS, set `ORISUN_NATS_CLUSTER_PASSWORD` to the same value on
+every node. `Start` refuses a cluster without one, and nodes cannot join servers from
+`0.18.0`, which did not authenticate each other.
 
 If several applications shared one server, each can embed a store against the same
 PostgreSQL database. Every one of them then has full access to all boundaries in

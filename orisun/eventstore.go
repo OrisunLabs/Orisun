@@ -136,27 +136,14 @@ func (s *EventStore) EnsureBoundary(ctx context.Context, boundary string) error 
 }
 
 func prepareRequestedEventsForSave(events []*EventToSave) (PreparedEventBatch, error) {
-	prepared := make(PreparedEventBatch, len(events))
+	input := make([]EventWithMapTags, len(events))
 	for i, event := range events {
 		if event == nil {
-			return nil, fmt.Errorf("event %d is nil", i)
+			return nil, statuscode.Errorf(statuscode.InvalidArgument, "event %d is nil", i)
 		}
-		dataJSON, err := prepareEventDataJSON(event.Data)
-		if err != nil {
-			return nil, fmt.Errorf("event %d data: %w", i, err)
-		}
-		// Metadata is an object or null, not an arbitrary JSON scalar.
-		metadataJSON, err := prepareJSONObjectJSON(event.Metadata, false)
-		if err != nil {
-			return nil, fmt.Errorf("event %d metadata: %w", i, err)
-		}
-		prepared[i] = PreparedEvent{
-			EventType:    event.EventType,
-			DataJSON:     dataJSON,
-			MetadataJSON: metadataJSON,
-		}
+		input[i] = EventWithMapTags{EventType: event.EventType, Data: event.Data, Metadata: event.Metadata}
 	}
-	return prepared, nil
+	return PrepareEventsForSave(input)
 }
 
 func (s *EventStore) Ping(ctx context.Context) error {
@@ -327,7 +314,7 @@ func (s *EventStore) saveEvents(
 
 	prepared, prepareErr := prepareRequestedEventsForSave(events)
 	if prepareErr != nil {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "invalid event JSON: %v", prepareErr)
+		return nil, prepareErr
 	}
 	transactionID, globalID, err := s.savePreparedWithMetrics(
 		ctx,

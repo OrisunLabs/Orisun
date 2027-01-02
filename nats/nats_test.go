@@ -2,6 +2,10 @@ package nats
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +32,6 @@ func testNatsConfig(t *testing.T) c.NatsConfig {
 	t.Helper()
 	return c.NatsConfig{
 		ServerName: "orisun-test",
-		Port:       -1,
 		MaxPayload: 1048576,
 		StoreDir:   t.TempDir(),
 		Cluster: c.NatsClusterConfig{
@@ -110,4 +113,115 @@ func TestStartReturnsErrorForInvalidExternalNATSURL(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
+}
+
+func TestEmbeddedNATSOpensNoClientPort(t *testing.T) {
+	runtime, err := Start(t.Context(), testNatsConfig(t), testLogger{})
+	if err != nil {
+		t.Fatalf("Start() returned error: %v", err)
+	}
+	defer runtime.Close()
+
+	if addr := runtime.Server.Addr(); addr != nil {
+		t.Fatalf("embedded NATS listens on %s", addr)
+	}
+}
+
+func TestEmbeddedClusterRequiresCredentials(t *testing.T) {
+	cfg := testNatsConfig(t)
+	cfg.Cluster.Enabled = true
+	cfg.Cluster.Username = "nats"
+
+	_, err := Start(t.Context(), cfg, testLogger{})
+	if err == nil || !strings.Contains(err.Error(), "ORISUN_NATS_CLUSTER_PASSWORD") {
+		t.Fatalf("Start() error = %v", err)
+	}
+}
+
+func TestClusterAcceptsOnlyRoutesWithItsPassword(t *testing.T) {
+	seed := startClusterNode(t, "seed", "secret", "")
+	route := "nats://" + seed.ClusterAddr().String()
+
+	// An unauthenticated server is what every release up to 0.18.0 ran.
+	u, err := url.Parse(route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := startNATSServer(natsserver.Options{
+		ServerName: "open", Host: "127.0.0.1", Port: -1, NoSigs: true,
+		Cluster: natsserver.ClusterOpts{Name: "test", Host: "127.0.0.1", Port: -1},
+		Routes:  []*url.URL{u},
+	}, 5*time.Second, testLogger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(open.Shutdown)
+	startClusterNode(t, "wrong", "other", route)
+	time.Sleep(2 * time.Second) // Long enough for both to dial more than once.
+	if routes := seed.NumRoutes(); routes != 0 {
+		t.Fatalf("seed accepted %d routes without its password", routes)
+	}
+
+	startClusterNode(t, "member", "secret", route)
+	deadline := time.Now().Add(10 * time.Second)
+	for seed.NumRoutes() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("seed rejected a route with its password")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestStartReturnsAnErrorWhenTheClusterPortIsTaken(t *testing.T) {
+	taken, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	cfg := testNatsConfig(t)
+	cfg.Cluster = c.NatsClusterConfig{
+		Enabled: true, Name: "test", Host: "127.0.0.1", Port: taken.Addr().(*net.TCPAddr).Port,
+		Username: "nats", Password: "secret", Timeout: time.Minute,
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	_, err = Start(ctx, cfg, testLogger{})
+	if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "address already in use") {
+		t.Fatalf("Start() error = %v", err)
+	}
+}
+
+func TestClusterNodeClientPortIsPrivate(t *testing.T) {
+	node := startClusterNode(t, "node", "secret", "")
+	if addr := node.Addr().(*net.TCPAddr); !addr.IP.IsLoopback() {
+		t.Fatalf("client port listens on %s", addr)
+	}
+	if _, err := natsgo.Connect(node.ClientURL()); !errors.Is(err, natsgo.ErrAuthorization) {
+		t.Fatalf("Connect() error = %v", err)
+	}
+}
+
+func startClusterNode(t *testing.T, name, password, routes string) *natsserver.Server {
+	t.Helper()
+	cfg := testNatsConfig(t)
+	cfg.ServerName = name
+	cfg.Cluster = c.NatsClusterConfig{
+		Enabled: true, Name: "test", Host: "127.0.0.1", Port: -1,
+		Username: "nats", Password: password, Routes: routes,
+	}
+	options, err := createNATSOptions(cfg, testLogger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes == "" {
+		options.Routes = nil
+	}
+	options.JetStream = false // Only routing is under test.
+	node, err := startNATSServer(options, 5*time.Second, testLogger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(node.Shutdown)
+	return node
 }

@@ -78,7 +78,6 @@ nats:
   # When set, Orisun connects to this JetStream-enabled NATS server instead of starting embedded NATS.
   url: ${ORISUN_NATS_URL:}
   serverName: ${ORISUN_NATS_SERVER_NAME:orisun-nats-2}
-  port: ${ORISUN_NATS_PORT:4224}
   maxPayload: ${ORISUN_NATS_MAX_PAYLOAD:1048576}
   storeDir: ${ORISUN_NATS_STORE_DIR:./data/orisun/nats} # storeDir is the directory where NATS server will store its data, will default to /var/lib/orisun/nats in docker
   # Cap of in-flight PublishAsync acks for async publish paths.
@@ -88,7 +87,7 @@ nats:
     host: ${ORISUN_NATS_CLUSTER_HOST:0.0.0.0}
     port: ${ORISUN_NATS_CLUSTER_PORT:6222}
     username: ${ORISUN_NATS_CLUSTER_USERNAME:nats}
-    password: ${ORISUN_NATS_CLUSTER_PASSWORD:password@1}
+    password: ${ORISUN_NATS_CLUSTER_PASSWORD:} # Required for clustering; the same on every node.
     enabled: ${ORISUN_NATS_CLUSTER_ENABLED:false}
     timeout: ${ORISUN_NATS_CLUSTER_TIMEOUT:1800s}
     routes: ${ORISUN_NATS_CLUSTER_ROUTES:`nats://0.0.0.0:6223,nats://0.0.0.0:6224`}

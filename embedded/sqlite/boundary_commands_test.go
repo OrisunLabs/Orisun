@@ -30,7 +30,6 @@ func testEmbeddedSQLiteCreatesBoundaryThroughCatalog(t *testing.T, inMemory bool
 	if inMemory {
 		cfg.Sqlite.Dir = ""
 	}
-	cfg.Nats.Port = -1
 	cfg.Nats.StoreDir = t.TempDir()
 	cfg.Nats.Cluster.Enabled = false
 	cfg.Nats.Cluster.Timeout = 5 * time.Second

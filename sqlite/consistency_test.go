@@ -143,12 +143,13 @@ func TestEnvelopeCriteriaKeepFieldSemantics(t *testing.T) {
 	saver, getter, _, cleanup := setupBenchmarkPools(t)
 	defer cleanup()
 	ctx := t.Context()
-	for i, event := range []orisun.EventWithMapTags{
-		{EventType: "Alpha", Data: `{"k":"v"}`, Metadata: `{"tier":"gold"}`},
-		{EventType: "Beta", Data: `{"k":"v"}`, Metadata: `"plain"`},
-		{EventType: "Gamma", Data: `{"k":"v"}`, Metadata: `7`},
+	// Saves accept only metadata objects, but older releases stored any JSON value.
+	for i, event := range []orisun.PreparedEvent{
+		{EventType: "Alpha", DataJSON: `{"k":"v"}`, MetadataJSON: `{"tier":"gold"}`},
+		{EventType: "Beta", DataJSON: `{"k":"v"}`, MetadataJSON: `"plain"`},
+		{EventType: "Gamma", DataJSON: `{"k":"v"}`, MetadataJSON: `7`},
 	} {
-		_, gid, err := saver.Save(ctx, []orisun.EventWithMapTags{event}, benchBoundary, nil)
+		_, gid, err := saver.SavePrepared(ctx, orisun.PreparedEventBatch{event}, benchBoundary, nil)
 		require.NoError(t, err)
 		require.EqualValues(t, i+1, gid)
 	}

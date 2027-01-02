@@ -36,9 +36,9 @@ methods return `CodeFailedPrecondition`. See [Boundaries](./admin#boundary-lifec
 
 | Field | Meaning |
 | --- | --- |
-| `EventType` | The kind of event, such as `OrderPlaced`. Always set it. |
+| `EventType` | The kind of event, such as `OrderPlaced`. Required. |
 | `Data` | A JSON object: a map, a struct, or JSON text. Queries match its top-level keys. |
-| `Metadata` | JSON for tracing and other non-domain values. |
+| `Metadata` | A JSON object for tracing and other non-domain values. Optional. |
 
 `orisun.ReadEvent` is a committed event. `Data` and `Metadata` are JSON text, and
 it adds `CommitPosition`, `PreparePosition`, `DateCreated`, and `WriteId`.
@@ -361,11 +361,11 @@ Dropping an index that does not exist succeeds.
 | --- | --- |
 | `CodeAlreadyExists` | An observation is stale, or a name is already used by another boundary, index, or running subscription. |
 | `CodeFailedPrecondition` | The boundary is unknown or not active in this process yet. |
-| `CodeInvalidArgument` | The request is malformed. |
+| `CodeInvalidArgument` | The request is malformed: for example, no events, an event without a type, or `Data` or `Metadata` that is not a JSON object. |
 | `CodeNotFound` | No such boundary, index, or write context. |
 | `CodeUnavailable` | The store is shutting down. |
 | `CodeInternal` | Storage failed. |
-| `CodeUnknown` | The error has no Orisun code, such as event data that is not valid JSON. |
+| `CodeUnknown` | The error has no Orisun code. |
 
 If a save fails for a reason other than a rejection, such as a lost database
 connection, it may still have committed. See

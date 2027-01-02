@@ -42,12 +42,12 @@ concurrent saves are grouped into shared commits.
 ## NATS
 
 Orisun uses NATS to wake subscriptions and to hold leases. By default each store
-starts an embedded NATS server in your process. It listens on port `4224` on every
-interface and does not ask for credentials, so firewall that port. Two stores on
-one machine need different ports; set `cfg.Nats.Port` to `-1` to pick a free one.
+starts an embedded NATS server in your process. It opens no network port unless you
+[cluster it](../operations/deployment#several-processes), and it leaves signals such
+as `SIGTERM` to your application.
 
 To use a NATS server you already run, with JetStream enabled, pass it to `Start`.
-Orisun then opens no port of its own:
+Orisun then starts no server of its own:
 
 ```go
 store, err := sqlite.Start(ctx, cfg, logger, sqlite.WithNATSURL("nats://localhost:4222"))

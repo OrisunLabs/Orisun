@@ -11,7 +11,7 @@ Whatever the platform:
 
 - keep `ORISUN_SQLITE_DIR` on persistent local storage when using SQLite
 - keep `ORISUN_NATS_STORE_DIR` on persistent storage
-- block the embedded NATS ports; see [Security](./security)
+- keep the cluster port private if you cluster embedded NATS; see [Security](./security)
 - give the process time to call `Close` before it is killed
 
 ## One process with SQLite
@@ -114,11 +114,12 @@ Choose one:
 - **A NATS server you run.** Give every process the same `ORISUN_NATS_URL`. This is
   the simplest choice when processes come and go.
 - **Embedded NATS, clustered.** Set `ORISUN_NATS_CLUSTER_ENABLED=true` and the same
-  `ORISUN_NATS_CLUSTER_NAME` everywhere. Each process needs a unique
-  `ORISUN_NATS_SERVER_NAME` and its own `ORISUN_NATS_STORE_DIR`. List the other
-  processes' cluster addresses in `ORISUN_NATS_CLUSTER_ROUTES`. On one machine,
-  `ORISUN_NATS_PORT` and `ORISUN_NATS_CLUSTER_PORT` must also differ. Start at least a
-  majority together, because each waits for the cluster to form.
+  `ORISUN_NATS_CLUSTER_NAME` and `ORISUN_NATS_CLUSTER_PASSWORD` everywhere. Each
+  process needs a unique `ORISUN_NATS_SERVER_NAME` and its own
+  `ORISUN_NATS_STORE_DIR`. List the other processes' cluster addresses in
+  `ORISUN_NATS_CLUSTER_ROUTES`. On one machine, `ORISUN_NATS_CLUSTER_PORT` must also
+  differ. Start at least a majority together, because each waits for the cluster to
+  form.
 
 The lease bucket has one in-memory replica. Losing the NATS node that holds it
 interrupts leases until it recovers, so test that failure before you rely on a

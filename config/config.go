@@ -140,7 +140,6 @@ func (p PostgresDBConfig) BootstrapSchemaMapping(adminBoundary string) map[strin
 type NatsConfig struct {
 	URL                    string
 	ServerName             string
-	Port                   int
 	MaxPayload             int32
 	MaxConnections         int
 	StoreDir               string

@@ -53,6 +53,7 @@ func startCluster(t *testing.T, size int) []embeddedStore {
 		}
 		cfg.Nats.ServerName = fmt.Sprintf("orisun-nats-%d", i)
 		cfg.Nats.Cluster.Enabled = true
+		cfg.Nats.Cluster.Password = "cluster-secret"
 		cfg.Nats.Cluster.Host = "127.0.0.1"
 		cfg.Nats.Cluster.Port = ports[i]
 		cfg.Nats.Cluster.Routes = strings.Join(routes, ",")

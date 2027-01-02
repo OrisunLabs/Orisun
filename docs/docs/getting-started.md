@@ -141,7 +141,7 @@ What the program does:
 - `config.LoadConfig` reads `ORISUN_` environment variables and fills in defaults.
   You can also set fields on the returned value.
 - `sqlite.Start` opens storage and starts an embedded NATS server in the same
-  process. NATS listens on port `4224` by default; see [Security](./operations/security).
+  process. It opens no network port.
 - `CreateBoundary` records the definition and returns before storage is ready.
   `ensureBoundary` waits for this process to finish installing it.
 - `SaveEventsV2` with `nil` observations is an unconditional append. Commands that

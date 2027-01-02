@@ -14,6 +14,7 @@ import (
 	"github.com/OrisunLabs/Orisun/internal/postgrestest"
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,6 +26,7 @@ type embeddedStore interface {
 	SubscribeToEvents(context.Context, eventstore.SubscribeRequest, eventstore.EventHandler) error
 	RequireBoundaryActive(string) error
 	EnableOpenTelemetryMetrics() error
+	NATSConnection() *natsgo.Conn
 	CreateBoundary(context.Context, boundarymodel.Definition) (boundarymodel.Boundary, error)
 	GetBoundary(context.Context, string) (boundarymodel.Boundary, error)
 	CreateBoundaryIndex(context.Context, string, string, []orisun.BoundaryIndexField, []orisun.BoundaryIndexCondition, string) error
@@ -47,7 +49,6 @@ func testConfig(t *testing.T) config.AppConfig {
 	t.Helper()
 	cfg, err := config.LoadConfig()
 	require.NoError(t, err)
-	cfg.Nats.Port = -1
 	cfg.Nats.StoreDir = t.TempDir()
 	cfg.Nats.Cluster.Enabled = false
 	return cfg

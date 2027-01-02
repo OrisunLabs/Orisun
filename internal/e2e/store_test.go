@@ -146,3 +146,31 @@ func TestBoundarySurvivesRestart(t *testing.T) {
 		}, lifecycle)
 	})
 }
+
+func TestInvalidEventsAreRejectedWithAPublicCode(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, d deployment) {
+		store := d.startWith(t, "orders")
+		valid := event("Placed", map[string]any{"order": "1"})
+		for name, invalid := range map[string][]orisun.EventWithMapTags{
+			"no events":        nil,
+			"empty event type": {valid, event("", map[string]any{"order": "1"})},
+			"malformed data":   {valid, {EventType: "Placed", Data: `{"order":`}},
+			"array data":       {valid, {EventType: "Placed", Data: []int{1}}},
+			"reserved field":   {valid, event("Placed", map[string]any{"__eventType": "Other"})},
+			"array metadata":   {valid, {EventType: "Placed", Metadata: []string{"a"}}},
+			"scalar metadata":  {valid, {EventType: "Placed", Metadata: `"text"`}},
+		} {
+			_, err := store.SaveEventsV2(t.Context(), invalid, "orders", nil)
+			require.Equal(t, eventstore.CodeInvalidArgument, eventstore.CodeOf(err), "%s: %v", name, err)
+		}
+		require.Empty(t, read(t, store, "orders", nil))
+
+		_, err := store.SaveEventsV2(t.Context(), []orisun.EventWithMapTags{
+			{EventType: "Placed"}, {EventType: "Placed", Metadata: "null"}, {EventType: "Placed", Metadata: map[string]any(nil)},
+		}, "orders", nil)
+		require.NoError(t, err)
+		for _, saved := range read(t, store, "orders", nil) {
+			require.JSONEq(t, "{}", string(saved.Metadata))
+		}
+	})
+}

@@ -29,6 +29,7 @@ func TestStartReturnsAnErrorWhenPostgresIsUnreachable(t *testing.T) {
 func TestStartReturnsAnErrorForAnInvalidClusterRoute(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Nats.Cluster.Enabled = true
+	cfg.Nats.Cluster.Password = "cluster-secret"
 	cfg.Nats.Cluster.Routes = "nats://127.0.0.1:6222,nats://user:secret@127.0.0.1:port"
 
 	store, err := embeddedpg.Start(t.Context(), cfg, testLogger(t))
@@ -49,7 +50,6 @@ func TestFailedStartReleasesItsResourcesAndCanBeRetried(t *testing.T) {
 	cfg := postgresConfig(t, server)
 	cfg.Postgres.User = "app"
 	cfg.Postgres.Password = "app"
-	cfg.Nats.Port = freePorts(t, 1)[0] // A retry needs the same port back.
 
 	requireFailure := func(cfg config.AppConfig, message string) {
 		t.Helper()

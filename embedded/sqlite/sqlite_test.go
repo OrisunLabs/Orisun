@@ -30,7 +30,6 @@ func TestStartWithNATSConnectionDoesNotCloseCallerConnection(t *testing.T) {
 	cfg := c.InitializeConfig()
 	cfg.Backend.Type = "sqlite"
 	cfg.Sqlite.Dir = t.TempDir()
-	cfg.Nats.Port = -1
 	cfg.Nats.StoreDir = t.TempDir()
 	cfg.Nats.Cluster.Enabled = false
 	cfg.Nats.Cluster.Timeout = 5 * time.Second
@@ -60,7 +59,6 @@ func TestStartExposesEmbeddedNATSHandles(t *testing.T) {
 	cfg := c.InitializeConfig()
 	cfg.Backend.Type = "sqlite"
 	cfg.Sqlite.Dir = t.TempDir()
-	cfg.Nats.Port = -1
 	cfg.Nats.StoreDir = t.TempDir()
 	cfg.Nats.Cluster.Enabled = false
 	cfg.Nats.Cluster.Timeout = 5 * time.Second

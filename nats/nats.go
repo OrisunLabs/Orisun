@@ -2,6 +2,8 @@ package nats
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -131,7 +133,7 @@ func Start(ctx context.Context, config c.NatsConfig, logger l.Logger, runtimeOpt
 			nc.Close()
 			return nil, err
 		}
-		logger.Info("Connected to external NATS at ", opts.url)
+		logger.Info("Connected to external NATS at ", nc.ConnectedUrlRedacted())
 		return &Runtime{JetStream: js, Conn: nc, ownsConn: true}, nil
 	}
 
@@ -144,7 +146,7 @@ func Start(ctx context.Context, config c.NatsConfig, logger l.Logger, runtimeOpt
 		return nil, err
 	}
 
-	nc, err := natsgo.Connect("", natsgo.InProcessServer(natsServer))
+	nc, err := natsgo.Connect("", natsgo.InProcessServer(natsServer), natsgo.Token(natsOptions.Authorization))
 	if err != nil {
 		natsServer.Shutdown()
 		return nil, err
@@ -167,30 +169,45 @@ func Start(ctx context.Context, config c.NatsConfig, logger l.Logger, runtimeOpt
 func createNATSOptions(config c.NatsConfig, logger l.Logger) (server.Options, error) {
 	options := server.Options{
 		ServerName: config.ServerName,
-		Port:       config.Port,
+		// The store connects in process, so nothing needs a client port.
+		DontListen: !config.Cluster.Enabled,
+		// By default the server handles SIGINT and SIGTERM itself and exits the
+		// process before the application can close the store.
+		NoSigs:     true,
 		MaxPayload: config.MaxPayload,
 		JetStream:  true,
 		StoreDir:   config.StoreDir,
 	}
 
 	if config.Cluster.Enabled {
-		options.Cluster = server.ClusterOpts{
-			Name: config.Cluster.Name,
-			Host: config.Cluster.Host,
-			Port: config.Cluster.Port,
+		if config.Cluster.Username == "" || config.Cluster.Password == "" {
+			return server.Options{}, errors.New(
+				"embedded NATS clustering requires ORISUN_NATS_CLUSTER_USERNAME and ORISUN_NATS_CLUSTER_PASSWORD")
 		}
-		routes, err := parseRoutes(config.Cluster.GetRoutes())
+		// Routing waits for a client port to open, so a clustered server cannot
+		// do without one. Only this process learns how to use it.
+		options.Host = "127.0.0.1"
+		options.Port = server.RANDOM_PORT
+		options.Authorization = rand.Text()
+		options.Cluster = server.ClusterOpts{
+			Name:     config.Cluster.Name,
+			Host:     config.Cluster.Host,
+			Port:     config.Cluster.Port,
+			Username: config.Cluster.Username,
+			Password: config.Cluster.Password,
+		}
+		routes, err := parseRoutes(config.Cluster)
 		if err != nil {
 			return server.Options{}, err
 		}
 		options.Routes = routes
 		logger.Info("Nats cluster is enabled, running in clustered mode")
-		logger.Info(
-			"Cluster configuration: Name=%v, Host=%v, Port=%v, Routes=%v",
+		logger.Infof(
+			"Cluster configuration: Name=%v, Host=%v, Port=%v, Routes=%d",
 			config.Cluster.Name,
 			config.Cluster.Host,
 			config.Cluster.Port,
-			config.Cluster.Routes,
+			len(routes),
 		)
 	} else {
 		logger.Info("Nats cluster is disabled, running in standalone mode")
@@ -205,15 +222,43 @@ func startNATSServer(options server.Options, timeout time.Duration, logger l.Log
 		return nil, err
 	}
 
-	natsServer.ConfigureLogger()
+	serverLog := &serverLogger{Logger: logger, fatal: make(chan string, 1)}
+	natsServer.SetLogger(serverLog, false, false)
 	go natsServer.Start()
-	if !natsServer.ReadyForConnections(timeout) {
+	ready := make(chan bool, 1)
+	go func() { ready <- natsServer.ReadyForConnections(timeout) }()
+	select {
+	case ok := <-ready:
+		if !ok {
+			natsServer.Shutdown()
+			return nil, fmt.Errorf("NATS server was not ready within %s", timeout)
+		}
+	case message := <-serverLog.fatal:
 		natsServer.Shutdown()
-		return nil, fmt.Errorf("NATS server failed to start")
+		return nil, fmt.Errorf("NATS server failed to start: %s", message)
 	}
-	logger.Info("NATS server started on ", natsServer.ClientURL())
+	logger.Info("Embedded NATS server started")
 
 	return natsServer, nil
+}
+
+// serverLogger sends the NATS server's log to the application's logger. The
+// server reports a failure such as an occupied port only by logging it as fatal,
+// which must not end the process.
+type serverLogger struct {
+	l.Logger
+	fatal chan string
+}
+
+func (s *serverLogger) Noticef(format string, args ...any) { s.Infof(format, args...) }
+func (s *serverLogger) Tracef(format string, args ...any)  { s.Debugf(format, args...) }
+func (s *serverLogger) Fatalf(format string, args ...any) {
+	message := fmt.Sprintf(format, args...)
+	s.Errorf("NATS server: %s", message)
+	select {
+	case s.fatal <- message:
+	default:
+	}
 }
 
 func natsStartupTimeout(timeout time.Duration) time.Duration {
@@ -283,13 +328,18 @@ func waitForJetStream(ctx context.Context, js jetstream.JetStream, logger l.Logg
 	}
 }
 
-func parseRoutes(routes []string) ([]*url.URL, error) {
+// parseRoutes gives each route the cluster's credentials unless it has its own.
+func parseRoutes(cluster c.NatsClusterConfig) ([]*url.URL, error) {
+	routes := cluster.GetRoutes()
 	urls := make([]*url.URL, 0, len(routes))
 	for i, route := range routes {
 		u, err := url.Parse(route)
 		if err != nil {
 			// The parse error quotes the route, which may carry credentials.
 			return nil, fmt.Errorf("NATS cluster route %d is not a valid URL", i+1)
+		}
+		if u.User == nil {
+			u.User = url.UserPassword(cluster.Username, cluster.Password)
 		}
 		urls = append(urls, u)
 	}

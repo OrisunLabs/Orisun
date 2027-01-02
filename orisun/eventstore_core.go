@@ -2,9 +2,12 @@ package orisun
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/OrisunLabs/Orisun/internal/eventdata"
+	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/goccy/go-json"
 )
 
@@ -95,17 +98,24 @@ func (events PreparedEventBatch) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wire)
 }
 
-// PrepareEventsForSave normalizes flexible embedding input exactly once.
+// PrepareEventsForSave validates and normalizes flexible embedding input exactly
+// once. Every save path uses it, and its errors carry InvalidArgument.
 func PrepareEventsForSave(events []EventWithMapTags) (PreparedEventBatch, error) {
+	if len(events) == 0 {
+		return nil, statuscode.New(statuscode.InvalidArgument, "no events provided")
+	}
 	prepared := make(PreparedEventBatch, len(events))
 	for i, event := range events {
+		if event.EventType == "" {
+			return nil, statuscode.Errorf(statuscode.InvalidArgument, "event %d has no event type", i)
+		}
 		dataJSON, err := prepareEventDataJSON(event.Data)
 		if err != nil {
-			return nil, fmt.Errorf("event %d data: %w", i, err)
+			return nil, statuscode.Errorf(statuscode.InvalidArgument, "event %d data: %v", i, err)
 		}
-		metadataJSON, err := prepareJSONValue(event.Metadata)
+		metadataJSON, err := prepareMetadataJSON(event.Metadata)
 		if err != nil {
-			return nil, fmt.Errorf("event %d metadata: %w", i, err)
+			return nil, statuscode.Errorf(statuscode.InvalidArgument, "event %d metadata: %v", i, err)
 		}
 		prepared[i] = PreparedEvent{
 			EventType:    event.EventType,
@@ -116,15 +126,11 @@ func PrepareEventsForSave(events []EventWithMapTags) (PreparedEventBatch, error)
 	return prepared, nil
 }
 
-func prepareEventDataJSON(value any) (string, error) {
-	return prepareJSONObjectJSON(value, true)
-}
-
-// prepareJSONObjectJSON normalizes an object and, for event data, validates the
-// reserved root namespace without adding storage fields.
+// prepareEventDataJSON normalizes an object and validates the reserved root
+// namespace without adding storage fields.
 // Raw values preserve integer and decimal precision during normalization.
 // The object is discarded after producing the prepared application data.
-func prepareJSONObjectJSON(value any, validateData bool) (string, error) {
+func prepareEventDataJSON(value any) (string, error) {
 	var object map[string]json.RawMessage
 	switch value := value.(type) {
 	case nil:
@@ -153,11 +159,9 @@ func prepareJSONObjectJSON(value any, validateData bool) (string, error) {
 	if object == nil {
 		object = make(map[string]json.RawMessage, 1)
 	}
-	if validateData {
-		for key := range object {
-			if eventdata.IsReservedKey(key) {
-				return "", fmt.Errorf("top-level field %q is reserved for Orisun (prefix __)", key)
-			}
+	for key := range object {
+		if eventdata.IsReservedKey(key) {
+			return "", fmt.Errorf("top-level field %q is reserved for Orisun (prefix __)", key)
 		}
 	}
 	encoded, err := json.Marshal(object)
@@ -165,6 +169,22 @@ func prepareJSONObjectJSON(value any, validateData bool) (string, error) {
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+// prepareMetadataJSON accepts an object or null, and keeps an object's bytes.
+func prepareMetadataJSON(value any) (string, error) {
+	metadata, err := prepareJSONValue(value)
+	if err != nil {
+		return "", err
+	}
+	trimmed := strings.TrimSpace(metadata)
+	if trimmed == "null" {
+		return "{}", nil
+	}
+	if !strings.HasPrefix(trimmed, "{") {
+		return "", errors.New("must be a JSON object")
+	}
+	return metadata, nil
 }
 
 func prepareJSONValue(value any) (string, error) {
