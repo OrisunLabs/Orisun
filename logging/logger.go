@@ -11,8 +11,6 @@ import (
 // This will be set at build time
 var isDevelopment = true
 
-var appLogger Logger
-
 type Logger interface {
 	IsDebugEnabled() bool
 	Debug(args ...any)
@@ -36,10 +34,6 @@ func (l *zapLogger) IsDebugEnabled() bool {
 }
 
 func ZapLogger(level string) (Logger, error) {
-	if appLogger != nil {
-		return appLogger, nil
-	}
-
 	var cfg = zap.NewProductionConfig()
 
 	// Configure for colored console output
@@ -64,8 +58,7 @@ func ZapLogger(level string) (Logger, error) {
 		return nil, err
 	}
 
-	appLogger = &zapLogger{SugaredLogger: logger.Sugar()}
-	return appLogger, nil
+	return &zapLogger{SugaredLogger: logger.Sugar()}, nil
 }
 
 func InitializeDefaultLogger(config c.LoggingConfig) Logger {
