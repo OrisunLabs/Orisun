@@ -307,7 +307,7 @@ try {
     ],
   });
 } catch (error) {
-  if (error.message.includes('AlreadyExists')) {
+  if (error.originalError?.code === 6) {
     // Concurrency conflict. Re-read the context and retry.
   } else {
     throw error;

@@ -38,8 +38,8 @@ Also new, over gRPC and for Go applications that embed Orisun:
   `NeedsRule`.
 
 `GetServerInfo` reports `SERVER_CAPABILITY_QUERY` and `SERVER_CAPABILITY_DEFINITIONS` if a server
-has them. Check before you rely on `needs_rule`, because earlier servers ignore it. The official
-clients do not wrap the new calls yet; use generated stubs until they do. See the
+has them. Check before you rely on `needs_rule`, because earlier servers ignore it. The Go, Node.js,
+and Java clients have methods for the new calls. See the
 [EventStore API](https://orisunlabs.github.io/Orisun/docs/api/eventstore#query).
 
 Applications that embed Orisun can also supply the time that it gives to events, with

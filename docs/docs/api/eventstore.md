@@ -1208,8 +1208,61 @@ EOF
 events. It is also the only way to read the rows of a [view](../concepts/views). The server
 streams the answer, so a long read needs no paging.
 
-The official clients do not wrap this call yet. Use it with
-[generated stubs](./clients#generate-stubs-for-another-language) or `grpcurl`:
+<Tabs groupId="client-lang">
+  <TabItem value="go" label="Go" default>
+
+```go
+err := client.Query(ctx, &eventstore.QueryRequest{
+	Boundary: "orders",
+	Query: &eventstore.Query{Criteria: []*eventstore.Criterion{
+		{Tags: []*eventstore.Tag{{Key: "orderId", Value: "o-1"}}},
+	}},
+}, func(response *eventstore.QueryResponse) error {
+	if event := response.GetEvent(); event != nil {
+		fmt.Println(event.EventType, event.Data)
+	}
+	return nil // An error stops the query.
+})
+```
+
+  </TabItem>
+  <TabItem value="node" label="Node.js">
+
+```typescript
+const responses = client.query({
+  boundary: 'orders',
+  query: { criteria: [{ tags: [{ key: 'orderId', value: 'o-1' }] }] }
+});
+for await (const response of responses) {
+  if (response.type === 'event') console.log(response.event.eventType, response.event.data);
+}
+```
+
+Leaving the loop ends the query. To stop one that is waiting, pass an `AbortSignal` as
+`{ signal }` in the second argument.
+
+  </TabItem>
+  <TabItem value="java" label="Java">
+
+```java
+var request = Eventstore.QueryRequest.newBuilder()
+    .setBoundary("orders")
+    .setQuery(Eventstore.Query.newBuilder().addCriteria(Eventstore.Criterion.newBuilder()
+        .addTags(Eventstore.Tag.newBuilder().setKey("orderId").setValue("o-1"))))
+    .build();
+try (QueryStream responses = client.query(request)) {
+    for (var response : responses) {
+        if (response.hasEvent()) {
+            System.out.println(response.getEvent().getEventType());
+        }
+    }
+}
+```
+
+Closing the stream ends the query.
+
+  </TabItem>
+  <TabItem value="grpcurl" label="grpcurl">
 
 ```bash
 grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/Query <<'EOF'
@@ -1219,6 +1272,9 @@ grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/Query <<'EOF'
 }
 EOF
 ```
+
+  </TabItem>
+</Tabs>
 
 | Request field | Meaning |
 | --- | --- |
@@ -1292,6 +1348,8 @@ event that would define it, as JSON text:
 | `PreviewView` | The first rows of a [view](../concepts/views), and how many there are |
 | `PreviewReaction` | The first requests that a [reaction](../concepts/reactions) would save now, and how many rows are due |
 
+The clients have a method for each. In Node.js, pass the definition as an object.
+
 ```bash
 grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/DryRunRule <<'EOF'
 {
@@ -1302,7 +1360,8 @@ grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/DryRunRule <<'EOF'
 EOF
 ```
 
-- `limit` bounds the violations, rows, or requests that are returned. All are counted.
+- `limit` bounds the violations, rows, or requests that are returned. All are counted. `0`
+  returns only the counts.
 - `missing_indexes`, for rules and views, lists the event indexes that the definition needs.
   Create them with [`CreateIndex`](#createindex) before you save it.
 - `definitions`, from both previews, is an observation. Put it in the `consistency` of the save to
@@ -1603,7 +1662,7 @@ if errors.As(err, &conflict) {
 try {
   await client.saveEventsV2({ /* ... */ });
 } catch (error) {
-  if (error.message.includes('AlreadyExists')) {
+  if (error.originalError?.code === 6) {
     // Concurrency conflict. Re-read the context and retry.
   } else {
     throw error;

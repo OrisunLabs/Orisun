@@ -525,7 +525,7 @@ if errors.As(err, &conflict) {
 try {
   await client.saveEventsV2({ /* transfer request with query criteria + latest.contextPosition */ });
 } catch (error) {
-  if (error.message.includes('AlreadyExists')) {
+  if (error.originalError?.code === 6) {
     // Concurrency signal. Re-run step 2, re-decide, retry the save.
   } else {
     throw error;
