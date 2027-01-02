@@ -18,7 +18,7 @@ import (
 func TestPostgresApplications(t *testing.T) {
 	db, saver, getter := newExecutionTest(t)
 	for name, application := range map[string]func(*testing.T, orisun.EventsSaver, orisun.EventsRetriever, string, int64){
-		"ledger": storagecontract.Ledger, "loans": storagecontract.LoanRepayments, "debts": storagecontract.Debts,
+		"ledger": storagecontract.Ledger, "loans": storagecontract.LoanRepayments, "debts": storagecontract.Debts, "approvals": storagecontract.Approvals,
 	} {
 		clearTestEvents(t, db)
 		saver.rules = nil // truncation is outside its view of the active rules

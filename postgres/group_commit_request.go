@@ -21,8 +21,7 @@ type preparedPostgresSave struct {
 	eventCount int
 	// events is kept for rules, which are bound per flush because any node may
 	// change them while a request is queued.
-	events       eventstore.PreparedEventBatch
-	changesRules bool
+	events eventstore.PreparedEventBatch
 }
 
 func (s *PostgresSaveEvents) prepareSave(events eventstore.PreparedEventBatch, consistency []eventstore.ConsistencyCheck) (preparedPostgresSave, error) {
@@ -42,11 +41,10 @@ func (s *PostgresSaveEvents) prepareSave(events eventstore.PreparedEventBatch, c
 		return preparedPostgresSave{}, statuscode.Errorf(statuscode.InvalidArgument, "invalid consistency query: %v", err)
 	}
 	return preparedPostgresSave{
-		payload:      postgresBatchPayload{Consistency: checks, Events: encoded},
-		checks:       compiled,
-		eventCount:   len(events),
-		events:       slices.Clone(events),
-		changesRules: slices.ContainsFunc(events, func(event eventstore.PreparedEvent) bool { return rules.IsDefinition(event.EventType) }),
+		payload:    postgresBatchPayload{Consistency: checks, Events: encoded},
+		checks:     compiled,
+		eventCount: len(events),
+		events:     slices.Clone(events),
 	}, nil
 }
 

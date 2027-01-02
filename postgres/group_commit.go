@@ -57,6 +57,8 @@ func normalizePostgresGroupCommitConfig(cfg config.PostgresGroupCommitConfig) (c
 }
 
 type postgresSaveResult struct {
+	// changedRules is set if the request or its facts include definitions.
+	changedRules  bool
 	transactionID string
 	globalID      int64
 	err           error

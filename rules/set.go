@@ -207,12 +207,22 @@ func (s *Set) check() error {
 }
 
 // checkSenders keeps requests and facts apart: a type is saved by callers or
-// recorded by rules, never both.
+// recorded by rules, never both. Definitions that rules took over must remain
+// possible.
 func (s *Set) checkSenders() error {
 	for _, name := range slices.Sorted(maps.Keys(s.byName)) {
 		rule := s.byName[name]
 		if by, ok := s.recorded[rule.on]; ok {
 			return statuscode.Errorf(statuscode.FailedPrecondition, "rule %q cannot answer %s, because rule %q records it", rule.name, rule.on, by)
+		}
+	}
+	for _, eventType := range slices.Sorted(maps.Keys(s.recorded)) {
+		if !IsDefinition(eventType) {
+			continue
+		}
+		if !slices.ContainsFunc(slices.Collect(maps.Values(s.byName)), func(rule *Rule) bool { return rule.records(eventType) }) {
+			return statuscode.Errorf(statuscode.FailedPrecondition,
+				"no rule would record %s any more, and callers cannot save it since rule %q took it over, so nobody ever could again", eventType, s.recorded[eventType])
 		}
 	}
 	return nil

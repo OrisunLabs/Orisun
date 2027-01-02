@@ -33,10 +33,10 @@ func (s *PostgresSaveEvents) activeRules(boundary string) activeRules {
 // verifyRules extends a view after a flush that used it. The write function
 // confirmed the view under the lock before appending these requests, so it holds
 // through the last of them unless they changed the rules themselves.
-func (s *PostgresSaveEvents) verifyRules(boundary string, used activeRules, requests []preparedPostgresSave, outcomes []postgresSaveResult) {
+func (s *PostgresSaveEvents) verifyRules(boundary string, used activeRules, outcomes []postgresSaveResult) {
 	verified := used.verified
-	for i, outcome := range outcomes {
-		if requests[i].changesRules {
+	for _, outcome := range outcomes {
+		if outcome.changedRules {
 			return
 		}
 		if outcome.err == nil {

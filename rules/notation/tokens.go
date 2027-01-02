@@ -82,9 +82,10 @@ func tokenize(source string) ([]token, error) {
 			if next.quoted && next.text == "" {
 				return nil, lineError(line, "a name cannot be empty")
 			}
-		case isNameStart(r):
+		case isNameStart(r), isSystemName(rest):
 			next.kind = nameToken
-			size = nameLength(rest)
+			name := strings.TrimPrefix(rest, "$")
+			size = len(rest) - len(name) + nameLength(name)
 			next.text = rest[:size]
 			next.joined = strings.Contains(next.text, "-")
 		case r >= '0' && r <= '9':

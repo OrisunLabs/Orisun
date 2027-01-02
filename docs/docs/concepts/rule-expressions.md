@@ -73,7 +73,8 @@ from zero: `half_up` rounds `-2.5` to `-3`, and `down` cuts digits off.
 - A result is text if an input was text or if it has decimal places. Otherwise it
   is a JSON number.
 - `"1.0"` and `"1"` are different values as sent, as in every query. Once a number
-  is calculated, `$equal` compares its amount.
+  is calculated, `$equal` compares its amount. So `"0.00"` is not equal to `0`, but
+  `{"$add": [{"$": "event.amount"}, 0]}` is if the amount is `"0.00"`.
 - A number has at most 1,000 digits.
 
 ## Dates

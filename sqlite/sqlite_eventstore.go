@@ -418,14 +418,7 @@ func (s *SqliteSaveEvents) saveEventsOnConn(
 	if err = insertEventBatch(conn, eventsToInsert, facts, firstID, lastID, dateCreated); err != nil {
 		return "", 0, nil, asSaveError(err)
 	}
-	position := firstID
-	for i := range eventsToInsert {
-		if change := eventsToInsert[i].ruleChange; change != nil {
-			changes = append(changes, change.At(eventstore.Position{CommitPosition: lastID, PreparePosition: position}))
-		}
-		position += 1 + int64(len(facts[i]))
-	}
-	return strconv.FormatInt(lastID, 10), lastID, changes, nil
+	return strconv.FormatInt(lastID, 10), lastID, rules.Changes(requests, facts, firstID, lastID), nil
 }
 
 func asSaveError(err error) error {

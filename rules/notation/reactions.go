@@ -18,8 +18,26 @@ func (r *reader) reaction() (data node) {
 		r.fail("expected %q or %q, not %s", "due", "save", r.peek())
 	}
 	r.expectWord("save")
-	data.set("save", r.event())
+	to := ""
+	data.set("save", r.sent(&to))
+	if to != "" {
+		data.set("to", text(to))
+		r.expectWord("then")
+		data.set("then", r.event())
+	}
 	return data
+}
+
+// sent reads a type, the boundary that gets it if there can be one, and its
+// fields.
+func (r *reader) sent(to *string) (event node) {
+	event.set(eventTypeKey, text(r.title()))
+	if to != nil && r.takeWord("to") {
+		*to = r.title()
+	}
+	fields := r.braced()
+	event.names, event.items = append(event.names, fields.names...), append(event.items, fields.items...)
+	return event
 }
 
 func printReaction(out *strings.Builder, data *node) {
@@ -30,6 +48,11 @@ func printReaction(out *strings.Builder, data *node) {
 			out.WriteString(" in " + zone.text)
 		}
 	}
-	printEvent(out, "save", *data.member("save"))
+	if to := data.member("to"); to != nil {
+		printSent(out, "save", *data.member("save"), " to "+quoteTitle(to.string()))
+		printEvent(out, "then", *data.member("then"))
+	} else {
+		printEvent(out, "save", *data.member("save"))
+	}
 	out.WriteByte('\n')
 }

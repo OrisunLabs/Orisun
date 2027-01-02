@@ -32,7 +32,7 @@ type ruledWrite struct {
 	tx     *sql.Tx
 	table  string
 	entry  postgresBoundary
-	active activeRules
+	active activeRules // including the changes of accepted requests
 
 	created string
 	tail    int64 // the last position that is taken, stored or not
@@ -82,6 +82,7 @@ func (s *PostgresSaveEvents) executeRuledRequests(
 	}
 	outcomes = make([]postgresSaveResult, len(requests))
 	for i := range requests {
+		before := w.active.set
 		position, err := w.save(&requests[i], sent[i])
 		if w.failure != nil {
 			return nil, false, w.failure
@@ -90,7 +91,7 @@ func (s *PostgresSaveEvents) executeRuledRequests(
 			outcomes[i].err = s.mapSaveError(err)
 			continue
 		}
-		outcomes[i] = postgresSaveResult{transactionID: strconv.FormatInt(position.CommitPosition, 10), globalID: position.PreparePosition}
+		outcomes[i] = postgresSaveResult{transactionID: strconv.FormatInt(position.CommitPosition, 10), globalID: position.PreparePosition, changedRules: w.active.set != before}
 	}
 	if err := w.store(); err != nil {
 		return nil, false, err
@@ -296,7 +297,16 @@ func (w *ruledWrite) save(request *preparedPostgresSave, sent []rules.Request) (
 	if err != nil {
 		return eventstore.Position{}, err
 	}
-	return w.accept(request, facts)
+	first := w.tail + 1
+	position, err := w.accept(request, facts)
+	if err != nil {
+		return eventstore.Position{}, err
+	}
+	// A rule applies to every save after the one that defines it.
+	if changes := rules.Changes(sent, facts, first, position.PreparePosition); len(changes) > 0 {
+		w.active.set = w.active.set.With(changes...)
+	}
+	return position, nil
 }
 
 // accept adds a request and its facts to those that store will write, at the

@@ -143,6 +143,7 @@ As soon as a rule that records `Enrolled` is saved, every caller that still save
 | `when` | Does the rule apply? If this condition is false, the rule is skipped and nothing is refused. |
 | `require` | What must be true? Each condition has a name, which the error reports. |
 | `record` | Which facts follow? |
+| `takes_over` | Which definitions does it record? See [Rules that record definitions](#rules-that-record-definitions). |
 
 `rule` and `on` are required, along with at least one of `require`, `record`, or
 `id`.
@@ -329,6 +330,50 @@ All events in the save are compared, in order. Metadata is not, because trace id
 change between attempts. This check runs before CCC observations, so a retry can
 carry the same observation as the original.
 
+## Rules that record definitions
+
+A fact can be a definition, such as `$RuleDefined`. This way, a change to your rules can need
+the approval of a second person. Suppose `ProposeChange` records a `ChangeProposed` fact with
+the new rule in its `definition` field. Then this rule answers the approval:
+
+```json
+{
+  "rule": "approve-rule",
+  "on": "ApproveChange",
+  "id": "change",
+  "find": {
+    "proposal": [{"__eventType": "ChangeProposed", "change": {"$": "event.change"}}]
+  },
+  "require": {
+    "a second person approves": {"$not": {"$equal": [{"$": "proposal.by"}, {"$": "event.by"}]}}
+  },
+  "record": [{"__eventType": "$RuleDefined", "$fields": {"$": "proposal.definition"}}],
+  "takes_over": ["$RuleDefined"]
+}
+```
+
+- `$fields` gives all fields of the definition at once. Only definitions can have it.
+- The definition is checked as if a caller had saved it. If it does not fit, the approval is
+  refused.
+- It applies to saves after this one.
+- Every definition and retirement of a rule, function, type, view, or reaction can be recorded.
+  Index events cannot.
+
+:::danger Nobody can save these definitions directly again
+This is permanent, and it includes you. If the rule has a mistake that lets nobody approve
+anything, the boundary's rules can never change again. So `takes_over` has to name each
+definition that the rule records, as a confirmation. Try the whole flow in another boundary
+first.
+:::
+
+Take over everything that matters in one save. If callers can still save `$FunctionDefined`,
+for example, they can change a function that your rules call. If they can still save
+`$RuleRetired`, they can end any rule except the last one that records a definition, which
+Orisun keeps.
+
+Orisun does not know who sent a request. In the example, your application has to make sure that
+`by` is true.
+
 ## When a rule refuses a save
 
 The gRPC status is `FAILED_PRECONDITION` with the reason `RULE_VIOLATION`. The
@@ -370,7 +415,8 @@ lacks with [`DryRunRule`](../embedding/go#dry-run-a-rule).
 - Start work by itself. Rules run only when an event is saved. A [reaction](./reactions)
   can save one.
 - Control access. Anyone who can save to a boundary can define and retire its
-  rules, functions, types, views, and reactions. See [Security](../operations/security).
+  rules, functions, types, views, and reactions, unless a rule
+  [took that over](#rules-that-record-definitions). See [Security](../operations/security).
 
 ## System events
 

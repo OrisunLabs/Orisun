@@ -11,6 +11,8 @@
 //	when     whether the rule applies at all
 //	require  what must be true
 //	record   the facts that follow
+//	takes_over  the types of definitions that it records, which ends saving
+//	         them directly
 //
 // A rule can call functions, which a $FunctionDefined event defines. The type of an
 // event, which a $TypeDefined event defines, says which fields it has.
@@ -63,6 +65,8 @@ type Rule struct {
 	when    *expression
 	require []requirement
 	record  []recording
+	// takesOver confirms which definitions the rule records.
+	takesOver []string
 	// rows is set for a handler of a view, which also knows the row it changes.
 	rows []assignment
 	// position is where the log defines the rule, once a backend has said so.
@@ -91,6 +95,9 @@ type requirement struct {
 type recording struct {
 	eventType string
 	fields    []assignment
+	// whole gives all fields at once. Only a definition can have it, because its
+	// fields cannot be known beforehand.
+	whole *expression
 }
 
 type assignment struct {
@@ -152,6 +159,8 @@ func Parse(data string) (*Rule, error) {
 			rule.require, err = parseRequire(value)
 		case "record":
 			rule.record, err = parseRecord(value)
+		case "takes_over":
+			rule.takesOver, err = parseNames(value)
 		default:
 			return fmt.Errorf("unknown field %q", key)
 		}
@@ -187,7 +196,31 @@ func (r *Rule) validate() error {
 			return fmt.Errorf("record: %s is the request itself; callers send it, and rules record other types", r.on)
 		}
 	}
+	if err := r.checkTakesOver(); err != nil {
+		return err
+	}
 	return r.checkNames()
+}
+
+// checkTakesOver wants to be told that definitions are taken over, because
+// that cannot be undone: callers can never again save a type that a rule was
+// defined to record.
+func (r *Rule) checkTakesOver() error {
+	for _, fact := range r.record {
+		if IsDefinition(fact.eventType) && !slices.Contains(r.takesOver, fact.eventType) {
+			return fmt.Errorf("record: nobody can save %s directly once a rule records it, and this is permanent; takes_over has to name it", fact.eventType)
+		}
+	}
+	for _, eventType := range r.takesOver {
+		if !IsDefinition(eventType) || !r.records(eventType) {
+			return fmt.Errorf("takes_over: %s is not a definition that the rule records", eventType)
+		}
+	}
+	return nil
+}
+
+func (r *Rule) records(eventType string) bool {
+	return slices.ContainsFunc(r.record, func(fact recording) bool { return fact.eventType == eventType })
 }
 
 // visitExpressions visits everything that the rule evaluates. Errors say where.
@@ -225,6 +258,11 @@ func (r *Rule) visitExpressions(visit func(*expression) error) error {
 		}
 	}
 	for _, fact := range r.record {
+		if fact.whole != nil {
+			if err := fact.whole.visit(visit); err != nil {
+				return fmt.Errorf("record: %s: %w", fact.eventType, err)
+			}
+		}
 		for i := range fact.fields {
 			if err := fact.fields[i].value.visit(visit); err != nil {
 				return fmt.Errorf("record: %s: %w", fact.eventType, err)
@@ -493,21 +531,42 @@ func parseRecord(raw string) ([]recording, error) {
 	}
 	facts := make([]recording, len(items))
 	for i, item := range items {
-		if facts[i], err = parseRecording(string(item)); err != nil {
+		if facts[i], err = parseFact(string(item)); err != nil {
 			return nil, fmt.Errorf("fact %d: %w", i+1, err)
 		}
 	}
 	return facts, nil
 }
 
-func parseRecording(raw string) (event recording, err error) {
+// wholeKey stands for all fields of a definition that a rule records.
+const wholeKey = "$fields"
+
+// parseRecording reads an event of an application.
+func parseRecording(raw string) (recording, error) {
+	event, err := parseFact(raw)
+	if err == nil && strings.HasPrefix(event.eventType, "$") {
+		err = fmt.Errorf("cannot save %s: types that start with $ belong to Orisun", event.eventType)
+	}
+	return event, err
+}
+
+// parseFact reads what a rule records, which can be a definition.
+func parseFact(raw string) (event recording, err error) {
 	err = visitObject(raw, func(field, value string) (err error) {
 		// The type is a constant, so that callers can be kept from saving it.
 		if field == eventTypeKey {
-			if event.eventType, err = parseName(value); err == nil && strings.HasPrefix(event.eventType, "$") {
+			if event.eventType, err = parseName(value); err == nil && strings.HasPrefix(event.eventType, "$") && !IsDefinition(event.eventType) {
 				err = fmt.Errorf("cannot record %s: types that start with $ belong to Orisun", event.eventType)
 			}
 			return err
+		}
+		if field == wholeKey {
+			whole, err := parser{newIDs: true}.parse(value)
+			if err != nil {
+				return fmt.Errorf("%s: %w", wholeKey, err)
+			}
+			event.whole = &whole
+			return nil
 		}
 		if err := validateField(field); err != nil {
 			return err
@@ -519,8 +578,14 @@ func parseRecording(raw string) (event recording, err error) {
 		event.fields = append(event.fields, assignment{field: field, value: parsed})
 		return nil
 	})
-	if err == nil && event.eventType == "" {
+	switch {
+	case err != nil:
+	case event.eventType == "":
 		err = fmt.Errorf("%s is required", eventTypeKey)
+	case event.whole != nil && !IsDefinition(event.eventType):
+		err = fmt.Errorf("%s is only for definitions, such as %s; name each field of %s", wholeKey, DefinedEventType, event.eventType)
+	case event.whole != nil && len(event.fields) > 0:
+		err = fmt.Errorf("%s gives all fields, so there cannot be others", wholeKey)
 	}
 	return event, err
 }

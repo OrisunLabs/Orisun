@@ -37,7 +37,9 @@ type Request struct {
 type Fact struct {
 	EventType string
 	Data      string
-	rule      *Rule
+	// Change is set for definitions.
+	Change *Change
+	rule   *Rule
 }
 
 // Answer applies the active rules to a save. It returns the facts to store
@@ -74,6 +76,11 @@ func (s *Set) Answer(requests []Request, dateCreated string, find Find) ([][]Fac
 				return nil, err
 			}
 		}
+		for _, fact := range answers[i] {
+			if fact.Change != nil {
+				changes = append(changes, *fact.Change)
+			}
+		}
 		save.add(request, answers[i])
 	}
 	if len(changes) > 0 {
@@ -90,6 +97,25 @@ func (s *Set) Answer(requests []Request, dateCreated string, find Find) ([][]Fac
 		}
 	}
 	return answers, nil
+}
+
+// Changes lists the definitions of an accepted save in log order. The save takes
+// the positions from first to last.
+func Changes(requests []Request, facts [][]Fact, first, last int64) (changes []Change) {
+	position := first
+	next := func(change *Change) {
+		if change != nil {
+			changes = append(changes, change.At(orisun.Position{CommitPosition: last, PreparePosition: position}))
+		}
+		position++
+	}
+	for i := range requests {
+		next(requests[i].Change)
+		for _, fact := range facts[i] {
+			next(fact.Change)
+		}
+	}
+	return changes
 }
 
 // CheckSender returns an error for a type that only rules may record. Answer
@@ -311,7 +337,15 @@ func (r *Rule) run(s *scope, find finder) (run, error) {
 		if err != nil {
 			return run{}, r.violation(requirement, fmt.Sprintf("cannot record %s: %v", r.record[i].eventType, err))
 		}
-		result.facts = append(result.facts, Fact{EventType: r.record[i].eventType, Data: data, rule: r})
+		fact := Fact{EventType: r.record[i].eventType, Data: data, rule: r}
+		if IsDefinition(fact.EventType) {
+			change, err := ParseChange(fact.EventType, data)
+			if err != nil {
+				return run{}, r.violation("", fmt.Sprintf("cannot record %s: %v", fact.EventType, err))
+			}
+			fact.Change = &change
+		}
+		result.facts = append(result.facts, fact)
 	}
 	return result, nil
 }
@@ -330,6 +364,10 @@ func (r *Rule) lookUp(s *scope, i int, criteria []criterion, find finder) (err e
 // data works out a fact and holds it against its type. If the type declares a
 // field optional, a missing value leaves the field out.
 func (r *recording) data(s *scope) (_, requirement string, err error) {
+	if r.whole != nil {
+		data, err := r.wholeData(s)
+		return data, "", err
+	}
 	typed := s.work.types[r.eventType]
 	var data strings.Builder
 	data.WriteByte('{')
@@ -369,6 +407,21 @@ func (r *recording) data(s *scope) (_, requirement string, err error) {
 		}
 	}
 	return data.String(), "", nil
+}
+
+func (r *recording) wholeData(s *scope) (string, error) {
+	v, err := r.whole.present(s)
+	if err != nil {
+		return "", err
+	}
+	var data strings.Builder
+	if err := write(&data, v, s.work, 0); err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(data.String(), "{") {
+		return "", errors.New(wholeKey + " must give an object")
+	}
+	return data.String(), eventdata.ValidateObject(data.String())
 }
 
 // checkConflicts refuses facts whose order would matter. Every run started from

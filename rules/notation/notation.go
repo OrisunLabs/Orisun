@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/OrisunLabs/Orisun/internal/eventdata"
 	"github.com/goccy/go-json"
@@ -25,6 +26,7 @@ type Definition struct {
 
 const (
 	eventTypeKey = "__eventType"
+	wholeKey     = "$fields"
 	atMost       = "$at_most"
 	atLeast      = "$at_least"
 )
@@ -169,7 +171,16 @@ func readJSON(raw string) (node, error) {
 }
 
 func isNameStart(r rune) bool { return r == '_' || unicode.IsLetter(r) }
-func isNamePart(r rune) bool  { return isNameStart(r) || unicode.IsDigit(r) }
+
+// isSystemName reports whether text starts with the name of an event type of
+// Orisun.
+func isSystemName(rest string) bool {
+	name, system := strings.CutPrefix(rest, "$")
+	r, _ := utf8.DecodeRuneInString(name)
+	return system && isNameStart(r)
+}
+
+func isNamePart(r rune) bool { return isNameStart(r) || unicode.IsDigit(r) }
 
 // isPlain reports whether a name needs no backticks.
 func isPlain(name string) bool {
@@ -182,8 +193,9 @@ func isPlain(name string) bool {
 }
 
 // isPlainTitle is isPlain for the names of rules, functions, and event types,
-// which can also have hyphens between their parts.
+// which can also have hyphens between their parts. Those of Orisun start with $.
 func isPlainTitle(name string) bool {
+	name = strings.TrimPrefix(name, "$")
 	for i, part := range strings.Split(name, "-") {
 		if i == 0 && !isPlain(part) || i > 0 && !isPlain("_"+part) || part == "" {
 			return false

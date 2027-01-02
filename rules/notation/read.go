@@ -282,7 +282,12 @@ func (r *reader) rule() (data node) {
 			name, condition := r.requirement()
 			parts.add(r, "require", name, condition)
 		case r.takeWord("record"):
-			parts.appendTo("record", r.event())
+			parts.appendTo("record", r.recorded())
+		case r.takeWord("takes_over"):
+			parts.appendTo("takes_over", text(r.title()))
+			for r.takeSymbol(",") {
+				parts.appendTo("takes_over", text(r.title()))
+			}
 		default:
 			r.endDefinition("rule", "require")
 			parts.moveTo(&data, ruleParts)
@@ -291,12 +296,20 @@ func (r *reader) rule() (data node) {
 	}
 }
 
+// recorded reads a fact. Only a definition can get all its fields at once.
+func (r *reader) recorded() (event node) {
+	if !r.following().is("=") {
+		return r.event()
+	}
+	event.set(eventTypeKey, text(r.title()))
+	r.expect("=")
+	event.set(wholeKey, r.expression())
+	return event
+}
+
 // event reads a type and its fields.
 func (r *reader) event() (event node) {
-	event.set(eventTypeKey, text(r.title()))
-	fields := r.braced()
-	event.names, event.items = append(event.names, fields.names...), append(event.items, fields.items...)
-	return event
+	return r.sent(nil)
 }
 
 func (r *reader) braced() node {
@@ -316,7 +329,7 @@ func (r *reader) requirement() (name string, condition node) {
 }
 
 // ruleParts are in the order in which a rule reads best.
-var ruleParts = []string{"id", "each", "find", "let", "when", "require", "record"}
+var ruleParts = []string{"id", "each", "find", "let", "when", "require", "record", "takes_over"}
 
 // lookup reads "last A or B where field == value and ...", once or more.
 func (r *reader) lookup() node {

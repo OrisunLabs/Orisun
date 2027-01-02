@@ -580,7 +580,8 @@ if err != nil {
   The list is filled even if `ctx` ends before the rows are built.
 
 `PreviewReaction` shows what a proposed [reaction](../concepts/reactions) would save now.
-It saves nothing. The view that the reaction follows must be defined:
+It saves nothing. The view that the reaction follows must be defined. If the reaction saves to
+another boundary, that one must be active, with rules that can answer the request:
 
 ```go
 preview, err := store.PreviewReaction(ctx, "bank", reactionDefinition, 10)

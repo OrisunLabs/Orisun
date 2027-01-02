@@ -15,10 +15,11 @@ import (
 type Previewer struct {
 	storage Storage
 	events  orisun.EventsRetriever
+	active  Active
 }
 
-func NewPreviewer(storage Storage, events orisun.EventsRetriever) *Previewer {
-	return &Previewer{storage: storage, events: events}
+func NewPreviewer(storage Storage, events orisun.EventsRetriever, active Active) *Previewer {
+	return &Previewer{storage: storage, events: events, active: active}
 }
 
 // ViewPreview is what a proposed view makes of the log.
@@ -62,6 +63,15 @@ type PreviewedRequest struct {
 // propose returns the definitions of a boundary with one more, and an
 // observation of those that exist.
 func (p *Previewer) propose(ctx context.Context, boundary, eventType, data string) (*rules.Set, *orisun.ConsistencyObservation, error) {
+	existing, observed, err := p.defined(ctx, boundary)
+	if err != nil {
+		return nil, nil, err
+	}
+	proposed, err := existing.Propose(eventType, data)
+	return proposed, observed, err
+}
+
+func (p *Previewer) defined(ctx context.Context, boundary string) (*rules.Set, *orisun.ConsistencyObservation, error) {
 	observed := &orisun.ConsistencyObservation{Query: ofTypes(rules.DefinitionEventTypes())}
 	last := orisun.NotExistsPosition()
 	var changes []rules.Change
@@ -75,8 +85,7 @@ func (p *Previewer) propose(ctx context.Context, boundary, eventType, data strin
 		return nil, nil, failure(ctx, err)
 	}
 	observed.Position = &last
-	proposed, err := (*rules.Set)(nil).With(changes...).Propose(eventType, data)
-	return proposed, observed, err
+	return (*rules.Set)(nil).With(changes...), observed, nil
 }
 
 func failure(ctx context.Context, err error) error {
@@ -195,6 +204,18 @@ func (p *Previewer) Reaction(ctx context.Context, boundary, definition string, l
 		return preview, statuscode.New(statuscode.InvalidArgument, err.Error())
 	}
 	reaction := proposed.Reaction(parsed.Name())
+	if to := reaction.To(); to != "" {
+		if err := p.active(to); err != nil {
+			return preview, err
+		}
+		receiver, _, err := p.defined(ctx, to)
+		if err != nil {
+			return preview, err
+		}
+		if err := receiver.Accepts(reaction); err != nil {
+			return preview, statuscode.Errorf(statuscode.FailedPrecondition, "boundary %q cannot answer: %v", to, err)
+		}
+	}
 	now, err := p.storage.Now(ctx)
 	if err != nil {
 		return preview, failure(ctx, err)
@@ -216,6 +237,9 @@ func (p *Previewer) Reaction(ctx context.Context, boundary, definition string, l
 				shown.Problem = "the row is never due, because its field is neither a date nor a moment"
 			} else {
 				request, err := reaction.Request(proposed, row.Data)
+				if err == nil && reaction.To() != "" {
+					_, err = reaction.Then(proposed, row.Data)
+				}
 				if shown.EventType, shown.Data = request.EventType, request.Data; err != nil {
 					shown.Problem = err.Error()
 				}

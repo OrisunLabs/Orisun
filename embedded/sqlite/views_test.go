@@ -32,6 +32,12 @@ func startWithBoundary(t *testing.T, cfg c.AppConfig, boundary string, options .
 	store, err := Start(t.Context(), cfg, testLogger{}, options...)
 	require.NoError(t, err)
 	t.Cleanup(store.Close)
+	openBoundary(t, store, boundary)
+	return store
+}
+
+func openBoundary(t *testing.T, store *Store, boundary string) {
+	t.Helper()
 	if _, err := store.GetBoundary(t.Context(), boundary); err != nil {
 		_, err = store.CreateBoundary(t.Context(), boundarymodel.Definition{
 			Name: boundary, Description: "Views", Placement: boundarymodel.Placement{Backend: "sqlite", Namespace: boundary},
@@ -39,7 +45,6 @@ func startWithBoundary(t *testing.T, cfg c.AppConfig, boundary string, options .
 		require.NoError(t, err)
 	}
 	require.Eventually(t, func() bool { return store.RequireBoundaryActive(boundary) == nil }, 15*time.Second, 10*time.Millisecond)
-	return store
 }
 
 func TestViews(t *testing.T) {

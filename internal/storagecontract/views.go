@@ -241,7 +241,7 @@ func Views(t *testing.T, store *orisun.OrisunServer, boundary string) {
 
 func eventsOf(t *testing.T, store *orisun.OrisunServer, boundary, eventType string) []orisun.ReadEvent {
 	t.Helper()
-	batch, err := store.GetEvents(t.Context(), &orisun.GetEventsRequest{Boundary: boundary, Count: 100, Direction: orisun.Direction_ASC,
+	batch, err := store.GetEvents(t.Context(), &orisun.GetEventsRequest{Boundary: boundary, Count: 10000, Direction: orisun.Direction_ASC,
 		Query: &orisun.Query{Criteria: []*orisun.Criterion{{Tags: []*orisun.Tag{{Key: orisun.EventTypeKey, Value: eventType}}}}}})
 	require.NoError(t, err)
 	return batch

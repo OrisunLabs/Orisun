@@ -141,6 +141,18 @@ func TestRulesWithinOneFlush(t *testing.T) {
 	h.accept(registered("bob"))
 }
 
+func TestApprovedRuleWithinOneFlush(t *testing.T) {
+	h := newRuleHarness(t)
+	saves, refused := storagecontract.ApprovalFlush()
+	errs, err := h.flush(saves...)
+	require.NoError(t, err)
+	for i := range saves {
+		require.Equal(t, refused[i], errs[i] != nil, "save %d: %v", i, errs[i])
+	}
+	h.pool.activeRules = nil // the state of a newly opened boundary
+	require.Error(t, h.save(saves[0][0]))
+}
+
 func TestRulesSurviveRestartAndReplacement(t *testing.T) {
 	h := newRuleHarness(t)
 	h.accept(defineRule(usernameRule))
@@ -377,7 +389,7 @@ func TestSystemEventsWithinSave(t *testing.T) {
 func TestApplications(t *testing.T) {
 	for seed := range int64(4) {
 		for name, application := range map[string]func(*testing.T, eventstore.EventsSaver, eventstore.EventsRetriever, string, int64){
-			"ledger": storagecontract.Ledger, "loans": storagecontract.LoanRepayments, "debts": storagecontract.Debts,
+			"ledger": storagecontract.Ledger, "loans": storagecontract.LoanRepayments, "debts": storagecontract.Debts, "approvals": storagecontract.Approvals,
 		} {
 			t.Run(fmt.Sprintf("%s/%d", name, seed), func(t *testing.T) {
 				h := newRuleHarness(t)

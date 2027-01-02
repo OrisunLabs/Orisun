@@ -102,8 +102,18 @@ func printRule(out *strings.Builder, data *node) {
 			}
 		case "record":
 			for _, fact := range value.items {
-				printEvent(out, "record", fact)
+				if whole := fact.member(wholeKey); whole != nil {
+					printPart(out, 1, "record "+quoteTitle(fact.member(eventTypeKey).string())+" =", whole)
+				} else {
+					printEvent(out, "record", fact)
+				}
 			}
+		case "takes_over":
+			var types []string
+			for _, eventType := range value.items {
+				types = append(types, quoteTitle(eventType.string()))
+			}
+			out.WriteString(newLine(1) + "takes_over " + strings.Join(types, ", "))
 		default:
 			printDecision(out, 1, name, value)
 		}
@@ -111,14 +121,16 @@ func printRule(out *strings.Builder, data *node) {
 	out.WriteByte('\n')
 }
 
-func printEvent(out *strings.Builder, word string, fact node) {
+func printEvent(out *strings.Builder, word string, fact node) { printSent(out, word, fact, "") }
+
+func printSent(out *strings.Builder, word string, fact node, to string) {
 	fields := node{kind: '{'}
 	for i, name := range fact.names {
 		if name != eventTypeKey {
 			fields.set(name, fact.items[i])
 		}
 	}
-	out.WriteString(newLine(1) + word + " " + quoteTitle(fact.member(eventTypeKey).string()) + " ")
+	out.WriteString(newLine(1) + word + " " + quoteTitle(fact.member(eventTypeKey).string()) + to + " ")
 	if len(fields.items) == 0 {
 		out.WriteString("{}")
 		return

@@ -87,7 +87,10 @@ func Reactions(t *testing.T, store *orisun.OrisunServer, previews ReactionStore,
 	}
 	stays := func(want string, get func() string) {
 		t.Helper()
-		require.Never(t, func() bool { return get() != want }, 1500*time.Millisecond, 50*time.Millisecond)
+		for range 30 {
+			require.Equal(t, want, get())
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 
 	clock.Set("2026-01-15T12:00:00Z")

@@ -153,7 +153,7 @@ func Run(ctx context.Context, config c.AppConfig, AppLogger l.Logger, initialize
 	indexControllers := indexing.StartControllers(ctx, backend.SaveEvents, backend.GetEvents, backend.Indexes, backend.LockProvider, eventStore.SubscribeToAllEvents, AppLogger)
 	defer indexControllers.Stop()
 	indexControllers.StartBoundary(config.Admin.Boundary)
-	viewControllers := views.StartControllers(ctx, backend.Views, backend.SaveEvents, backend.GetEvents, backend.LockProvider, eventStore.SubscribeToAllEvents, AppLogger)
+	viewControllers := views.StartControllers(ctx, backend.Views, backend.SaveEvents, backend.GetEvents, backend.LockProvider, eventStore.SubscribeToAllEvents, eventStore.RequireBoundaryActive, AppLogger)
 	defer viewControllers.Stop()
 	viewControllers.StartBoundary(config.Admin.Boundary)
 	eventStore.SetViewReader(views.NewReader(backend.Views, backend.GetEvents).Query)

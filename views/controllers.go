@@ -22,6 +22,9 @@ const maxBatch = 500
 // Subscribe follows a boundary's events until the context ends.
 type Subscribe func(context.Context, coreeventstore.SubscribeRequest, coreeventstore.EventHandler) error
 
+// Active returns an error unless a boundary can be used.
+type Active func(boundary string) error
+
 // Controllers keeps the views of every boundary up to date. Each boundary has
 // at most one active controller in the cluster, chosen by a lease.
 type Controllers struct {
@@ -30,6 +33,7 @@ type Controllers struct {
 	events    orisun.EventsRetriever
 	locks     orisun.LockProvider
 	subscribe Subscribe
+	active    Active
 	logger    logging.Logger
 
 	ctx     context.Context
@@ -47,9 +51,10 @@ func StartControllers(
 	events orisun.EventsRetriever,
 	locks orisun.LockProvider,
 	subscribe Subscribe,
+	active Active,
 	logger logging.Logger,
 ) *Controllers {
-	c := &Controllers{storage: storage, saver: saver, events: events, locks: locks, subscribe: subscribe, logger: logger, started: make(map[string]bool)}
+	c := &Controllers{storage: storage, saver: saver, events: events, locks: locks, subscribe: subscribe, active: active, logger: logger, started: make(map[string]bool)}
 	c.ctx, c.cancel = context.WithCancel(ctx)
 	return c
 }
@@ -198,18 +203,8 @@ func (c *Controllers) control(ctx context.Context, boundary string) error {
 	for _, reaction := range active.Reactions() {
 		startReaction(reaction)
 	}
-	if through.PreparePosition < 0 {
-		through = orisun.FirstPosition()
-	}
-	after := coreeventstore.Position(through)
-	query := coreeventstore.Query{}
-	for _, eventType := range rules.DefinitionEventTypes() {
-		query.Criteria = append(query.Criteria, coreeventstore.Criterion{Tags: []coreeventstore.Tag{{Key: orisun.EventTypeKey, Value: eventType}}})
-	}
-	err = c.subscribe(ctx, coreeventstore.SubscribeRequest{
-		Boundary: boundary, SubscriberName: "orisun/view-controller-" + uuid.NewString(), AfterPosition: &after, Query: query,
-	}, func(ctx context.Context, event coreeventstore.ReadEvent) error {
-		change, err := read(orisun.ReadEvent{EventType: event.EventType, Data: event.Data, CommitPosition: event.Position.CommitPosition, PreparePosition: event.Position.PreparePosition})
+	return c.definitionsAfter(ctx, boundary, through, func(ctx context.Context, event orisun.ReadEvent) error {
+		change, err := read(event)
 		if err != nil {
 			return err
 		}
@@ -229,6 +224,24 @@ func (c *Controllers) control(ctx context.Context, boundary string) error {
 			reactors.update(active)
 		}
 		return nil
+	})
+}
+
+// definitionsAfter follows the definitions of a boundary. It always returns an
+// error.
+func (c *Controllers) definitionsAfter(ctx context.Context, boundary string, through orisun.Position, visit func(context.Context, orisun.ReadEvent) error) error {
+	if through.PreparePosition < 0 {
+		through = orisun.FirstPosition()
+	}
+	after := coreeventstore.Position(through)
+	query := coreeventstore.Query{}
+	for _, eventType := range rules.DefinitionEventTypes() {
+		query.Criteria = append(query.Criteria, coreeventstore.Criterion{Tags: []coreeventstore.Tag{{Key: orisun.EventTypeKey, Value: eventType}}})
+	}
+	err := c.subscribe(ctx, coreeventstore.SubscribeRequest{
+		Boundary: boundary, SubscriberName: "orisun/view-controller-" + uuid.NewString(), AfterPosition: &after, Query: query,
+	}, func(ctx context.Context, event coreeventstore.ReadEvent) error {
+		return visit(ctx, orisun.ReadEvent{EventType: event.EventType, Data: event.Data, CommitPosition: event.Position.CommitPosition, PreparePosition: event.Position.PreparePosition})
 	})
 	if err == nil {
 		err = errors.New("the subscription ended")

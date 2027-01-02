@@ -62,6 +62,8 @@ order:
 | `when condition` | `when` |
 | `require "what must be true": condition` | One requirement |
 | `record EventType { field: expression }` | One fact |
+| `record $RuleDefined = expression` | A definition, with all its fields from one object |
+| `takes_over $RuleDefined, $RuleRetired` | `takes_over` |
 
 A lookup names event types, then what must match. `any` stands for every type, and
 another `or last` adds a criterion:
@@ -147,6 +149,18 @@ reaction charge-fees for fees-to-charge
 
 `due` is followed by a field of the row. Leave out `in` for UTC, and the whole line if every
 row is due at once.
+
+To save to another boundary, name it after `to`, and say what to save here `then`:
+
+```text
+reaction send-postings for to-send
+  save PostJournal to ledger {
+    journal: row.posting
+  }
+  then PostingSent {
+    posting: row.posting
+  }
+```
 
 ## Expressions
 

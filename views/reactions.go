@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +38,8 @@ type reactor struct {
 	reader   *Reader
 	boundary string
 	reaction *rules.Reaction
+	receiver *receiver // nil if the requests stay in the boundary
+	follow   func(context.Context)
 	logger   logging.Logger
 
 	active atomic.Pointer[rules.Set]
@@ -55,6 +56,7 @@ type reactor struct {
 // attempt is what happened to the request of a row.
 type attempt struct {
 	request string // or why there is none
+	sent    bool   // another boundary has the request
 	saved   bool
 	delay   time.Duration
 	retryAt time.Time
@@ -66,6 +68,17 @@ func newReactor(c *Controllers, boundary string, reaction *rules.Reaction, activ
 		wake: make(chan struct{}, 1), attempts: make(map[string]*attempt), saved: orisun.NotExistsPosition(),
 	}
 	r.active.Store(active)
+	if to := reaction.To(); to != "" {
+		r.receiver = &receiver{boundary: to, reaction: reaction, since: time.Now()}
+		r.follow = func(ctx context.Context) {
+			c.retry(ctx, fmt.Sprintf("Reaction %q of %s to %s", reaction.Name(), boundary, to), func(ctx context.Context) error {
+				return r.receiver.follow(ctx, c, func() {
+					r.again.Store(true)
+					r.awake()
+				})
+			})
+		}
+	}
 	return r
 }
 
@@ -119,6 +132,18 @@ func (r *reactor) awake() {
 
 // run works until the context ends or the database cannot be used.
 func (r *reactor) run(ctx context.Context) error {
+	if r.follow != nil {
+		ctx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.follow(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+	}
 	if r.reported == nil {
 		if err := r.readReports(ctx); err != nil {
 			return err
@@ -239,6 +264,11 @@ func (r *reactor) nextDue(ctx context.Context, now time.Time) (time.Time, error)
 // pass goes through all rows that are due once. It returns nil if it saved
 // something, because the next pass then has to see what came of it.
 func (r *reactor) pass(ctx context.Context) (*pause, error) {
+	if r.receiver != nil {
+		if _, ready, _ := r.receiver.ready(); !ready {
+			return &pause{retryAt: time.Now().Add(time.Second)}, nil
+		}
+	}
 	if r.again.Swap(false) {
 		for _, a := range r.attempts {
 			a.retryAt, a.delay = time.Time{}, 0
@@ -292,12 +322,24 @@ func (r *reactor) work(ctx context.Context, now time.Time, rows []StoredRow, see
 		key     string
 		attempt *attempt
 		request rules.Request
+		then    rules.Request
 		refused error
-		failed  error
-		at      orisun.Position
+		// by is the request that was refused, if not the first.
+		by     rules.Request
+		failed error
+		at     orisun.Position
 	}
 	var jobs []*job
 	active := r.active.Load()
+	var accepts orisun.ConsistencyCheck
+	var unable error
+	if r.receiver != nil {
+		if accepts, _, unable = r.receiver.ready(); unable == nil && len(rows) > 0 {
+			if err := r.standing(ctx); err != nil {
+				return false, err
+			}
+		}
+	}
 	for _, row := range rows {
 		key := row.At[len(row.At)-1]
 		if at, ok := r.reaction.DueAt(row.Data); !ok || at.After(now) {
@@ -305,7 +347,11 @@ func (r *reactor) work(ctx context.Context, now time.Time, rows []StoredRow, see
 		}
 		seen[key] = true
 		request, err := r.reaction.Request(active, row.Data)
-		identity := request.Data
+		var then rules.Request
+		if err == nil && r.receiver != nil {
+			then, err = r.reaction.Then(active, row.Data)
+		}
+		identity := request.Data + then.Data
 		if err != nil {
 			identity = err.Error()
 		}
@@ -319,9 +365,16 @@ func (r *reactor) work(ctx context.Context, now time.Time, rows []StoredRow, see
 			continue
 		}
 		if a.saved {
-			err = fmt.Errorf("%s was saved, but the row still asks for the same request; a fact has to change the row", request.EventType)
+			last := request
+			if r.receiver != nil {
+				last = then
+			}
+			err = fmt.Errorf("%s was saved, but the row still asks for the same request; a fact has to change the row", last.EventType)
 		}
-		jobs = append(jobs, &job{key: key, attempt: a, request: request, refused: err})
+		if err == nil && !a.sent {
+			err = unable
+		}
+		jobs = append(jobs, &job{key: key, attempt: a, request: request, then: then, by: request, refused: err})
 	}
 
 	var saves sync.WaitGroup
@@ -333,7 +386,18 @@ func (r *reactor) work(ctx context.Context, now time.Time, rows []StoredRow, see
 		slots <- struct{}{}
 		saves.Go(func() {
 			defer func() { <-slots }()
-			j.at, j.failed = r.save(ctx, orisun.PreparedEvent{EventType: j.request.EventType, DataJSON: j.request.Data, MetadataJSON: r.metadata()})
+			last := j.request
+			if r.receiver != nil {
+				if !j.attempt.sent {
+					_, j.failed = savePrepared(ctx, r.saver, r.receiver.boundary, r.event(j.request), accepts)
+					j.attempt.sent = j.failed == nil
+				}
+				last = j.then
+			}
+			if j.failed == nil {
+				j.by = last
+				j.at, j.failed = r.save(ctx, r.event(last))
+			}
 			if code := statuscode.CodeOf(j.failed); j.failed != nil && (code == statuscode.FailedPrecondition || code == statuscode.InvalidArgument) {
 				j.refused, j.failed = j.failed, nil
 			}
@@ -351,7 +415,7 @@ func (r *reactor) work(ctx context.Context, now time.Time, rows []StoredRow, see
 			j.attempt.delay = min(max(2*j.attempt.delay, firstRetry), lastRetry)
 			j.attempt.retryAt = time.Now().Add(j.attempt.delay)
 			until.retry(j.attempt.retryAt)
-			if err := r.report(ctx, j.key, j.attempt.request, j.request, j.refused); err != nil {
+			if err := r.report(ctx, j.key, j.by, j.refused); err != nil {
 				failed = err
 			}
 		default:
@@ -374,23 +438,26 @@ func (p *pause) retry(at time.Time) {
 // this server learns of it. Only a reaction that is defined can rely on the rule
 // that recognizes its requests.
 func (r *reactor) save(ctx context.Context, event orisun.PreparedEvent) (orisun.Position, error) {
+	return savePrepared(ctx, r.saver, r.boundary, event, r.unchanged())
+}
+
+func (r *reactor) unchanged() orisun.ConsistencyCheck {
 	name := orisun.ReadTag{Key: "reaction", Value: r.reaction.Name()}
-	unchanged := orisun.ConsistencyCheck{Position: r.reaction.Position(), Criteria: []orisun.ReadCriterion{
+	return orisun.ConsistencyCheck{Position: r.reaction.Position(), Criteria: []orisun.ReadCriterion{
 		{Tags: []orisun.ReadTag{{Key: orisun.EventTypeKey, Value: orisun.ReactionDefinedEventType}, name}},
 		{Tags: []orisun.ReadTag{{Key: orisun.EventTypeKey, Value: orisun.ReactionRetiredEventType}, name}},
 	}}
-	commit, prepare, err := r.saver.SavePrepared(ctx, orisun.PreparedEventBatch{event}, r.boundary, []orisun.ConsistencyCheck{unchanged})
-	if err != nil {
-		return orisun.Position{}, err
-	}
-	at, err := strconv.ParseInt(commit, 10, 64)
-	return orisun.Position{CommitPosition: at, PreparePosition: prepare}, err
 }
 
-// metadata tells where a request came from. Its facts carry the same.
-func (r *reactor) metadata() string {
-	encoded, _ := json.Marshal(map[string]string{"reaction": r.reaction.Name()}) // text always encodes
-	return string(encoded)
+// event tells in its metadata where the request came from. Its facts carry the
+// same.
+func (r *reactor) event(request rules.Request) orisun.PreparedEvent {
+	from := map[string]string{"reaction": r.reaction.Name()}
+	if r.receiver != nil {
+		from["boundary"] = r.boundary
+	}
+	encoded, _ := json.Marshal(from) // text always encodes
+	return orisun.PreparedEvent{EventType: request.EventType, DataJSON: request.Data, MetadataJSON: string(encoded)}
 }
 
 // blocked is the data of $ReactionBlocked.
@@ -404,8 +471,11 @@ type blocked struct {
 }
 
 // report saves that a row is blocked, once for each request.
-func (r *reactor) report(ctx context.Context, key, identity string, request rules.Request, reason error) error {
-	identity = sameJSON(identity)
+func (r *reactor) report(ctx context.Context, key string, request rules.Request, reason error) error {
+	identity := sameJSON(request.Data)
+	if request.Data == "" {
+		identity = reason.Error()
+	}
 	if r.reported[key] == identity {
 		return nil
 	}

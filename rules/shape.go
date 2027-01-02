@@ -312,6 +312,10 @@ func (s shape) excludes(text string) bool {
 func (c *shapes) checkFact(fact *recording) error {
 	defined := c.types[fact.eventType]
 	given := make(map[string]bool)
+	if fact.whole != nil {
+		_, err := c.infer(fact.whole, nil)
+		return err
+	}
 	for i := range fact.fields {
 		a := &fact.fields[i]
 		given[a.field] = true

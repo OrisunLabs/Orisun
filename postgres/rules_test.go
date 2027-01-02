@@ -81,6 +81,24 @@ func TestPostgresRulesWithinOneFlush(t *testing.T) {
 	}
 }
 
+func TestPostgresApprovedRuleWithinOneFlush(t *testing.T) {
+	nodes := newRuleNodes(t, 2)
+	saves, refused := storagecontract.ApprovalFlush()
+	for i, err := range flushSaves(t, nodes[0], saves...) {
+		require.Equal(t, refused[i], err != nil, "save %d: %v", i, err)
+	}
+	for _, node := range nodes {
+		require.ErrorContains(t, node.saveRuleTest(t, saves[0][0]), "callers cannot save this type")
+	}
+	// A definition that a rule records reaches the other nodes as well.
+	require.NoError(t, nodes[0].saveRuleTest(t, storagecontract.ProposeChange("c3", "ada", "define", storagecontract.LimitRule(3))))
+	require.NoError(t, nodes[1].saveRuleTest(t, storagecontract.Payment(4)))
+	require.NoError(t, nodes[0].saveRuleTest(t, storagecontract.ApproveChange("c3", "bob")))
+	for _, node := range nodes {
+		require.ErrorContains(t, node.saveRuleTest(t, storagecontract.Payment(4)), "within the limit")
+	}
+}
+
 // memoryLog is an independent model of the boundary: a plain list of events
 // searched backwards, with no plans, arrays, or batches.
 type memoryLog []struct {
@@ -351,22 +369,22 @@ func TestPostgresRulesHoldAcrossRacingNodes(t *testing.T) {
 	require.Positive(t, violations)
 }
 
-// A rule change ends its transaction, so a later failure in the same flush must
-// not report the committed part as failed, nor the failed part as committed.
+// A definition shares the transaction of its flush, so a later failure undoes it
+// too, and the saver must not go on as if it were in force.
 func TestPostgresFlushFailureAfterRuleChange(t *testing.T) {
 	db, saver, _ := newExecutionTest(t)
 	_, err := db.Exec(`CREATE FUNCTION public.reject_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type = 'Fail' THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$;
 		CREATE TRIGGER reject_event BEFORE INSERT ON public.test_boundary_orisun_es_event FOR EACH ROW EXECUTE FUNCTION public.reject_event()`)
 	require.NoError(t, err)
-	errs := flushSaves(t, saver,
-		orisun.PreparedEventBatch{ruleTestEvent(rules.DefinedEventType, usernameRule)},
-		orisun.PreparedEventBatch{registered("ada")},
-		orisun.PreparedEventBatch{ruleTestEvent("Fail", `{}`)},
-	)
-	require.NoError(t, errs[0])
-	require.ErrorContains(t, errs[1], "injected")
-	require.ErrorContains(t, errs[2], "injected")
+	_, err = saver.executeTestBatch(t.Context(), "test_boundary", []*postgresTestRequest{
+		{ctx: t.Context(), events: orisun.PreparedEventBatch{ruleTestEvent(rules.DefinedEventType, usernameRule)}},
+		{ctx: t.Context(), events: orisun.PreparedEventBatch{registered("ada")}},
+		{ctx: t.Context(), events: orisun.PreparedEventBatch{ruleTestEvent("Fail", `{}`)}},
+	})
+	require.ErrorContains(t, err, "injected")
 	require.NoError(t, saver.saveRuleTest(t, registered("ada")))
+	require.NoError(t, saver.saveRuleTest(t, registered("ada")))
+	require.NoError(t, saver.saveRuleTest(t, ruleTestEvent(rules.DefinedEventType, usernameRule)))
 	requireViolation(t, saver.saveRuleTest(t, registered("ada")))
 }
 

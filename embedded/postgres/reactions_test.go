@@ -39,7 +39,7 @@ func TestReactions(t *testing.T) {
 		require.Eventually(t, func() bool { return store.RequireBoundaryActive(boundary) == nil }, 15*time.Second, 10*time.Millisecond)
 	}
 	store := start()
-	for _, boundary := range []string{"contract", "fees"} {
+	for _, boundary := range []string{"contract", "fees", "bank", "ledger", "payments", "books"} {
 		_, err := store.CreateBoundary(t.Context(), boundarymodel.Definition{
 			Name: boundary, Description: "Fees", Placement: boundarymodel.Placement{Backend: "postgres", Namespace: "fees"},
 		})
@@ -47,6 +47,8 @@ func TestReactions(t *testing.T) {
 		active(store, boundary)
 	}
 	t.Run("contract", func(t *testing.T) { storagecontract.Reactions(t, store.OrisunServer, store, "contract", clock) })
+
+	t.Run("messages", func(t *testing.T) { storagecontract.Messages(t, store.OrisunServer, store, "bank", "ledger") })
 
 	// The servers do not share a NATS, and so each believes that it holds the
 	// lease. That must not charge anybody twice either.
@@ -72,6 +74,31 @@ func TestReactions(t *testing.T) {
 		t.Logf("%d stops", stops)
 		time.Sleep(time.Second) // for charges that must not happen
 		storagecontract.RequireEveryFeeOnce(t, store.OrisunServer, "fees", accounts, months)
+		other.Close(context.Background())
+	})
+	t.Run("messages while two servers stop at random", func(t *testing.T) {
+		const postings = 600
+		other := start()
+		active(other, "payments")
+		active(other, "books")
+		storagecontract.OpenMessages(t, store.OrisunServer, "payments", "books", postings)
+		stops := 0
+		for began := time.Now(); ; stops++ {
+			require.Less(t, time.Since(began), time.Minute)
+			time.Sleep(time.Duration(rand.IntN(700)) * time.Millisecond)
+			sent, err := storagecontract.CountMessages(t.Context(), store.OrisunServer, "payments", "books")
+			require.NoError(t, err)
+			if sent >= 2*postings {
+				break
+			}
+			other.Close(context.Background())
+			store, other = start(), store
+			active(store, "payments")
+			active(store, "books")
+		}
+		t.Logf("%d stops", stops)
+		time.Sleep(time.Second) // for messages that must not be sent
+		storagecontract.RequireEveryMessageOnce(t, store.OrisunServer, "payments", "books", postings)
 		other.Close(context.Background())
 	})
 	store.Close(context.Background())

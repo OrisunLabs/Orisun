@@ -149,7 +149,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 	}
 	indexControllers := indexing.StartControllers(runCtx, runtime.SaveEvents, runtime.GetEvents, runtime.Indexes, runtime.LockProvider, store.SubscribeToEvents, logger)
 	indexControllers.StartBoundary(config.Admin.Boundary)
-	viewControllers := views.StartControllers(runCtx, runtime.Views, runtime.SaveEvents, runtime.GetEvents, runtime.LockProvider, store.SubscribeToEvents, logger)
+	viewControllers := views.StartControllers(runCtx, runtime.Views, runtime.SaveEvents, runtime.GetEvents, runtime.LockProvider, store.SubscribeToEvents, store.RequireBoundaryActive, logger)
 	viewControllers.StartBoundary(config.Admin.Boundary)
 	store.SetViewReader(views.NewReader(runtime.Views, runtime.GetEvents).Query)
 	provisionBoundary := func(provisionCtx context.Context, definition boundarymodel.Definition) error {
@@ -234,7 +234,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		indexManager:     indexing.NewManager(runtime.SaveEvents, runtime.GetEvents, runtime.Indexes),
 		indexControllers: indexControllers,
 		viewControllers:  viewControllers,
-		previewer:        views.NewPreviewer(runtime.Views, runtime.GetEvents),
+		previewer:        views.NewPreviewer(runtime.Views, runtime.GetEvents, store.RequireBoundaryActive),
 		dryRunRule:       runtime.DryRunRule,
 		storageClosed:    runtime.Closed,
 		adminBoundary:    config.Admin.Boundary,

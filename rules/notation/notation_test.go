@@ -164,6 +164,8 @@ func TestReadRefuses(t *testing.T) {
 		`view v by a on A remove where a == event.a require "x": true`: `line 1: expected a part of the view, such as "on", not "require"`,
 		"view v by a\n on A set where b == event.b {}":                 `line 1: view "v": invalid view: on: A: rows: an index that starts with "b" is required, unless rows gives the whole key`,
 		`reaction r for v`:                                             `line 1: expected "due" or "save", not the end`,
+		`reaction r for v save A to b {}`:                              `line 1: expected "then", not the end`,
+		`reaction r for v save A {} then B {}`:                         `line 1: expected "rule", "function", "type", "view", or "reaction", not "then"`,
 		`reaction r for v due a in b save A {}`:                        `line 1: expected a time zone in quotes, not "b"`,
 		`reaction r for v save A {} save B {}`:                         `line 1: expected "rule", "function", "type", "view", or "reaction", not "save"`,
 		`reaction r for v save A {x: event.x}`:                         `line 1: reaction "r": invalid reaction: save: field "x": unknown name "event"; only "row" has a meaning here`,
@@ -275,6 +277,14 @@ reaction later for orders
   save Ship {
     order: row.order
   }
+
+reaction post for days
+  save Post to ledger {
+    id: row.id
+  }
+  then Sent {
+    id: row.id
+  }
 `
 	definitions, err := Read(source)
 	require.NoError(t, err)
@@ -282,6 +292,7 @@ reaction later for orders
 	require.JSONEq(t, `{"reaction":"charge-fees","for":"fees-to-charge","due":"due","time_zone":"Africa/Lagos",
 	  "save":{"__eventType":"ChargeFee","charge":{"$":"row.charge"},"period":{"$":"row.period"}}}`, definitions[0].Data)
 	require.JSONEq(t, `{"reaction":"now","for":"orders","save":{"__eventType":"Ship"}}`, definitions[1].Data)
+	require.JSONEq(t, `{"reaction":"post","for":"days","save":{"__eventType":"Post","id":{"$":"row.id"}},"to":"ledger","then":{"__eventType":"Sent","id":{"$":"row.id"}}}`, definitions[3].Data)
 	var printed []string
 	for _, definition := range definitions {
 		requireRoundTrip(t, definition)
@@ -541,10 +552,16 @@ func (g *generator) rule() Definition {
 	g.names = []string{"event", "line"} // so that lookups do not go in circles
 	find := "[" + strings.Join(g.some(criterion), ",") + "]"
 	g.names = append(g.names, "found", "if")
+	takes := ""
+	if g.Intn(2) == 0 {
+		takes = fmt.Sprintf(`,{"__eventType":"$RuleDefined","$fields":%s},{"__eventType":"$TypeRetired","type":%s}],"takes_over":["$RuleDefined","$TypeRetired"]}`, g.value(depth), g.value(depth))
+	} else {
+		takes = "]}"
+	}
 	use := `{"$equal":[{"$":"found.x"},{"$":"if"}]}`
 	data := fmt.Sprintf(`{"rule":%s,"on":%s,"id":"journal","each":{"line":{"in":"event.lines"}},"find":{"found":%s},
 	  "let":{"if":{"$new_id":"uuid"}},"when":%s,"require":{"uses \"all\"":%s,%s:%s},
-	  "record":[{"__eventType":%s,"id":{"$":"if"}},{"__eventType":"Z"},{"__eventType":"Z","then":%s,"x y":%s}]}`,
+	  "record":[{"__eventType":%s,"id":{"$":"if"}},{"__eventType":"Z"},{"__eventType":"Z","then":%s,"x y":%s}`+strings.ReplaceAll(takes, "%", "%%")+``,
 		quoted(g.name()), quoted("On "+g.name()), find, g.condition(depth), use, quoted(g.name()), g.condition(depth),
 		quoted("R"+g.name()), g.value(depth), g.value(depth))
 	return Definition{orisun.RuleDefinedEventType, data}
@@ -652,6 +669,9 @@ func (g *generator) view() Definition {
 func (g *generator) reaction() Definition {
 	g.names = []string{"row"}
 	due := g.pick(``, `"due":"due",`, `"due":"in.x y","time_zone":"Africa/Lagos",`)
+	if g.Intn(2) == 0 {
+		due += fmt.Sprintf(`"to":%s,"then":{"__eventType":%s,"x":%s},`, g.pick(`"ledger"`, `"to"`, `"b_2"`), quoted("T"+g.name()), g.value(2))
+	}
 	return Definition{orisun.ReactionDefinedEventType, fmt.Sprintf(`{"reaction":%s,"for":%s,%s"save":{"__eventType":%s,"id":%s,"save":%s}}`,
 		quoted(g.name()), quoted(g.name()), due, quoted("E"+g.name()), g.value(g.Intn(4)), g.value(1))}
 }
@@ -741,4 +761,16 @@ func dataOfRepayments(t *testing.T) []string {
 	content, err := os.ReadFile("../testdata/repayment_functions.jsonl")
 	require.NoError(t, err)
 	return strings.Split(strings.TrimSpace(string(content)), "\n")
+}
+
+func TestReadRuleThatRecordsDefinitions(t *testing.T) {
+	const source = "rule approve on Approve\n  find proposal = last Proposed where change == event.change\n  record $RuleDefined = proposal.definition\n  record $RuleRetired {\n    rule: proposal.old\n  }\n  takes_over $RuleDefined, $RuleRetired\n"
+	definitions, err := Read(source)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"rule":"approve","on":"Approve","find":{"proposal":[{"__eventType":"Proposed","change":{"$":"event.change"}}]},
+	  "record":[{"__eventType":"$RuleDefined","$fields":{"$":"proposal.definition"}},{"__eventType":"$RuleRetired","rule":{"$":"proposal.old"}}],
+	  "takes_over":["$RuleDefined","$RuleRetired"]}`, definitions[0].Data)
+	text, err := Print(definitions[0])
+	require.NoError(t, err)
+	require.Equal(t, source, text)
 }

@@ -39,8 +39,7 @@ func insertEventRequestsArgs(payloads []postgresBatchPayload, plan postgresFlush
 // callers. PostgreSQL owns the writer lock and atomic commit, and CCC matching
 // for requests that no rule applies to.
 //
-// A batch takes one transaction unless it changes rules, or PostgreSQL refuses
-// to store the data of a request. No check made beforehand can find every such
+// A batch takes one transaction unless PostgreSQL refuses to store the data of a request. No check made beforehand can find every such
 // request, because it may depend on the indexes at the time. The refused
 // transaction wrote nothing, so halving it finds the request that fails alone.
 func (s *PostgresSaveEvents) executeBatch(
@@ -63,11 +62,6 @@ func (s *PostgresSaveEvents) executeBatch(
 		size := len(remaining)
 		if refused > 0 {
 			size = (refused + 1) / 2
-		}
-		// A rule applies to every save after the one that defines it, so later
-		// requests must be judged by the rules it leaves behind.
-		if change := slices.IndexFunc(remaining[:size], func(r preparedPostgresSave) bool { return r.changesRules }); change >= 0 {
-			size = change + 1
 		}
 		results, err := s.executeWithCurrentRules(ctx, boundary, entry, remaining[:size])
 		if refusesData(err) {
@@ -125,7 +119,7 @@ func (s *PostgresSaveEvents) executeWithCurrentRules(
 			return nil, err
 		}
 		if !rulesChanged {
-			s.verifyRules(boundary, active, requests, outcomes)
+			s.verifyRules(boundary, active, outcomes)
 			return outcomes, nil
 		}
 		if err := s.reloadRules(ctx, boundary, entry.mapping.Schema); err != nil {
