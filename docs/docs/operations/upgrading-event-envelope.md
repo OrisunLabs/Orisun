@@ -6,8 +6,8 @@ description: Upgrade seamlessly from the immediately preceding storage version.
 ## Supported upgrade
 
 Startup upgrades storage from the `0.13.0`, `0.14.x`, `0.15.0`, and `0.16.0` releases automatically.
-Stop all old server nodes first, retain a backup, then start one upgraded node and
-wait for every catalogued boundary to initialize before starting the remaining nodes.
+Stop every process using the storage first, retain a backup, then start one upgraded process and
+wait for every catalogued boundary to initialize before starting the rest.
 The upgrade preserves event documents, positions, write contexts, index definitions,
 and projector checkpoints. No export/import or cursor reset is
 needed for this upgrade.
@@ -54,13 +54,13 @@ and builds its indexes after the copy. Plan for:
   from their definitions. Reads now order by `global_id` alone, so an unmanaged
   index ending in `transaction_id, global_id` no longer avoids a sort; recreate
   it ending in `global_id DESC`. Invalid indexes left by a failed concurrent build
-  are not carried over; retry a managed one with `CreateIndex`. Privileges granted directly on the table and triggers
+  are not carried over; retry a managed one with `CreateBoundaryIndex`. Privileges granted directly on the table and triggers
   on it are not carried over; reapply them afterwards. A view or other object
   that depends on the table makes the upgrade fail without changing data; drop
   it first and recreate it against the new columns.
 
-SQLite upgrade time grows linearly with boundary size and runs before the server
-accepts traffic. The figures below are for the full rewrite from versions `6` to
+SQLite upgrade time grows linearly with boundary size and runs before `Start`
+returns. The figures below are for the full rewrite from versions `6` to
 `8`; versions `9` and `10` need less. As a guide, 5 million events of roughly 1 KB each (a 3.4 GB
 event database) took about two minutes on an Apple M1 Pro SSD. Measure a copy of
 your largest boundary before planning the maintenance window.
@@ -98,10 +98,9 @@ always persist their actual context.
 
 ## Event ID removal
 
-Events no longer carry an `event_id`. This is a breaking API contract change:
-`EventToSave` and `Event` reserve protobuf field `1` and the name `event_id`.
-Clients send `event_type`, `data`, and `metadata`; reads return `event_type`,
-`data`, `metadata`, `position`, `date_created`, and `write_id`.
+Events no longer carry an `event_id`. This is a breaking API change:
+callers supply an event type, data, and metadata, and reads add the position,
+creation time, and write ID.
 
 - An event's identity within its boundary is its position
   (`commit_position`, `prepare_position`); `write_id` identifies the atomic save.
@@ -111,14 +110,12 @@ Clients send `event_type`, `data`, and `metadata`; reads return `event_type`,
   example `moneyDebitedId`, where criteria and indexes can address them. For
   retry safety, carry a command-stable ID in the data and in the command's
   context query; see [Idempotency & Retry](../patterns/idempotency-and-retry).
-- Older clients that still send field `1` have it ignored by the server. Update
-  clients so application code stops relying on the field.
 - `__eventId` is no longer an envelope field and is not a supported criteria or
   index key. Remove it from queries, subscription filters, and index definitions.
 
 SQLite boundary files at event version `9` upgrade automatically,
 dropping the `event_id` column. A managed index built on `__eventId` must be
-dropped with `DropIndex` before upgrading; otherwise the upgrade refuses to
+dropped before upgrading, using the version that created it; otherwise the upgrade refuses to
 start and changes nothing.
 
 In v0.16.0, PostgreSQL events written before that release keep a legacy
@@ -141,7 +138,7 @@ physical schema and document format; changing it does not convert the data.
 For an older deployment, retain its backup and use its matching binary to export
 application events. Initialize a fresh store with this release, create boundaries
 and indexes through the current APIs, then import those application events using
-supported client write methods. Include event types, application data, and
+`SaveEventsV2`. Include event types, application data, and
 metadata; do not submit storage-owned top-level `__*` fields as application data.
 
 An API import assigns new positions and write IDs. Rebuild projections and their
@@ -153,27 +150,21 @@ write contexts. Restore the admin catalog alongside the application boundaries;
 startup installs active placements from that catalog. `CreateBoundary` can attach
 current-format storage restored into a new deployment.
 
-Client `SaveEvents` remains supported with its existing single-query shape. Updated
-clients translate it into the same `SaveEventsV2` RPC used for multi-observation
-writes. The old server write RPC and deprecated annotations are removed.
-
 ## Rollout and verification
 
 1. Record every catalogued boundary, its placement, counts, representative events
    and positions, managed indexes, and application/projector checkpoints.
-2. Stop all servers and embedded stores sharing the databases. Take a restorable
+2. Stop every process sharing the databases. Take a restorable
    backup of the admin catalog and every application boundary. For SQLite, back
    up both the event file and metadata file consistently; do not copy a live WAL
    database file alone.
-3. Update clients before traffic resumes. SDK `SaveEvents` remains available,
-   but old SDK binaries still invoke the removed server RPC. Stop older server
-   nodes; a mixed-version notification rollout is unsupported.
-4. Start one upgraded node. Verify gRPC readiness, active catalog entries, and
-   absence of storage initialization failures before adding the other nodes.
-5. Compare events, positions, write contexts, indexes, and checkpoints with the
+3. Start one upgraded process. Verify active catalog entries and the absence of
+   storage initialization failures before starting the others. Do not run two
+   versions against the same storage.
+4. Compare events, positions, write contexts, indexes, and checkpoints with the
    recorded baseline. Test a valid CCC save and a stale observation rejection,
    then reconnect a consumer from a retained checkpoint and verify ordered replay.
-6. Confirm Core NATS and JetStream are healthy. All subscription events now come
+5. Confirm Core NATS and JetStream are healthy. All subscription events now come
    from backend reads; tune the read pools and explicit indexes for that load.
 
 ## Failure recovery and rollback

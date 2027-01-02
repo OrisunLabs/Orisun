@@ -4,774 +4,307 @@ title: "Tutorial: A Consistent Ledger"
 description: Build an account ledger end to end with Command Context Consistency, indexes, and a live subscription.
 ---
 
-import Tabs from '@theme/Tabs';
-import TabItem from '@theme/TabItem';
+This tutorial builds a small account ledger and walks through the core Orisun
+workflow: save events, scope a consistency check with a query, handle a
+concurrency conflict, index the query fields, and keep a read model current.
 
-This tutorial builds a small account ledger and walks through the core Orisun workflow: save events, scope a consistency check with a query, handle a concurrency conflict, index the query field, and subscribe a projector to live updates.
-
-Start a server with [Getting Started](./getting-started) before continuing. The examples below use the `accounts` boundary.
+Start from the SQLite program in [Getting Started](./getting-started). The code
+below uses its imports plus `encoding/json` and `errors`.
 
 ## The scenario
 
 Money moves between two accounts by transfer. A transfer posts two events in the same atomic write: a debit on the source account and a credit on the destination account. That is the double-entry invariant: the two legs of a transfer commit together or not at all, so the ledger's total balance never drifts. The additional invariant: an account must not be debited below zero. If two transfers are decided from the same source balance, both must not commit. Command Context Consistency gives the application that protection.
 
-Following the [scoping events](./patterns/event-scopes) pattern, an account has no separate entity identity. It *is* its `AccountOpened` event. Later events reference that event's own id, not a hand-rolled `account_id` foreign key. See [Command Context Consistency](./concepts/command-context-consistency#one-or-query-one-position) for how a complete OR query becomes one consistency observation.
+Following the [scoping events](./patterns/event-scopes) pattern, an account has no separate entity identity. It *is* its `AccountOpened` event. Later events reference that event's own ID, not a hand-rolled `account_id` foreign key.
 
-The ledger uses an `accounts` boundary. Create it through the Admin API after
-the server starts:
-
-```bash
-grpcurl -plaintext \
-  -d '{"name":"accounts","description":"ledger","placement":{"backend":"postgres","namespace":"public"}}' \
-  localhost:5005 orisun.Admin/CreateBoundary
-```
-
-The command returns while the boundary is `PROVISIONING`. Use `GetBoundary` and
-continue once its status is `BOUNDARY_LIFECYCLE_STATUS_ACTIVE`.
-
-Only the admin schema is configured at startup for a fresh PostgreSQL
-deployment:
-
-```bash
-ORISUN_PG_ADMIN_SCHEMA=admin
-```
-
-## Connect
-
-Pick your client once; every step below follows that choice. See [EventStore API](./api/eventstore#connect) for full connection options.
-
-<Tabs groupId="client-lang">
-  <TabItem value="go" label="Go" default>
+Create the ledger's boundary with the `ensureBoundary` function from Getting
+Started:
 
 ```go
-import (
-	"context"
-	"log"
+err = ensureBoundary(ctx, store, boundary.Definition{
+	Name:        "accounts",
+	Description: "Ledger",
+	Placement:   boundary.Placement{Backend: "sqlite", Namespace: "accounts"},
+})
 
-	orisun "github.com/oexza/orisun-client-go"
-	eventstore "github.com/oexza/orisun-client-go/eventstore"
-)
-
-client, err := orisun.New(
-	"localhost:5005",
-	orisun.WithInsecure(),
-)
-if err != nil {
-	log.Fatal(err)
-}
-defer client.Close()
-
-ctx := context.Background()
 ```
-
-  </TabItem>
-  <TabItem value="node" label="Node.js">
-
-```typescript
-import { EventStoreClient } from '@orisun/eventstore-client';
-
-const client = new EventStoreClient({
-  host: 'localhost',
-  port: 5005,
-});
-```
-
-  </TabItem>
-  <TabItem value="java" label="Java">
-
-```java
-import com.orisunlabs.orisun.client.OrisunClient;
-import com.orisunlabs.orisun.client.EventSubscription;
-import com.orisun.eventstore.Eventstore;
-
-try (OrisunClient client = OrisunClient.newBuilder()
-    .withServer("localhost", 5005)
-    .build()) {
-  // steps below run inside this block
-}
-```
-
-  </TabItem>
-  <TabItem value="grpcurl" label="grpcurl">
-
-No setup is needed; each step below is a complete `grpcurl` command.
-
-  </TabItem>
-</Tabs>
 
 ## 1. Open two accounts
 
-`AccountOpened` is a scope root: the command that opens the account generates a stable ID once and records it in the payload as `accountOpenedId`, and that ID becomes the account's identity. There is no `Account` row anywhere and no separately-assigned business key; the event *is* the account. The first event for a brand-new scope uses the before-first-event position `{-1, -1}`.
-
-<Tabs groupId="client-lang">
-  <TabItem value="go" label="Go" default>
+`AccountOpened` is a scope root: the command that opens the account generates a stable ID once and records it in the payload as `accountOpenedId`, and that ID becomes the account's identity. The observation says "no such account existed when I looked". Its position, `{-1, -1}`, means the query matched nothing:
 
 ```go
-_, err = client.SaveEventsV2(ctx, &eventstore.SaveEventsV2Request{
-	Boundary: "accounts",
-	Consistency: []*eventstore.ConsistencyObservation{{
-		Position: &eventstore.Position{CommitPosition: -1, PreparePosition: -1},
-		Query: &eventstore.Query{
-			Criteria: []*eventstore.Criterion{{
-				Tags: []*eventstore.Tag{
-					{Key: "__eventType", Value: "AccountOpened"},
-					{Key: "accountOpenedId", Value: "018f2d5e-2001-7000-8000-000000000001"},
-				},
-			}},
-		},
-	}},
-	Events: []*eventstore.EventToSave{{
+func openAccount(ctx context.Context, store *sqlite.Store, id string, balance int) error {
+	position := orisun.NotExistsPosition() // no event matched
+	_, err := store.SaveEventsV2(ctx, []orisun.EventWithMapTags{{
 		EventType: "AccountOpened",
-		Data:      `{"accountOpenedId":"018f2d5e-2001-7000-8000-000000000001","balance":100}`,
-		Metadata:  `{}`,
-	}},
-})
-```
-
-  </TabItem>
-  <TabItem value="node" label="Node.js">
-
-```typescript
-await client.saveEventsV2({
-  boundary: 'accounts',
-  consistency: [{
-    position: { commitPosition: -1, preparePosition: -1 },
-    query: {
-      criteria: [{
-        tags: [
-          { key: '__eventType', value: 'AccountOpened' },
-          { key: 'accountOpenedId', value: '018f2d5e-2001-7000-8000-000000000001' },
-        ],
-      }],
-    },
-  }],
-  events: [
-    {
-      eventType: 'AccountOpened',
-      data: { accountOpenedId: '018f2d5e-2001-7000-8000-000000000001', balance: 100 },
-    },
-  ],
-});
-```
-
-  </TabItem>
-  <TabItem value="java" label="Java">
-
-```java
-client.saveEventsV2(Eventstore.SaveEventsV2Request.newBuilder()
-    .setBoundary("accounts")
-    .addConsistency(Eventstore.ConsistencyObservation.newBuilder()
-        .setPosition(Eventstore.Position.newBuilder()
-            .setCommitPosition(-1).setPreparePosition(-1))
-        .setQuery(Eventstore.Query.newBuilder()
-            .addCriteria(Eventstore.Criterion.newBuilder()
-                .addTags(Eventstore.Tag.newBuilder()
-                    .setKey("__eventType").setValue("AccountOpened").build())
-                .addTags(Eventstore.Tag.newBuilder()
-                    .setKey("accountOpenedId").setValue("018f2d5e-2001-7000-8000-000000000001").build())
-                .build())
-            .build()))
-    .addEvents(Eventstore.EventToSave.newBuilder()
-        .setEventType("AccountOpened")
-        .setData("{\"accountOpenedId\":\"018f2d5e-2001-7000-8000-000000000001\",\"balance\":100}")
-        .build())
-    .build());
-```
-
-  </TabItem>
-  <TabItem value="grpcurl" label="grpcurl">
-
-```bash
-grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
-{
-  "boundary": "accounts",
-  "consistency": [{
-    "position": {"commit_position": -1, "prepare_position": -1},
-    "query": {
-      "criteria": [
-        {"tags": [
-          {"key": "__eventType", "value": "AccountOpened"},
-          {"key": "accountOpenedId", "value": "018f2d5e-2001-7000-8000-000000000001"}
-        ]}
-      ]
-    }
-  }],
-  "events": [
-    {
-      "event_type": "AccountOpened",
-      "data": "{\"accountOpenedId\":\"018f2d5e-2001-7000-8000-000000000001\",\"balance\":100}",
-      "metadata": "{}"
-    }
-  ]
+		Data:      map[string]any{"accountOpenedId": id, "balance": balance},
+	}}, "accounts", []*orisun.ConsistencyObservation{{
+		Query: &orisun.Query{Criteria: []*orisun.Criterion{{Tags: []*orisun.Tag{
+			{Key: "__eventType", Value: "AccountOpened"},
+			{Key: "accountOpenedId", Value: id},
+		}}}},
+		Position: &position,
+	}})
+	return err
 }
-EOF
 ```
 
-  </TabItem>
-</Tabs>
-
-Repeat with a fresh ID to open the transfer's destination account:
-
-```json
-{"accountOpenedId": "018f2d5e-2002-7000-8000-000000000002", "balance": 0}
-```
-
-The two opens are independent consistency contexts, so they can run concurrently.
-
-The stored event data includes canonical `__eventType` from the caller-supplied API `event_type`, and Orisun derives returned event types from that JSON key. Later queries and indexes can filter by event type without adding it to each `data` JSON payload.
-
-## 2. Read both balances from one snapshot
-
-A transfer's context spans both accounts: the source balance decides whether the debit is valid, and both accounts must not have moved since the read. Each account needs two criteria, its `AccountOpened` root and any later event scoped to it via `scopes.accountOpenedId`, read from a single server-side snapshot:
-
-<Tabs groupId="client-lang">
-  <TabItem value="go" label="Go" default>
+Open the source account with a balance of 100 and the destination with 0:
 
 ```go
-criteria := []*eventstore.Criterion{
-	{Tags: []*eventstore.Tag{
-		{Key: "__eventType", Value: "AccountOpened"},
-		{Key: "accountOpenedId", Value: "018f2d5e-2001-7000-8000-000000000001"},
-	}},
-	{Tags: []*eventstore.Tag{{Key: "scopes.accountOpenedId", Value: "018f2d5e-2001-7000-8000-000000000001"}}},
-	{Tags: []*eventstore.Tag{
-		{Key: "__eventType", Value: "AccountOpened"},
-		{Key: "accountOpenedId", Value: "018f2d5e-2002-7000-8000-000000000002"},
-	}},
-	{Tags: []*eventstore.Tag{{Key: "scopes.accountOpenedId", Value: "018f2d5e-2002-7000-8000-000000000002"}}},
+source := "018f2d5e-2001-7000-8000-000000000001"
+destination := "018f2d5e-2002-7000-8000-000000000002"
+
+if err := openAccount(ctx, store, source, 100); err != nil {
+	return err
 }
-
-resp, err := client.GetLatestByCriteria(ctx, &eventstore.GetLatestByCriteriaRequest{
-	Boundary: "accounts",
-	Criteria: criteria,
-})
-
-// resp.Results[0] is acct-1's AccountOpened event, resp.Results[1] is its latest movement (if any).
-// resp.Results[2] is acct-2's AccountOpened event, resp.Results[3] is its latest movement (if any).
-// Each account's current balance is the movement's balanceAfter when present, else the root's balance.
-// For SaveEventsV2, pair criteria with resp.ContextPosition.
-```
-
-  </TabItem>
-  <TabItem value="node" label="Node.js">
-
-```typescript
-const criteria = [
-  { tags: [
-    { key: '__eventType', value: 'AccountOpened' },
-    { key: 'accountOpenedId', value: '018f2d5e-2001-7000-8000-000000000001' },
-  ] },
-  { tags: [{ key: 'scopes.accountOpenedId', value: '018f2d5e-2001-7000-8000-000000000001' }] },
-  { tags: [
-    { key: '__eventType', value: 'AccountOpened' },
-    { key: 'accountOpenedId', value: '018f2d5e-2002-7000-8000-000000000002' },
-  ] },
-  { tags: [{ key: 'scopes.accountOpenedId', value: '018f2d5e-2002-7000-8000-000000000002' }] },
-];
-
-const latest = await client.getLatestByCriteria({
-  boundary: 'accounts',
-  criteria,
-});
-
-const [fromOpened, fromMovement, toOpened, toMovement] = latest.results;
-const fromBalance = fromMovement.event?.data.balanceAfter ?? fromOpened.event.data.balance;
-const toBalance = toMovement.event?.data.balanceAfter ?? toOpened.event.data.balance;
-const observation = {
-  query: { criteria },
-  position: latest.contextPosition,
-};
-```
-
-  </TabItem>
-  <TabItem value="java" label="Java">
-
-```java
-Eventstore.GetLatestByCriteriaRequest latestRequest =
-    Eventstore.GetLatestByCriteriaRequest.newBuilder()
-        .setBoundary("accounts")
-        .addCriteria(Eventstore.Criterion.newBuilder()
-            .addTags(Eventstore.Tag.newBuilder().setKey("__eventType").setValue("AccountOpened").build())
-            .addTags(Eventstore.Tag.newBuilder().setKey("accountOpenedId").setValue("018f2d5e-2001-7000-8000-000000000001").build())
-            .build())
-        .addCriteria(Eventstore.Criterion.newBuilder()
-            .addTags(Eventstore.Tag.newBuilder().setKey("scopes.accountOpenedId").setValue("018f2d5e-2001-7000-8000-000000000001").build())
-            .build())
-        .addCriteria(Eventstore.Criterion.newBuilder()
-            .addTags(Eventstore.Tag.newBuilder().setKey("__eventType").setValue("AccountOpened").build())
-            .addTags(Eventstore.Tag.newBuilder().setKey("accountOpenedId").setValue("018f2d5e-2002-7000-8000-000000000002").build())
-            .build())
-        .addCriteria(Eventstore.Criterion.newBuilder()
-            .addTags(Eventstore.Tag.newBuilder().setKey("scopes.accountOpenedId").setValue("018f2d5e-2002-7000-8000-000000000002").build())
-            .build())
-        .build();
-Eventstore.GetLatestByCriteriaResponse latest = client.getLatestByCriteria(latestRequest);
-
-// results 0/1 are acct-1's root and latest movement, results 2/3 are acct-2's.
-// For SaveEventsV2, pair latestRequest.getCriteriaList() with latest.getContextPosition().
-```
-
-  </TabItem>
-  <TabItem value="grpcurl" label="grpcurl">
-
-```bash
-grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/GetLatestByCriteria <<EOF
-{
-  "boundary": "accounts",
-  "criteria": [
-    {"tags": [
-      {"key": "__eventType", "value": "AccountOpened"},
-      {"key": "accountOpenedId", "value": "018f2d5e-2001-7000-8000-000000000001"}
-    ]},
-    {"tags": [{"key": "scopes.accountOpenedId", "value": "018f2d5e-2001-7000-8000-000000000001"}]},
-    {"tags": [
-      {"key": "__eventType", "value": "AccountOpened"},
-      {"key": "accountOpenedId", "value": "018f2d5e-2002-7000-8000-000000000002"}
-    ]},
-    {"tags": [{"key": "scopes.accountOpenedId", "value": "018f2d5e-2002-7000-8000-000000000002"}]}
-  ]
-}
-EOF
-```
-
-  </TabItem>
-</Tabs>
-
-The `scopes.accountOpenedId` criterion deliberately omits an `__eventType` tag: it matches any later event scoped to that account, regardless of whether it is a debit or a credit, so the response always carries that account's freshest movement. The application derives each balance, decides whether the transfer is valid, and constructs an observation from the request criteria and returned `context_position`. Its one position belongs to the complete four-criterion OR query.
-
-### When the command performs another read
-
-The four account criteria above came from one `GetLatestByCriteria` request, so
-they form one observation. If the transfer also reads a daily-limit policy in a
-separate request, preserve that second read separately:
-
-```json
-{
-  "consistency": [
-    {
-      "query": {"criteria": [
-        {"tags": [
-          {"key": "__eventType", "value": "AccountOpened"},
-          {"key": "accountOpenedId", "value": "018f2d5e-2001-7000-8000-000000000001"}
-        ]},
-        {"tags": [{"key": "scopes.accountOpenedId", "value": "018f2d5e-2001-7000-8000-000000000001"}]},
-        {"tags": [
-          {"key": "__eventType", "value": "AccountOpened"},
-          {"key": "accountOpenedId", "value": "018f2d5e-2002-7000-8000-000000000002"}
-        ]},
-        {"tags": [{"key": "scopes.accountOpenedId", "value": "018f2d5e-2002-7000-8000-000000000002"}]}
-      ]},
-      "position": {"commit_position": 2, "prepare_position": 1}
-    },
-    {
-      "query": {"criteria": [{"tags": [
-        {"key": "__eventType", "value": "DailyTransferLimitChanged"},
-        {"key": "customerId", "value": "customer-7"}
-      ]}]},
-      "position": {"commit_position": 5, "prepare_position": 0}
-    }
-  ]
+if err := openAccount(ctx, store, destination, 0); err != nil {
+	return err
 }
 ```
 
-Do not merge positions, assign positions to individual criteria, or keep only
-the newest of the two positions. Each position describes only its own complete
-query. `SaveEventsV2` checks both in the write transaction and rejects the
-whole transfer if either changed.
+Opening the same account twice fails with `CodeAlreadyExists`. The two opens are
+independent contexts, so they could run concurrently.
+
+Orisun makes the event type available to queries as `__eventType`. You do not
+need to repeat it in `Data`.
+
+## 2. Describe what a transfer reads
+
+A transfer's context spans both accounts: the source balance decides whether the debit is valid, and neither account may have moved since the read. Each account needs two criteria, its `AccountOpened` root and any later event scoped to it:
+
+```go
+func accountCriteria(ids ...string) []orisun.ReadCriterion {
+	var criteria []orisun.ReadCriterion
+	for _, id := range ids {
+		criteria = append(criteria,
+			orisun.ReadCriterion{Tags: []orisun.ReadTag{
+				{Key: "__eventType", Value: "AccountOpened"},
+				{Key: "accountOpenedId", Value: id},
+			}},
+			orisun.ReadCriterion{Tags: []orisun.ReadTag{
+				{Key: "scopes.accountOpenedId", Value: id},
+			}},
+		)
+	}
+	return criteria
+}
+
+// observe pairs the criteria a command read with the position it saw.
+func observe(criteria []orisun.ReadCriterion, latest orisun.LatestByCriteriaBatch) *orisun.ConsistencyObservation {
+	query := &orisun.Query{}
+	for _, criterion := range criteria {
+		tags := make([]*orisun.Tag, len(criterion.Tags))
+		for i, tag := range criterion.Tags {
+			tags[i] = &orisun.Tag{Key: tag.Key, Value: tag.Value, Operator: tag.Operator}
+		}
+		query.Criteria = append(query.Criteria, &orisun.Criterion{Tags: tags})
+	}
+	return &orisun.ConsistencyObservation{
+		Query: query,
+		Position: &orisun.Position{
+			CommitPosition:  latest.ContextCommitPosition,
+			PreparePosition: latest.ContextPreparePosition,
+		},
+	}
+}
+```
+
+The `scopes.accountOpenedId` criterion deliberately omits `__eventType`: it matches any later event scoped to that account, whether a debit or a credit, so the read always returns the account's freshest movement.
+
+`observe` turns the same criteria into the consistency observation for the save.
+Its one position belongs to the complete four-criterion OR query, not to any
+single criterion. See
+[one OR query, one position](./concepts/command-context-consistency#one-or-query-one-position).
+
+Each movement carries the balance after it, so the current balance needs only the
+latest event:
+
+```go
+// balance prefers the latest movement and falls back to the opening event.
+func balance(opened, moved orisun.LatestCriterionMatch) (int, error) {
+	if !opened.Found {
+		return 0, errors.New("account is not open")
+	}
+	var state struct {
+		Balance      int `json:"balance"`
+		BalanceAfter int `json:"balanceAfter"`
+	}
+	if moved.Found {
+		err := json.Unmarshal([]byte(moved.Event.Data), &state)
+		return state.BalanceAfter, err
+	}
+	err := json.Unmarshal([]byte(opened.Event.Data), &state)
+	return state.Balance, err
+}
+```
 
 ## 3. Transfer with a double-entry write
 
-The transfer decision, such as `fromBalance >= amount`, lives in application code. The write itself posts both legs, `MoneyDebited` scoped to the source account and `MoneyCredited` scoped to the destination account, as one atomic `SaveEventsV2` call carrying the observation from step 2. Either both events commit or neither does; the ledger can never observe a debit without its matching credit. The debit carries its own command-generated `moneyDebitedId`, and the credit backlinks to it via `scopes.moneyDebitedId`, so the two legs of one transfer can be found from either side without an invented "transfer id."
-
-<Tabs groupId="client-lang">
-  <TabItem value="go" label="Go" default>
+`GetLatestByCriteria` returns the latest match of every criterion from one
+snapshot. The decision, `from < t.Amount`, lives in application code. The save
+posts both legs in one call, so either both commit or neither does:
 
 ```go
-_, err = client.SaveEventsV2(ctx, &eventstore.SaveEventsV2Request{
-	Boundary: "accounts",
-	Consistency: []*eventstore.ConsistencyObservation{{
-		Query:    &eventstore.Query{Criteria: criteria},
-		Position: resp.ContextPosition,
-	}},
-	Events: []*eventstore.EventToSave{
+type Transfer struct {
+	// Generated once per command and reused on every retry.
+	DebitID, CreditID string
+	From, To          string
+	Amount            int
+}
+
+var ErrInsufficientFunds = errors.New("insufficient funds")
+
+func transfer(ctx context.Context, store *sqlite.Store, t Transfer) error {
+	criteria := accountCriteria(t.From, t.To)
+	latest, err := store.GetLatestByCriteria(ctx, orisun.LatestByCriteriaQuery{
+		Boundary: "accounts",
+		Criteria: criteria,
+	})
+	if err != nil {
+		return err
+	}
+
+	// Matches line up with the criteria: two per account.
+	from, err := balance(latest.Matches[0], latest.Matches[1])
+	if err != nil {
+		return err
+	}
+	to, err := balance(latest.Matches[2], latest.Matches[3])
+	if err != nil {
+		return err
+	}
+	if from < t.Amount {
+		return ErrInsufficientFunds
+	}
+
+	_, err = store.SaveEventsV2(ctx, []orisun.EventWithMapTags{
 		{
 			EventType: "MoneyDebited",
-			Data:      `{"moneyDebitedId":"018f2d5e-2003-7000-8000-000000000003","amount":25,"balanceAfter":75,"scopes.accountOpenedId":"018f2d5e-2001-7000-8000-000000000001"}`,
-			Metadata:  `{}`,
+			Data: map[string]any{
+				"moneyDebitedId":         t.DebitID,
+				"amount":                 t.Amount,
+				"balanceAfter":           from - t.Amount,
+				"scopes.accountOpenedId": t.From,
+			},
 		},
 		{
 			EventType: "MoneyCredited",
-			Data:      `{"moneyCreditedId":"018f2d5e-2004-7000-8000-000000000004","amount":25,"balanceAfter":25,"scopes.accountOpenedId":"018f2d5e-2002-7000-8000-000000000002","scopes.moneyDebitedId":"018f2d5e-2003-7000-8000-000000000003"}`,
-			Metadata:  `{}`,
+			Data: map[string]any{
+				"moneyCreditedId":        t.CreditID,
+				"amount":                 t.Amount,
+				"balanceAfter":           to + t.Amount,
+				"scopes.accountOpenedId": t.To,
+				"scopes.moneyDebitedId":  t.DebitID,
+			},
 		},
-	},
-})
-```
-
-  </TabItem>
-  <TabItem value="node" label="Node.js">
-
-```typescript
-await client.saveEventsV2({
-  boundary: 'accounts',
-  consistency: [observation],
-  events: [
-    {
-      eventType: 'MoneyDebited',
-      data: {
-        moneyDebitedId: '018f2d5e-2003-7000-8000-000000000003',
-        amount: 25,
-        balanceAfter: 75,
-        'scopes.accountOpenedId': '018f2d5e-2001-7000-8000-000000000001',
-      },
-    },
-    {
-      eventType: 'MoneyCredited',
-      data: {
-        moneyCreditedId: '018f2d5e-2004-7000-8000-000000000004',
-        amount: 25,
-        balanceAfter: 25,
-        'scopes.accountOpenedId': '018f2d5e-2002-7000-8000-000000000002',
-        'scopes.moneyDebitedId': '018f2d5e-2003-7000-8000-000000000003',
-      },
-    },
-  ],
-});
-```
-
-  </TabItem>
-  <TabItem value="java" label="Java">
-
-```java
-client.saveEventsV2(Eventstore.SaveEventsV2Request.newBuilder()
-    .setBoundary("accounts")
-    .addConsistency(Eventstore.ConsistencyObservation.newBuilder()
-        .setQuery(Eventstore.Query.newBuilder().addAllCriteria(latestRequest.getCriteriaList()))
-        .setPosition(latest.getContextPosition()))
-    .addEvents(Eventstore.EventToSave.newBuilder()
-        .setEventType("MoneyDebited")
-        .setData("{\"moneyDebitedId\":\"018f2d5e-2003-7000-8000-000000000003\",\"amount\":25,\"balanceAfter\":75,\"scopes.accountOpenedId\":\"018f2d5e-2001-7000-8000-000000000001\"}")
-        .build())
-    .addEvents(Eventstore.EventToSave.newBuilder()
-        .setEventType("MoneyCredited")
-        .setData("{\"moneyCreditedId\":\"018f2d5e-2004-7000-8000-000000000004\",\"amount\":25,\"balanceAfter\":25,\"scopes.accountOpenedId\":\"018f2d5e-2002-7000-8000-000000000002\",\"scopes.moneyDebitedId\":\"018f2d5e-2003-7000-8000-000000000003\"}")
-        .build())
-    .build());
-```
-
-  </TabItem>
-  <TabItem value="grpcurl" label="grpcurl">
-
-```bash
-grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
-{
-  "boundary": "accounts",
-  "consistency": [{
-    "position": {"commit_position": 2, "prepare_position": 1},
-    "query": {
-      "criteria": [
-        {"tags": [
-          {"key": "__eventType", "value": "AccountOpened"},
-          {"key": "accountOpenedId", "value": "018f2d5e-2001-7000-8000-000000000001"}
-        ]},
-        {"tags": [{"key": "scopes.accountOpenedId", "value": "018f2d5e-2001-7000-8000-000000000001"}]},
-        {"tags": [
-          {"key": "__eventType", "value": "AccountOpened"},
-          {"key": "accountOpenedId", "value": "018f2d5e-2002-7000-8000-000000000002"}
-        ]},
-        {"tags": [{"key": "scopes.accountOpenedId", "value": "018f2d5e-2002-7000-8000-000000000002"}]}
-      ]
-    }
-  }],
-  "events": [
-    {
-      "event_type": "MoneyDebited",
-      "data": "{\"moneyDebitedId\":\"018f2d5e-2003-7000-8000-000000000003\",\"amount\":25,\"balanceAfter\":75,\"scopes.accountOpenedId\":\"018f2d5e-2001-7000-8000-000000000001\"}",
-      "metadata": "{}"
-    },
-    {
-      "event_type": "MoneyCredited",
-      "data": "{\"moneyCreditedId\":\"018f2d5e-2004-7000-8000-000000000004\",\"amount\":25,\"balanceAfter\":25,\"scopes.accountOpenedId\":\"018f2d5e-2002-7000-8000-000000000002\",\"scopes.moneyDebitedId\":\"018f2d5e-2003-7000-8000-000000000003\"}",
-      "metadata": "{}"
-    }
-  ]
+	}, "accounts", []*orisun.ConsistencyObservation{observe(criteria, latest)})
+	return err
 }
-EOF
 ```
 
-  </TabItem>
-</Tabs>
+The credit links back to its debit through `scopes.moneyDebitedId`, so the two
+legs can be found from either side without an invented transfer ID.
 
-Pass the `observation` from step 2 unchanged. The save commits only if the complete query still has the same latest matching position. If either account has moved, both legs are rejected together, never just one.
+The save commits only if the complete query still has the same latest matching
+position. If either account has moved, both legs are rejected.
+
+### When the command performs another read
+
+If the transfer also reads a daily-limit policy in a separate call, keep that
+read as a second observation:
+
+```go
+[]*orisun.ConsistencyObservation{
+	observe(criteria, latest),
+	observe(limitCriteria, latestLimit),
+}
+```
+
+Do not merge positions or keep only the newest one. Each position describes only
+its own complete query. `SaveEventsV2` checks both in the write transaction and
+rejects the whole transfer if either changed.
 
 ## 4. Handle the conflict
 
-If a second transfer was decided against the same source balance, one of the two saves loses the race. Detect it and retry:
-
-<Tabs groupId="client-lang">
-  <TabItem value="go" label="Go" default>
-
-```go
-var conflict *orisun.OptimisticConcurrencyException
-if errors.As(err, &conflict) {
-	// Concurrency signal. Re-run step 2, re-decide, retry the save.
-}
-```
-
-  </TabItem>
-  <TabItem value="node" label="Node.js">
-
-```typescript
-try {
-  await client.saveEventsV2({ /* transfer request with query criteria + latest.contextPosition */ });
-} catch (error) {
-  if (error.message.includes('AlreadyExists')) {
-    // Concurrency signal. Re-run step 2, re-decide, retry the save.
-  } else {
-    throw error;
-  }
-}
-```
-
-  </TabItem>
-  <TabItem value="java" label="Java">
-
-```java
-try {
-    client.saveEventsV2(transferRequest);
-} catch (OptimisticConcurrencyException conflict) {
-    // Concurrency signal. Re-run step 2, re-decide, retry the save.
-}
-```
-
-  </TabItem>
-  <TabItem value="grpcurl" label="grpcurl">
-
-```text
-ERROR:
-  Code: AlreadyExists
-```
-
-  </TabItem>
-</Tabs>
-
-This is a concurrency signal. The losing command should:
-
-1. Re-run the four-criteria read in step 2.
-2. Read the carried balances from the new latest events.
-3. Re-check the invariant. The transfer may no longer be valid.
-4. Retry the save with the new observation.
-
-Generate `moneyDebitedId` and `moneyCreditedId` once per transfer command and reuse them on every retry. Adding a `moneyDebitedId` criterion to the context lets a retry after an ambiguous timeout find its own committed transfer instead of posting it twice. See [Idempotency & Retry](./patterns/idempotency-and-retry) for the full pattern, including the retry loop and consumer-side deduplication.
-
-## 5. Index the query field
-
-Steps 2 and 3 filter on both the account root (`__eventType = AccountOpened` plus `accountOpenedId`) and later movements (`scopes.accountOpenedId`). Create both indexes once, during deployment.
-
-<Tabs groupId="client-lang">
-  <TabItem value="go" label="Go" default>
+If two transfers were decided against the same balance, one save loses the race
+with `CodeAlreadyExists`. That is a concurrency signal, not a fault. Read again
+and decide again; the transfer may no longer be valid:
 
 ```go
-_, err = client.CreateIndex(ctx, &eventstore.CreateIndexRequest{
-	Boundary: "accounts",
-	Name:     "account_root",
-	Fields: []*eventstore.IndexField{{
-		JsonKey:   "accountOpenedId",
-		ValueType: eventstore.ValueType_TEXT,
-	}},
-	Conditions: []*eventstore.IndexCondition{{
-		Key:      "__eventType",
-		Operator: "=",
-		Value:    "AccountOpened",
-	}},
-	ConditionCombinator: eventstore.ConditionCombinator_AND,
-})
-
-_, err = client.CreateIndex(ctx, &eventstore.CreateIndexRequest{
-	Boundary: "accounts",
-	Name:     "account_scope",
-	Fields: []*eventstore.IndexField{{
-		JsonKey:   "scopes.accountOpenedId",
-		ValueType: eventstore.ValueType_TEXT,
-	}},
-})
-```
-
-  </TabItem>
-  <TabItem value="node" label="Node.js">
-
-```typescript
-await client.createIndex({
-  boundary: 'accounts',
-  name: 'account_root',
-  fields: [{ jsonKey: 'accountOpenedId', valueType: 'TEXT' }],
-  conditions: [{ key: '__eventType', operator: '=', value: 'AccountOpened' }],
-  conditionCombinator: 'AND',
-});
-
-await client.createIndex({
-  boundary: 'accounts',
-  name: 'account_scope',
-  fields: [{ jsonKey: 'scopes.accountOpenedId', valueType: 'TEXT' }],
-});
-```
-
-  </TabItem>
-  <TabItem value="java" label="Java">
-
-```java
-client.createIndex(Eventstore.CreateIndexRequest.newBuilder()
-    .setBoundary("accounts")
-    .setName("account_root")
-    .addFields(Eventstore.IndexField.newBuilder()
-        .setJsonKey("accountOpenedId")
-        .setValueType(Eventstore.ValueType.TEXT)
-        .build())
-    .addConditions(Eventstore.IndexCondition.newBuilder()
-        .setKey("__eventType")
-        .setOperator("=")
-        .setValue("AccountOpened")
-        .build())
-    .setConditionCombinator(Eventstore.ConditionCombinator.AND)
-    .build());
-
-client.createIndex(Eventstore.CreateIndexRequest.newBuilder()
-    .setBoundary("accounts")
-    .setName("account_scope")
-    .addFields(Eventstore.IndexField.newBuilder()
-        .setJsonKey("scopes.accountOpenedId")
-        .setValueType(Eventstore.ValueType.TEXT)
-        .build())
-    .build());
-```
-
-  </TabItem>
-  <TabItem value="grpcurl" label="grpcurl">
-
-```bash
-grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
-{
-  "boundary": "accounts",
-  "name": "account_root",
-  "fields": [
-    {"json_key": "accountOpenedId", "value_type": "TEXT"}
-  ],
-  "conditions": [
-    {"key": "__eventType", "operator": "=", "value": "AccountOpened"}
-  ],
-  "condition_combinator": "AND"
+func transferWithRetry(ctx context.Context, store *sqlite.Store, t Transfer) error {
+	for {
+		err := transfer(ctx, store, t)
+		if eventstore.CodeOf(err) != eventstore.CodeAlreadyExists {
+			return err // nil, a business rejection, or a real failure
+		}
+		// An account moved after the read: read again and decide again.
+	}
 }
-EOF
-
-grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
-{
-  "boundary": "accounts",
-  "name": "account_scope",
-  "fields": [
-    {"json_key": "scopes.accountOpenedId", "value_type": "TEXT"}
-  ]
-}
-EOF
 ```
 
-  </TabItem>
-</Tabs>
+With a balance of 100, four concurrent transfers of 30 end with three commits and
+one `ErrInsufficientFunds`, in every interleaving.
 
-Both the CCC consistency check and read queries can now use indexes. See [Indexing](./concepts/indexing) for composite and partial index examples, and [Event Scopes](./patterns/event-scopes#index-scope-keys) for indexing scope keys specifically.
+Generate `DebitID` and `CreditID` once per transfer and reuse them on every retry. Adding a `moneyDebitedId` criterion to the context also lets a retry find its own committed transfer after an unclear failure instead of posting it twice. See [Idempotency & Retry](./patterns/idempotency-and-retry) for the full pattern.
+
+## 5. Index the query fields
+
+Transfers filter on the account root (`__eventType` plus `accountOpenedId`) and on
+later movements (`scopes.accountOpenedId`). Create both indexes when the
+application starts; repeating the same definition is harmless:
+
+```go
+func createIndexes(ctx context.Context, store *sqlite.Store) error {
+	if err := store.CreateBoundaryIndex(ctx, "accounts", "account_root",
+		[]orisun.BoundaryIndexField{{JsonKey: "accountOpenedId", ValueType: "text"}},
+		[]orisun.BoundaryIndexCondition{{Key: "__eventType", Operator: "=", Value: "AccountOpened"}},
+		orisun.IndexCombinatorAND,
+	); err != nil {
+		return err
+	}
+	return store.CreateBoundaryIndex(ctx, "accounts", "account_scope",
+		[]orisun.BoundaryIndexField{{JsonKey: "scopes.accountOpenedId", ValueType: "text"}},
+		nil, orisun.IndexCombinatorAND,
+	)
+}
+```
+
+The read and the consistency check can now both use them. See
+[Indexing](./concepts/indexing).
 
 ## 6. Project to a read model
 
-A balance read model stays current through ordered backend reads. The same
-subscription replays history and drains newly committed matches when Core NATS
-hints arrive. Start from `{0, 0}` to rebuild all history; omitting the position
-starts with only the latest matching event:
-
-<Tabs groupId="client-lang">
-  <TabItem value="go" label="Go" default>
+A subscription replays history and then continues with new events as they commit.
+It calls your function with one event at a time, in position order:
 
 ```go
-handler := orisun.NewSimpleEventHandler().
-	WithOnEvent(func(event *eventstore.Event) error {
-		// apply the event, persist side effects, then checkpoint event.Position
-		return nil
-	}).
-	WithOnError(func(err error) {
-		log.Printf("subscription stopped: %v", err)
+func project(ctx context.Context, store *sqlite.Store, apply func(eventstore.ReadEvent) error) error {
+	after := eventstore.BeginningPosition() // or the last checkpoint you saved
+	return store.SubscribeToEvents(ctx, eventstore.SubscribeRequest{
+		Boundary:       "accounts",
+		SubscriberName: "balance-projector",
+		AfterPosition:  &after,
+	}, func(_ context.Context, event eventstore.ReadEvent) error {
+		// Update the read model and save event.Position in one transaction.
+		return apply(event)
 	})
-
-sub, err := client.SubscribeToEvents(ctx, &eventstore.CatchUpSubscribeToEventStoreRequest{
-	Boundary:       "accounts",
-	SubscriberName: "balance-projector",
-	AfterPosition:  &eventstore.Position{CommitPosition: 0, PreparePosition: 0},
-}, handler)
-if err != nil {
-	return err
 }
-defer sub.Close()
 ```
 
-  </TabItem>
-  <TabItem value="node" label="Node.js">
+`SubscribeToEvents` blocks, so run it in its own goroutine. It returns when the
+context is canceled or the function returns an error.
 
-```typescript
-const subscription = client.subscribeToEvents(
-  {
-    subscriberName: 'balance-projector',
-    boundary: 'accounts',
-    afterPosition: { commitPosition: 0, preparePosition: 0 },
-  },
-  async (event) => {
-    // apply the event, persist side effects, then checkpoint event.position
-  },
-  (error) => console.error('subscription error:', error),
-);
-
-// subscription.cancel() to stop
-```
-
-  </TabItem>
-  <TabItem value="java" label="Java">
-
-```java
-EventSubscription sub = client.subscribeToEvents(
-    Eventstore.CatchUpSubscribeToEventStoreRequest.newBuilder()
-        .setBoundary("accounts")
-        .setSubscriberName("balance-projector")
-        .setAfterPosition(Eventstore.Position.newBuilder()
-            .setCommitPosition(0).setPreparePosition(0).build())
-        .build(),
-    new EventSubscription.EventHandler() {
-        public void onEvent(Eventstore.Event event) { /* apply + checkpoint */ }
-        public void onError(Throwable error) { error.printStackTrace(); }
-        public void onCompleted() {}
-    });
-
-// sub.close() to stop
-```
-
-  </TabItem>
-  <TabItem value="grpcurl" label="grpcurl">
-
-```bash
-grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CatchUpSubscribeToEvents <<EOF
-{
-  "subscriber_name": "balance-projector",
-  "boundary": "accounts",
-  "after_position": {"commit_position": 0, "prepare_position": 0}
-}
-EOF
-```
-
-  </TabItem>
-</Tabs>
-
-The stream emits each event with its `position` and `date_created`. A read model that tracks both accounts can pair each `MoneyCredited` with its debit leg via `scopes.moneyDebitedId` to render a transfer history, in addition to updating each account's running balance from `scopes.accountOpenedId`. The projector applies events in order and persists its own checkpoint after each side effect is durable, so a restart resumes from the last processed position. Delivery is at least once, so consumers should deduplicate by event `position` or by a domain ID such as `moneyDebitedId`. See [Delivery Guarantees](./concepts/delivery-guarantees).
+Save the event's position with the read model and start from it after a restart.
+Delivery is at least once, so skip any event at or before the saved position. See
+[Delivery Guarantees](./concepts/delivery-guarantees).
 
 ## What you built
 
 - A consistency boundary scoped by event content across two accounts, not a fixed stream or an entity table. See [Command Context Consistency](./concepts/command-context-consistency).
-- Accounts identified by the `accountOpenedId` carried in their `AccountOpened` event, with later events referencing it through `scopes.accountOpenedId`. See [Event Scopes](./patterns/event-scopes).
-- A double-entry write where a debit and its matching credit commit atomically or not at all.
-- An optimistic write that rejects stale context with `ALREADY_EXISTS`.
-- An index that keeps the context query and read model fast.
-- A live, recoverable projection over the same event log.
+- Accounts identified by the `accountOpenedId` in their `AccountOpened` event. See [Event Scopes](./patterns/event-scopes).
+- A double-entry write where a debit and its credit commit together or not at all.
+- A command that refuses to act on stale balances, and retries safely.
+- Indexes that keep the context query fast.
+- A recoverable projection over the same event log.

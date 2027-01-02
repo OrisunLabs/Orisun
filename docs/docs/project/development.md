@@ -1,6 +1,6 @@
 ---
 title: Development
-description: Build, test, document, and package Orisun.
+description: Build, test, and document Orisun.
 ---
 
 ## Requirements
@@ -17,45 +17,21 @@ go test ./...
 go build ./...
 go fmt ./...
 go vet ./...
-go run ./cmd
 ```
 
-## Taskfile Helpers
+`task --list` shows shortcuts for these. `docker compose up -d` starts a PostgreSQL
+database on port `5434`; set `ORISUN_PG_PASSWORD=password@1` to use it.
+
+Tests that run complete stores, including a three-node cluster, are in
+`internal/e2e`. See [Benchmarks](../operations/benchmarks.mdx) for performance
+tests.
+
+Check that the backends stay separate and that no gRPC or protobuf dependency
+returns:
 
 ```bash
-task tools
-task build
-task build:pg
-task build:sqlite
-task run:sqlite
-task live
-task debug
+./scripts/verify_embedded_dependencies.sh
 ```
-
-## Docker
-
-Build locally:
-
-```bash
-docker build -t orisun:local .
-```
-
-Run the local Docker smoke test:
-
-```bash
-./scripts/test_docker.sh
-```
-
-## Benchmarks
-
-```bash
-./build.sh "$(go env GOOS)" "$(go env GOARCH)" "$(git describe --tags --always)" pg
-./collect_benchmarks.sh --help
-```
-
-Run the generated server binary before starting the external benchmark. See
-[Benchmarks](../operations/benchmarks.mdx) for the reproducible workload and
-result format.
 
 ## Documentation
 

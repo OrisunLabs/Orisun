@@ -1,158 +1,112 @@
 ---
-title: Admin API
-description: Manage boundaries and read lightweight operational counts.
+title: Boundaries
+description: Create boundaries and follow them until they are ready to use.
 ---
 
-The Admin service handles the event-backed boundary catalog and
-lightweight operational statistics. It does not manage event indexes; index
-management belongs to the EventStore service so embedded deployments can manage
-indexes without exposing Admin.
-
-Admin is available in every server flavor:
-
-- PostgreSQL server
-- SQLite-only server
-
-Orisun does not authenticate requests: any client that can reach the gRPC port
-can call Admin. See [Security](../operations/security).
-
-## Methods
+A boundary is an independent event log with its own order of positions. Create
+one for each group of events whose rules must be checked together. The `*Store`
+from `embedded/sqlite` and `embedded/postgres` manages them.
 
 | Method | Purpose |
 | --- | --- |
-| `CreateBoundary` | Define and asynchronously provision new or existing physical storage. |
-| `ListBoundaries` | Rebuild and return the boundary catalog. |
-| `GetBoundary` | Return one boundary and its current lifecycle state. |
-| `GetEventCount` | Return event count for a boundary. |
+| `CreateBoundary` | Define a boundary. Its storage is created in the background. |
+| `GetBoundary` | Return one boundary and its state. |
+| `ListBoundaries` | Return every boundary. |
+| `RequireBoundaryActive` | Return `nil` once this process can use the boundary. |
 
-## Boundary lifecycle
-
-Boundary definitions and lifecycle transitions are durable events in the admin
-boundary. `CreateBoundary` appends a definition event and returns after that
-append commits; physical provisioning continues asynchronously.
-
-| Status | Meaning |
-| --- | --- |
-| `BOUNDARY_LIFECYCLE_STATUS_PROVISIONING` | The definition is durable, but the backend, runtime registry, notification relay, and projectors may not be ready yet. |
-| `BOUNDARY_LIFECYCLE_STATUS_ACTIVE` | Shared physical provisioning completed. Each server independently installs the activated boundary before accepting requests for it. |
-| `BOUNDARY_LIFECYCLE_STATUS_FAILED` | A provisioning attempt failed and no later activation has been recorded. Inspect `last_error`; the server retries the definition independently with capped exponential backoff. |
-
-Do not send EventStore requests until `GetBoundary` reports `ACTIVE`. A
-successful definition RPC is not proof that provisioning succeeded. In a
-cluster, a node can briefly return `FAILED_PRECONDITION` after the shared
-catalog becomes `ACTIVE` while that node finishes its local runtime install;
-retry that request or temporarily remove the lagging node from routing. Failed
-definitions remain in the catalog and cannot be re-created under the same name;
-the existing definition continues to be retried and may later transition from
-`FAILED` to `ACTIVE`.
-
-`BoundaryInfo` also reports:
-
-| Field | Meaning |
-| --- | --- |
-| `placement` | The durable backend and immutable physical namespace recorded by the definition event. |
-| `last_error` | Recorded provisioning error; empty after activation. |
-| `definition_position` | Position of the definition event in the admin boundary. |
-| `status_position` | Position of the latest lifecycle event. |
-
-There is currently no rename, placement update, or delete RPC. A boundary name
-has one immutable definition.
-
-### Placement rules
-
-| Runtime backend | `placement.backend` | `placement.namespace` |
-| --- | --- | --- |
-| PostgreSQL | `postgres` | PostgreSQL schema name. Multiple boundaries may share a schema because physical objects are boundary-prefixed. |
-| SQLite | `sqlite` | Must exactly equal the boundary name. Files are created or opened beneath `ORISUN_SQLITE_DIR`. |
-
-Boundary and PostgreSQL schema identifiers use the portable identifier
-contract: 1–63 characters, starting with a letter or underscore, followed by
-letters, digits, or underscores.
+A new store contains only its admin boundary, which records these definitions as
+events.
 
 ## CreateBoundary
 
-Use `CreateBoundary` to define a boundary and idempotently ensure its physical
-storage:
-
-```bash
-grpcurl -plaintext -d @ localhost:5005 orisun.Admin/CreateBoundary <<EOF
-{
-  "name": "orders",
-  "description": "Order lifecycle events",
-  "placement": {
-    "backend": "postgres",
-    "namespace": "public"
-  }
-}
-EOF
+```go
+created, err := store.CreateBoundary(ctx, boundary.Definition{
+	Name:        "orders",
+	Description: "Order lifecycle events",
+	Placement:   boundary.Placement{Backend: "postgres", Namespace: "public"},
+})
 ```
 
-The response initially contains `BOUNDARY_LIFECYCLE_STATUS_PROVISIONING`.
+`boundary` is the package `github.com/OrisunLabs/Orisun/boundary`.
 
-Use the same command to attach restored storage in the current format or the
-supported `0.13.0` upgrade format. Older storage formats are rejected:
+| Backend | `Placement.Backend` | `Placement.Namespace` |
+| --- | --- | --- |
+| PostgreSQL | `postgres` | The schema. Several boundaries may share one. |
+| SQLite | `sqlite` | The boundary name, exactly. |
 
-```bash
-grpcurl -plaintext -d @ localhost:5005 orisun.Admin/CreateBoundary <<EOF
-{
-  "name": "orders",
-  "description": "Restored orders",
-  "placement": {
-    "backend": "postgres",
-    "namespace": "orders"
-  }
-}
-EOF
-```
+Names and schemas are 1 to 63 characters, start with a letter or underscore, and
+contain only letters, digits, and underscores. This applies to both backends.
 
-The provisioner uses the same initialization and activation flow in both cases.
-There is no import flag or startup discovery. Use the original boundary name
-when attaching its existing tables or SQLite files; changing the name selects
-different physical storage. See
-[Boundary management](../operations/configuration#boundary-management).
+A definition cannot be renamed, moved, or deleted.
 
-## ListBoundaries
+## Boundary lifecycle
 
-```bash
-grpcurl -plaintext localhost:5005 orisun.Admin/ListBoundaries
-```
+`CreateBoundary` returns with status `PROVISIONING`. Storage is created afterward.
 
-The response includes active, provisioning, and failed definitions. Use it for
-readiness checks and operational inventory.
-
-## GetBoundary
-
-```bash
-grpcurl -plaintext \
-  -d '{"name":"orders"}' \
-  localhost:5005 orisun.Admin/GetBoundary
-```
-
-An unknown name returns `NOT_FOUND`.
-
-### Definition errors
-
-| gRPC code | Typical cause |
+| Status | Meaning |
 | --- | --- |
-| `INVALID_ARGUMENT` | Missing placement, invalid name, or empty backend/namespace. |
-| `ALREADY_EXISTS` | A definition already exists for that name, including definitions currently `FAILED`. |
-| `NOT_FOUND` | `GetBoundary` cannot find the requested definition. |
+| `PROVISIONING` | The definition is saved; storage may not exist yet. |
+| `ACTIVE` | Storage is ready. Each process then installs the boundary before accepting calls for it. |
+| `FAILED` | The last attempt failed. `LastError` says why. Orisun keeps retrying, so the status can still become `ACTIVE`. |
 
-Backend and namespace compatibility is checked by the asynchronous provisioner.
-An incompatible non-empty placement can therefore make the definition RPC
-succeed and the boundary subsequently become `FAILED`.
+`ACTIVE` is shared by every process, so a process can see it just before it has
+finished its own installation. Wait on `RequireBoundaryActive`, and use
+`GetBoundary` to notice a failure:
 
-## GetEventCount
-
-Counts are maintained by background projections and may briefly lag a successful
-write. They are operational statistics, not CCC observations.
-
-```bash
-grpcurl -plaintext \
-  -d '{"boundary":"orders"}' \
-  localhost:5005 orisun.Admin/GetEventCount
+```go
+// ensureBoundary creates a boundary unless it exists, then waits until this
+// process can use it.
+func ensureBoundary(ctx context.Context, store *sqlite.Store, definition boundary.Definition) error {
+	_, err := store.CreateBoundary(ctx, definition)
+	if err != nil && eventstore.CodeOf(err) != eventstore.CodeAlreadyExists {
+		return err
+	}
+	for store.RequireBoundaryActive(definition.Name) != nil {
+		current, err := store.GetBoundary(ctx, definition.Name)
+		if err != nil {
+			return err
+		}
+		if current.Status == boundary.StatusFailed {
+			return fmt.Errorf("provision %s: %s", definition.Name, current.LastError)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return nil
+}
 ```
 
-## Proto source
+Do not create a failed boundary again. The name is taken, and Orisun is already
+retrying it.
 
-The Admin protobuf source lives at [`proto/admin.proto`](https://github.com/OrisunLabs/Orisun/blob/main/proto/admin.proto).
+## GetBoundary and ListBoundaries
+
+```go
+orders, err := store.GetBoundary(ctx, "orders")
+all, err := store.ListBoundaries(ctx)
+```
+
+Besides the definition and status, each result has `LastError`,
+`DefinitionPosition`, and `StatusPosition`. The positions are in the admin
+boundary.
+
+## Attach restored storage
+
+`CreateBoundary` also attaches storage that already exists, such as a restored
+backup whose admin boundary is missing. Use the original name and placement,
+because the name selects the tables or files. The storage must be in a
+[supported format](../operations/upgrading-event-envelope).
+
+## Errors
+
+| Code | Cause |
+| --- | --- |
+| `CodeInvalidArgument` | Invalid name, or a missing backend or namespace. |
+| `CodeAlreadyExists` | The boundary is already defined, in any status. |
+| `CodeNotFound` | `GetBoundary` found no such boundary. |
+
+The backend and namespace are checked while provisioning. A placement that does
+not fit the running backend is accepted and then reported as `FAILED`.

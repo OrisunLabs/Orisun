@@ -3,8 +3,8 @@ title: Storage Backends
 description: Choose between PostgreSQL and SQLite deployment profiles.
 ---
 
-Orisun supports PostgreSQL and SQLite. The backend is selected
-with `ORISUN_BACKEND` or by using a backend-specific binary or Docker image.
+Orisun supports PostgreSQL and SQLite. You choose one by
+importing `embedded/postgres` or `embedded/sqlite`.
 
 ## Backend Matrix
 
@@ -15,7 +15,7 @@ with `ORISUN_BACKEND` or by using a backend-specific binary or Docker image.
 
 ## PostgreSQL
 
-PostgreSQL is the clustered backend. Multiple Orisun nodes can share one database. Each node publishes NATS wake-up hints for its own commits, so nodes that share a database must also share a NATS cluster to wake each other's subscriptions promptly. Writes also take a short per-boundary advisory lock while drawing public positions and committing, which preserves commit-ordered positions across concurrent writers.
+PostgreSQL is the clustered backend. Several processes can share one database. Each publishes NATS wake-up hints for its own commits, so processes that share a database must also share a NATS server or cluster to wake each other's subscriptions promptly. Writes also take a short per-boundary advisory lock while drawing public positions and committing, which preserves commit-ordered positions across concurrent writers.
 
 PostgreSQL stores:
 
@@ -49,12 +49,6 @@ SQLite is a complete single-node implementation, not a development-only fallback
 
 SQLite creates one event-log database file and one metadata database file per boundary in `ORISUN_SQLITE_DIR`. `{boundary}_metadata.db` stores projector checkpoints and count caches for that boundary. Keeping derived operational state out of the boundary event files prevents projector writes from contending with the event writer.
 
-```bash
-ORISUN_BACKEND=sqlite
-ORISUN_SQLITE_DIR=/var/lib/orisun/sqlite
-ORISUN_NATS_CLUSTER_ENABLED=false
-```
-
 Use `ORISUN_SQLITE_SYNCHRONOUS=FULL` for production durability. `FULL` is the
 recommended setting because an acknowledged SQLite WAL commit is fsynced before
 success returns. `NORMAL` is a throughput-oriented opt-out: SQLite can defer the
@@ -62,13 +56,13 @@ fsync until checkpointing, so an OS crash or power loss can lose commits that
 callers already saw as successful. Choose `NORMAL` only when that durability
 window is acceptable for the deployment.
 
-SQLite is rejected at startup when NATS clustering is enabled. There must be exactly one active Orisun writer node.
+SQLite is rejected at startup when NATS clustering is enabled. Exactly one process may open the files.
 
 Choose SQLite when a single active node is acceptable and simplicity matters. It is a production single-node backend, not a reduced local-development mode. For throughput, durability, and failover options such as boundary sharding, Litestream, and LiteFS, see [Scaling SQLite](../operations/deployment#scaling-sqlite).
 
 ## Boundary State
 
-A boundary is a logical domain. Boundaries isolate event logs, indexes, notification subjects, and projector checkpoints. The admin boundary contains the event-sourced boundary catalog. Use the Admin `CreateBoundary` RPC for both new and existing physical storage. Active servers and embedded stores provision and install the boundary's notification relay and subscriptions without a restart.
+A boundary is a logical domain. Boundaries isolate event logs, indexes, notification subjects, and projector checkpoints. The admin boundary contains the event-sourced boundary catalog. Use [`CreateBoundary`](../api/admin) for both new and existing physical storage. Running stores provision and install the boundary's notification relay and subscriptions without a restart.
 
 PostgreSQL maps boundaries to schemas. `ORISUN_PG_ADMIN_SCHEMA` identifies the
 admin boundary's schema:
@@ -110,5 +104,5 @@ an event replay:
 copy events between backends or convert older storage formats.
 
 Do not replay the source admin boundary as application data. Create the target
-application boundaries through its own Admin service so its catalog
+application boundaries with its own `CreateBoundary` so its catalog
 records placements for the target backend.

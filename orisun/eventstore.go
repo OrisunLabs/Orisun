@@ -146,8 +146,7 @@ func prepareRequestedEventsForSave(events []*EventToSave) (PreparedEventBatch, e
 		if err != nil {
 			return nil, fmt.Errorf("event %d data: %w", i, err)
 		}
-		// The gRPC contract historically accepts metadata objects (or null), not
-		// arbitrary JSON scalars. Keep that validation at the transport edge.
+		// Metadata is an object or null, not an arbitrary JSON scalar.
 		metadataJSON, err := prepareJSONObjectJSON(event.Metadata, false)
 		if err != nil {
 			return nil, fmt.Errorf("event %d metadata: %w", i, err)

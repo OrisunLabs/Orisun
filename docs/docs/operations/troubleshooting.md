@@ -7,52 +7,40 @@ Start with the symptom table, then use the focused sections below.
 
 | Symptom | Check |
 | --- | --- |
-| Cannot connect | PostgreSQL host and port, gRPC port, firewall, Docker networking. |
-| `ALREADY_EXISTS` | Expected CCC conflict; re-query context and retry only if the command is still valid. |
-| Boundary stays `PROVISIONING` or becomes `FAILED` | Inspect `Admin/GetBoundary.last_error`, placement, backend connectivity, and provisioning retry logs. |
+| The process exits during startup | Look for a `FATAL` log line. The PostgreSQL backend ends the process when it cannot connect or prepare its schema. |
+| `Start` fails with a NATS error | Another store already uses `ORISUN_NATS_PORT`, or the other cluster members are not running. |
+| `CodeAlreadyExists` from a save | Expected conflict: read the context again and retry only if the command is still valid. |
+| `CodeAlreadyExists` from `SubscribeToEvents` | Another subscription holds that subscriber name. After a crash, it is released within 15 seconds. |
+| `CodeFailedPrecondition` | The boundary does not exist or is not active in this process yet. |
+| Boundary stays `PROVISIONING` or becomes `FAILED` | Inspect `LastError` from `GetBoundary`, the placement, and the logs. |
 | Slow criteria queries | Missing JSON field indexes for the selected backend. |
 | Subscription lag | Backend query cost, handler/checkpoint progress, NATS health and connectivity between nodes, and idle threshold. |
 | Duplicate delivery | Expected when resuming from an application checkpoint that trails delivered events; deduplicate by event `position` or by a domain ID carried in event data. |
 | Cluster instability | NATS quorum, routes, unique ports, persistent store directories. |
 
-## gRPC Reflection
+## Boundary not active
 
-If `grpcurl localhost:5005 list` fails, check:
+Calls for unknown or not-yet-installed boundaries fail with
+`CodeFailedPrecondition`. Look at the catalog first:
 
-- `ORISUN_GRPC_PORT`
-- container port mappings
-- `ORISUN_GRPC_ENABLE_REFLECTION`
-
-```bash
-grpcurl -plaintext localhost:5005 list
-```
-
-## Boundary Not Found
-
-Requests to unknown or not-yet-installed boundaries are rejected. Query the
-catalog first:
-
-```bash
-grpcurl -plaintext localhost:5005 orisun.Admin/ListBoundaries
-grpcurl -plaintext \
-  -d '{"name":"orders"}' \
-  localhost:5005 orisun.Admin/GetBoundary
+```go
+boundaries, err := store.ListBoundaries(ctx)
 ```
 
 - If the definition is absent, call `CreateBoundary`; set
   the matching placement for storage that already uses the current format.
-- If it is `PROVISIONING`, wait; the definition event committed but the local
-  runtime is not ready yet.
-- If it is `FAILED`, inspect `last_error`. Verify that backend and namespace
+- If it is `PROVISIONING`, wait; the definition is saved but its storage is not
+  ready yet.
+- If it is `FAILED`, inspect `LastError`. Verify that backend and namespace
   match the running backend: PostgreSQL uses a schema, SQLite requires the
   boundary name.
 - Do not call create again for a failed definition. Its immutable name
-  already exists and the server is retrying it independently.
+  already exists and Orisun is retrying it.
 
 If startup reports an unsupported storage version or an existing admin store
 without its catalog, stop and verify the restored backup and source version.
 Only `0.13.0` upgrades in place. Older and unversioned stores require export
-with their matching binary and import into fresh storage; see the
+with their matching version and import into fresh storage; see the
 [storage upgrade policy](./upgrading-event-envelope). Do not change version markers
 or assume that restoring application tables restores the admin catalog.
 
@@ -66,7 +54,7 @@ Boundary notifications are hints. If lag persists:
 1. Check the backend is reachable and the subscription query can read its stable ascending prefix.
 2. Check handler latency and application/projector checkpoint progress.
 3. Check `ORISUN_SUBSCRIPTION_IDLE_THRESHOLD` and backend read-pool contention.
-4. Check NATS health, and that nodes sharing a database share a NATS cluster.
+4. Check NATS health, and that processes sharing a database share NATS.
 
 Publisher checkpoints and legacy event-stream retention no longer control
 subscription delivery. Healthy NATS is required for live delivery. Idle watchdog hints recover missed

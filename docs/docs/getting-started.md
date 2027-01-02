@@ -1,357 +1,183 @@
 ---
 id: getting-started
 title: Getting Started
-description: Choose a backend, run Orisun, and verify the gRPC API.
+description: Embed Orisun in a Go application, create a boundary, and save the first event.
 slug: /getting-started
 ---
 
-Orisun is an event database for decisions that must stay correct as facts change: preserve the event history a command depends on, commit only when its declared context is still current, and deliver matching committed events sequentially within each subscription without running a separate broker.
+Orisun is an event database that runs inside your application. You import a Go
+package, start a store, and call it directly. There is no Orisun server to
+deploy and no network API between your code and the store.
 
-These pages describe the breaking changes after `0.13.0`. When reading **Next**,
-build the checked-out source for its notification and storage behavior. Select
-**0.13.0** in the version menu when running that release; it already supports
-`SaveEventsV2`.
-
-You can run Orisun as a release binary, a Docker image, or an embedded Go package. Docker Compose is convenient for trying the full stack, but production deployments can run the binary directly under systemd, Nomad, Kubernetes, Fly, Render, or any process supervisor.
-
-This guide starts a standalone server. If you want Orisun inside a Go process, go to [Go Embedding](./embedding/go).
+:::note
+These pages describe the unreleased version. Release `0.18.0` and earlier also
+ran as a standalone gRPC server with client libraries. If you use that server,
+select your release in the version menu, and see
+[Moving from the server](./operations/moving-from-the-server) before upgrading.
+:::
 
 ## Before you start
 
-You need:
+You need Go 1.27.5 or later. Add the module at the revision you intend to run:
 
-- an Orisun release binary or Docker
-- `grpcurl` for the verification command
-- a boundary name for your application events
-- a separate boundary for Orisun admin state
-
-The examples use:
-
-| Boundary | Purpose |
-| --- | --- |
-| `orders` | application events |
-| `orisun_admin` | boundary catalog and admin projections |
-
-## Fastest local path
-
-Use SQLite first when you want the shortest feedback loop. To try the upcoming
-release, build the checked-out source:
-
-1. Build `orisun-sqlite` with the commands under [Install a binary](#install-a-binary).
-2. Start it with the [SQLite binary example](#run-sqlite-from-a-binary).
-3. Verify the server with [grpcurl](#verify-the-api).
-4. Create the `orders` boundary with [Create the application boundary](#create-the-application-boundary).
-5. Save the first event with [Save your first event](#save-your-first-event).
-
-You can move to PostgreSQL later without changing the EventStore API.
-
-## Choose how to run
-
-| Runtime | Use when | Start here |
-| --- | --- | --- |
-| Release binary | You want to deploy Orisun directly as a server process. | [Install a binary](#install-a-binary) |
-| Docker image | You want a packaged container or Docker Compose for local setup. | [Run SQLite with Docker](#run-sqlite-with-docker) |
-| Embedded Go package | You want Orisun inside your service process. | [Go Embedding](./embedding/go) |
-
-:::note
-Release downloads and channel tags contain published releases, not necessarily
-the source described by Next. Use a source build for Next and pin a versioned
-image tag for a deployed release.
-:::
+```bash
+go get 'github.com/OrisunLabs/Orisun@<revision>'
+```
 
 ## Choose a backend
 
-| Backend | Best for | Multi-node | Binary | Docker Hub image | GHCR image |
-| --- | --- | --- | --- | --- | --- |
-| SQLite | Embedded apps, edge services, development, single-node production | No | `orisun-sqlite` | `orisunlabs/orisun:sqlite` | `ghcr.io/orisunlabs/orisun:sqlite` |
-| PostgreSQL | Clustered deployments, larger datasets, shared database platforms | Yes | `orisun-pg` | `orisunlabs/orisun:pg` | `ghcr.io/orisunlabs/orisun:pg` |
+| Backend | Package | Best for | Multiple processes |
+| --- | --- | --- | --- |
+| SQLite | `embedded/sqlite` | One process with no separate database | No |
+| PostgreSQL | `embedded/postgres` | Several processes sharing one log, or database-managed operations | Yes |
 
-Both backends expose the same EventStore and Admin gRPC APIs.
+Each package links only its own backend. Both stores have the same methods, so
+you can start with SQLite and move to PostgreSQL later.
 
-## Choose NATS mode
+## Run with SQLite
 
-Orisun starts embedded NATS with JetStream enabled by default. Core NATS carries
-subscription wake-ups; JetStream provides leases and admin messaging. That is the simplest path for local development, standalone binaries, containers, and embedded Go services.
+This program starts a store, creates the `orders` boundary, saves one event, and
+reads it back:
 
-If you already operate a JetStream-enabled NATS server, set `ORISUN_NATS_URL`:
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/OrisunLabs/Orisun/boundary"
+	"github.com/OrisunLabs/Orisun/config"
+	"github.com/OrisunLabs/Orisun/embedded/sqlite"
+	"github.com/OrisunLabs/Orisun/eventstore"
+	"github.com/OrisunLabs/Orisun/logging"
+	"github.com/OrisunLabs/Orisun/orisun"
+)
+
+func main() {
+	ctx := context.Background()
+
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
+	store, err := sqlite.Start(ctx, cfg, logging.InitializeDefaultLogger(cfg.Logging))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer store.Close()
+
+	if err := ensureBoundary(ctx, store, boundary.Definition{
+		Name:        "orders",
+		Description: "Order events",
+		Placement:   boundary.Placement{Backend: "sqlite", Namespace: "orders"},
+	}); err != nil {
+		log.Fatal(err)
+	}
+
+	position, err := store.SaveEventsV2(ctx, []orisun.EventWithMapTags{{
+		EventType: "OrderPlaced",
+		Data:      map[string]any{"customer_id": "c-1", "amount": 45},
+		Metadata:  map[string]any{"source": "checkout"},
+	}}, "orders", nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("saved at", *position)
+
+	events, err := store.GetEvents(ctx, &orisun.GetEventsRequest{Boundary: "orders", Count: 100})
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, event := range events {
+		fmt.Println(event.EventType, event.Data)
+	}
+}
+
+// ensureBoundary creates a boundary unless it exists, then waits until this
+// process can use it.
+func ensureBoundary(ctx context.Context, store *sqlite.Store, definition boundary.Definition) error {
+	_, err := store.CreateBoundary(ctx, definition)
+	if err != nil && eventstore.CodeOf(err) != eventstore.CodeAlreadyExists {
+		return err
+	}
+	for store.RequireBoundaryActive(definition.Name) != nil {
+		current, err := store.GetBoundary(ctx, definition.Name)
+		if err != nil {
+			return err
+		}
+		if current.Status == boundary.StatusFailed {
+			return fmt.Errorf("provision %s: %s", definition.Name, current.LastError)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return nil
+}
+```
+
+Run it:
 
 ```bash
-ORISUN_NATS_URL=nats://localhost:4222
+go run .
 ```
-
-Embedded Go callers can also use Orisun's in-process NATS connection and JetStream handles directly, or pass caller-owned NATS handles. See [Go Embedding](./embedding/go#postgresql-embedding).
-
-SQLite is single-node only. Keep `ORISUN_NATS_CLUSTER_ENABLED=false` for SQLite deployments.
-
-### When to choose SQLite
-
-Choose SQLite when one active Orisun node is enough and operational simplicity matters more than clustering. SQLite mode is complete: it stores the event log, admin state, index metadata, projector checkpoints, and JSON criteria indexes. Event logs live in one `{boundary}.db` file per boundary; derived operational state lives in one `{boundary}_metadata.db` file per boundary.
-
-### When to choose PostgreSQL
-
-Choose PostgreSQL when you need multiple Orisun nodes, want database-level operational tooling, or expect the event log to grow beyond a single-node operational profile.
-
-## Install a binary
-
-Download a release asset for your OS, architecture, and backend from [GitHub Releases](https://github.com/OrisunLabs/Orisun/releases). Asset names follow this pattern:
-
-| Binary | Includes |
-| --- | --- |
-| `orisun-pg-<os>-<arch>` | PostgreSQL |
-| `orisun-sqlite-<os>-<arch>` | SQLite only |
-
-For example, on Linux amd64:
-
-```bash
-VERSION="<release-version>"
-
-curl -L \
-  "https://github.com/OrisunLabs/Orisun/releases/download/v${VERSION}/orisun-sqlite-linux-amd64" \
-  -o orisun-sqlite
-
-chmod +x ./orisun-sqlite
-```
-
-Use a binary built from this release with the current client contract. To build
-the checked-out source locally:
-
-```bash
-./build.sh "$(go env GOOS)" "$(go env GOARCH)" dev sqlite
-cp "./build/orisun-sqlite-$(go env GOOS)-$(go env GOARCH)" ./orisun-sqlite
-
-# For PostgreSQL instead:
-./build.sh "$(go env GOOS)" "$(go env GOARCH)" dev pg
-cp "./build/orisun-pg-$(go env GOOS)-$(go env GOARCH)" ./orisun-pg
-```
-
-## Run SQLite from a binary
-
-SQLite is the fastest way to start a local or single-node Orisun server without a separate database.
-
-```bash
-mkdir -p ./data/orisun/sqlite ./data/orisun/nats
-
-ORISUN_BACKEND=sqlite \
-ORISUN_SQLITE_DIR=./data/orisun/sqlite \
-ORISUN_NATS_STORE_DIR=./data/orisun/nats \
-ORISUN_NATS_CLUSTER_ENABLED=false \
-ORISUN_ADMIN_BOUNDARY=orisun_admin \
-./orisun-sqlite
-```
-
-SQLite production deployments should use `ORISUN_SQLITE_SYNCHRONOUS=FULL`
-(the recommended setting). `NORMAL` is only for deployments that knowingly trade
-crash/power-loss durability for write throughput.
-
-## Run PostgreSQL from a binary
-
-PostgreSQL mode expects an existing PostgreSQL database. Create the database with your normal database tooling; Orisun initializes the
-configured admin schema and catalogued boundary storage, then start Orisun with connection settings:
-
-```bash
-ORISUN_BACKEND=postgres \
-ORISUN_PG_HOST=localhost \
-ORISUN_PG_PORT=5432 \
-ORISUN_PG_USER=postgres \
-ORISUN_PG_PASSWORD='password@1' \
-ORISUN_PG_NAME=orisun \
-ORISUN_PG_ADMIN_SCHEMA=admin \
-ORISUN_ADMIN_BOUNDARY=orisun_admin \
-ORISUN_NATS_STORE_DIR=./data/orisun/nats \
-./orisun-pg
-```
-
-## Run SQLite with Docker
-
-Create `docker-compose.yml`:
-
-```yaml
-services:
-  orisun:
-    image: orisunlabs/orisun:sqlite
-    environment:
-      ORISUN_BACKEND: sqlite
-      ORISUN_SQLITE_DIR: /var/lib/orisun/sqlite
-      ORISUN_NATS_STORE_DIR: /var/lib/orisun/nats
-      ORISUN_NATS_CLUSTER_ENABLED: "false"
-      ORISUN_ADMIN_BOUNDARY: orisun_admin
-    ports:
-      - "5005:5005"
-      - "8991:8991"
-    volumes:
-      - orisun-data:/var/lib/orisun
-    restart: unless-stopped
-
-volumes:
-  orisun-data:
-```
-
-Start the server:
-
-```bash
-docker compose up -d
-```
-
-## Run PostgreSQL with Docker Compose
-
-Create `docker-compose.yml`:
-
-```yaml
-services:
-  postgres:
-    image: postgres:17.5-alpine3.22
-    environment:
-      POSTGRES_DB: orisun
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password@1
-    ports:
-      - "5434:5432"
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-
-  orisun:
-    image: orisunlabs/orisun:pg
-    environment:
-      ORISUN_PG_HOST: postgres
-      ORISUN_PG_PORT: 5432
-      ORISUN_PG_USER: postgres
-      ORISUN_PG_PASSWORD: password@1
-      ORISUN_PG_NAME: orisun
-      ORISUN_PG_ADMIN_SCHEMA: admin
-      ORISUN_NATS_STORE_DIR: /var/lib/orisun/nats
-      ORISUN_ADMIN_BOUNDARY: orisun_admin
-    ports:
-      - "5005:5005"
-      - "8991:8991"
-    volumes:
-      - orisun-data:/var/lib/orisun
-    depends_on:
-      - postgres
-    restart: unless-stopped
-
-volumes:
-  postgres-data:
-  orisun-data:
-```
-
-Start the stack:
-
-```bash
-docker compose up -d
-```
-
-## Verify the API
-
-```bash
-grpcurl -plaintext localhost:5005 list
-```
-
-Expected services include:
 
 ```text
-orisun.Admin
-orisun.EventStore
+saved at {1 1}
+OrderPlaced {"amount":45,"customer_id":"c-1"}
 ```
 
-:::warning
-Orisun does not authenticate requests. Restrict who can reach the gRPC port before
-production use; see [Security](./operations/security).
-:::
+Running it again adds another event, because this save is unconditional. Data is
+kept in `./data/orisun` unless you change
+[`ORISUN_SQLITE_DIR` and `ORISUN_NATS_STORE_DIR`](./operations/configuration).
 
-## Create the application boundary
+What the program does:
 
-A fresh installation contains only the admin boundary. Create the application
-boundary through the event-backed Admin API before writing application events.
-Use the placement for the backend you started:
+- `config.LoadConfig` reads `ORISUN_` environment variables and fills in defaults.
+  You can also set fields on the returned value.
+- `sqlite.Start` opens storage and starts an embedded NATS server in the same
+  process. NATS listens on port `4224` by default; see [Security](./operations/security).
+- `CreateBoundary` records the definition and returns before storage is ready.
+  `ensureBoundary` waits for this process to finish installing it.
+- `SaveEventsV2` with `nil` observations is an unconditional append. Commands that
+  read before writing should pass what they read; the [Tutorial](./tutorial)
+  builds that loop.
+
+## Run with PostgreSQL
+
+Start a database:
 
 ```bash
-# SQLite
-grpcurl -plaintext \
-  -d '{"name":"orders","description":"Order events","placement":{"backend":"sqlite","namespace":"orders"}}' \
-  localhost:5005 orisun.Admin/CreateBoundary
-
-# PostgreSQL
-grpcurl -plaintext \
-  -d '{"name":"orders","description":"Order events","placement":{"backend":"postgres","namespace":"public"}}' \
-  localhost:5005 orisun.Admin/CreateBoundary
+docker run --rm -p 5434:5432 \
+  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=orisun \
+  postgres:17-alpine
 ```
 
-`CreateBoundary` returns `PROVISIONING`. Wait until `GetBoundary` reports
-`BOUNDARY_LIFECYCLE_STATUS_ACTIVE` before sending the first write. If a
-clustered node briefly returns `FAILED_PRECONDITION`, retry while its local
-runtime installation converges:
+Then change three things in the program:
 
-```bash
-grpcurl -plaintext \
-  -d '{"name":"orders"}' \
-  localhost:5005 orisun.Admin/GetBoundary
+```go
+import "github.com/OrisunLabs/Orisun/embedded/postgres"
+
+store, err := postgres.Start(ctx, cfg, logging.InitializeDefaultLogger(cfg.Logging))
+defer store.Close(context.Background())
+
+// PostgreSQL places a boundary in a schema, which several boundaries may share.
+Placement: boundary.Placement{Backend: "postgres", Namespace: "public"},
 ```
 
-PostgreSQL application placements are catalog state; they are not configured
-through environment mappings.
-
-## Save your first event
-
-This first write is deliberately unconditional, so it omits `consistency`:
-
-```bash
-grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/SaveEventsV2 <<EOF
-{
-  "boundary": "orders",
-  "events": [
-    {
-      "event_type": "OrderPlaced",
-      "data": "{\"customer_id\":\"c-1\",\"amount\":45}",
-      "metadata": "{\"source\":\"checkout\"}"
-    }
-  ]
-}
-EOF
-```
-
-For a fresh SQLite `orders` boundary, the response contains its write ID and
-committed log position (other backends can assign different position values):
-
-```json
-{
-  "log_position": {
-    "commit_position": 1,
-    "prepare_position": 1
-  },
-  "write_id": "1:1"
-}
-```
-
-Orisun stores the API `event_type` value in event `data` as the canonical `__eventType` JSON key and derives returned event types from that key. You do not need to duplicate it in your payload, and later queries or indexes can match `__eventType` with normal content criteria.
-
-Application commands that read before writing should not remain
-unconditional. Preserve each complete query and its latest matching position
-in `SaveEventsV2.consistency`; the [Tutorial](./tutorial) builds that full loop.
-
-## Release artifacts
-
-Orisun publishes both release binaries and Docker images.
-
-Binary assets are attached to each GitHub release:
-
-| Asset | Backend |
-| --- | --- |
-| `orisun-pg-linux-amd64`, `orisun-pg-darwin-arm64`, ... | PostgreSQL |
-| `orisun-sqlite-linux-amd64`, `orisun-sqlite-darwin-arm64`, ... | SQLite only |
-
-Docker images are published to Docker Hub and GitHub Container Registry with the same backend flavor tags:
-
-| Tag | Backend |
-| --- | --- |
-| `orisunlabs/orisun:pg` | PostgreSQL |
-| `orisunlabs/orisun:sqlite` | SQLite only |
-| `orisunlabs/orisun:<version>-pg` | PostgreSQL release |
-| `orisunlabs/orisun:<version>-sqlite` | SQLite-only release |
-
-Use the same tag names under `ghcr.io/orisunlabs/orisun`, for example `ghcr.io/orisunlabs/orisun:<version>-pg`.
+The defaults match the container above. For another database, set
+`ORISUN_PG_HOST`, `ORISUN_PG_PORT`, `ORISUN_PG_USER`, `ORISUN_PG_PASSWORD`, and
+`ORISUN_PG_NAME`. Orisun creates its own schemas and tables; the database itself
+must exist.
 
 ## Next steps
 
-- Learn the consistency model in [Command Context Consistency](./concepts/command-context-consistency).
-- Read and subscribe with the [EventStore API](./api/eventstore).
-- Review production settings in [Configuration](./operations/configuration).
+- Build a command with a consistency check in the [Tutorial](./tutorial).
+- Learn the model in [Command Context Consistency](./concepts/command-context-consistency).
+- Look up calls in the [Store API](./api/eventstore).
+- Plan production settings with [Deployment](./operations/deployment).

@@ -113,6 +113,13 @@ func (s *EventStore) EnableOpenTelemetryMetrics() error {
 	return nil
 }
 
+// EnableOpenTelemetryMetrics attaches event-store instruments to the host
+// application's global OpenTelemetry MeterProvider. Call it after setting that
+// provider. Metrics are disabled until this is called.
+func (c *OrisunServer) EnableOpenTelemetryMetrics() error {
+	return c.eventStore.EnableOpenTelemetryMetrics()
+}
+
 func (s *EventStore) savePreparedWithMetrics(
 	ctx context.Context,
 	saver EventsSaver,

@@ -13,11 +13,8 @@ import (
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
-	"github.com/OrisunLabs/Orisun/orisun/grpcapi"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc/codes"
-	grpcstatus "google.golang.org/grpc/status"
 )
 
 func TestPostgresGroupCommit_Unconditional(t *testing.T) {
@@ -539,44 +536,44 @@ func TestPostgresSavePreparedValidatesEveryQueryObservation(t *testing.T) {
 	_, _, err = saver.SavePrepared(t.Context(), prepared, "test_boundary", []orisun.ConsistencyCheck{checks[2]})
 	require.Equal(t, statuscode.AlreadyExists, statuscode.CodeOf(err))
 
-	api := grpcapi.AdaptEventStore(orisun.NewEventStoreServer(
+	api := orisun.NewEventStoreServer(
 		nil, saver, nil, nil, nil, logger,
-	))
-	rpcConsistency := []*grpcapi.ConsistencyObservation{
+	)
+	requestConsistency := []*orisun.ConsistencyObservation{
 		{
-			Query: &grpcapi.Query{Criteria: []*grpcapi.Criterion{{Tags: []*grpcapi.Tag{
-				{Key: "aggregate", Value: "rpc-context"},
+			Query: &orisun.Query{Criteria: []*orisun.Criterion{{Tags: []*orisun.Tag{
+				{Key: "aggregate", Value: "request-context"},
 			}}}},
-			Position: &grpcapi.Position{CommitPosition: -1, PreparePosition: -1},
+			Position: &orisun.Position{CommitPosition: -1, PreparePosition: -1},
 		},
 		{
-			Query: &grpcapi.Query{Criteria: []*grpcapi.Criterion{{Tags: []*grpcapi.Tag{
+			Query: &orisun.Query{Criteria: []*orisun.Criterion{{Tags: []*orisun.Tag{
 				{Key: "aggregate", Value: "account-a"},
 			}}}},
-			Position: &grpcapi.Position{
+			Position: &orisun.Position{
 				CommitPosition: checks[0].Position.CommitPosition, PreparePosition: checks[0].Position.PreparePosition,
 			},
 		},
 	}
-	rpcRequest := func() *grpcapi.SaveEventsV2Request {
-		return &grpcapi.SaveEventsV2Request{
-			Boundary: "test_boundary", Consistency: rpcConsistency,
-			Events: []*grpcapi.EventToSave{{
-				EventType: "RPCWinner",
-				Data:      `{"aggregate":"rpc-context"}`, Metadata: `{}`,
+	saveRequest := func() *orisun.SaveEventsV2Request {
+		return &orisun.SaveEventsV2Request{
+			Boundary: "test_boundary", Consistency: requestConsistency,
+			Events: []*orisun.EventToSave{{
+				EventType: "RequestWinner",
+				Data:      `{"aggregate":"request-context"}`, Metadata: `{}`,
 			}},
 		}
 	}
-	if _, err = api.SaveEventsV2(t.Context(), rpcRequest()); err != nil {
-		t.Fatalf("SaveEventsV2 RPC backed by PostgreSQL: %v", err)
+	if _, err = api.SaveEventsV2(t.Context(), saveRequest()); err != nil {
+		t.Fatalf("SaveEventsV2 backed by PostgreSQL: %v", err)
 	}
-	if _, err = api.SaveEventsV2(t.Context(), rpcRequest()); grpcstatus.Code(err) != codes.AlreadyExists {
-		t.Fatalf("stale SaveEventsV2 RPC error = %v", err)
+	if _, err = api.SaveEventsV2(t.Context(), saveRequest()); statuscode.CodeOf(err) != statuscode.AlreadyExists {
+		t.Fatalf("stale SaveEventsV2 error = %v", err)
 	}
 	require.NoError(t, db.QueryRowContext(t.Context(),
-		`SELECT COUNT(*) FROM public.test_boundary_orisun_es_event WHERE data->>'aggregate' = 'rpc-context'`,
+		`SELECT COUNT(*) FROM public.test_boundary_orisun_es_event WHERE data->>'aggregate' = 'request-context'`,
 	).Scan(&rejectedCount))
-	require.Equal(t, 1, rejectedCount, "stale RPC retry must not persist")
+	require.Equal(t, 1, rejectedCount, "stale retry must not persist")
 }
 
 func TestPostgresGroupCommit_CheckedBatchMatchesSequentialSemantics(t *testing.T) {

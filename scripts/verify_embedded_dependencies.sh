@@ -12,35 +12,31 @@ targets=(
 
 dependencies="$(go list -tags=orisun_embedded -deps "${targets[@]}")"
 for forbidden in \
-  '^google\.golang\.org/grpc($|/)' \
   '^github\.com/nats-io($|/)' \
-  '^github\.com/OrisunLabs/Orisun/(server|nats|postgres|embedded/postgres|orisun/grpcapi)($|/)'
+  '^github\.com/OrisunLabs/Orisun/(nats|postgres|embedded)($|/)'
 do
   if matches="$(printf '%s\n' "${dependencies}" | grep -E "${forbidden}")"; then
-    echo "embedded dependency guard rejected transport/server packages:" >&2
+    echo "embedded dependency guard rejected transport/runtime packages:" >&2
     printf '%s\n' "${matches}" >&2
     exit 1
   fi
 done
 
-embedded_packages=(
-  ./embedded/sqlite
-  ./embedded/postgres
-)
-embedded_dependencies="$(go list -deps "${embedded_packages[@]}")"
-if matches="$(printf '%s\n' "${embedded_dependencies}" | grep -E '^google\.golang\.org/(grpc|protobuf)($|/)')"; then
-  echo "embedded package dependency guard rejected gRPC/protobuf packages:" >&2
+# Each embedding package must leave the other backend out of the program.
+check_backend() {
+  local package="$1" other="$2"
+  if go list -deps "${package}" | grep -qE "^github\.com/OrisunLabs/Orisun/${other}($|/)"; then
+    echo "${package} must not import the ${other} backend" >&2
+    exit 1
+  fi
+}
+check_backend ./embedded/sqlite postgres
+check_backend ./embedded/postgres sqlite
+
+if matches="$(go list -deps -test ./... | grep -E '^google\.golang\.org/(grpc|protobuf)($|/)')"; then
+  echo "dependency guard rejected gRPC/protobuf packages:" >&2
   printf '%s\n' "${matches}" >&2
   exit 1
 fi
 
-generated_files=(
-  orisun/grpcapi/*.pb.go
-)
-if matches="$(grep -l -E '^//go:build' "${generated_files[@]}" || true)"; [[ -n "${matches}" ]]; then
-  echo "generated protobuf files must not contain handwritten build constraints:" >&2
-  printf '%s\n' "${matches}" >&2
-  exit 1
-fi
-
-echo "Embedded core and runtimes are gRPC/protobuf-free."
+echo "Embedded dependencies are isolated and free of gRPC/protobuf."

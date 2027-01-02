@@ -8,19 +8,11 @@ on:
     paths:
       - 'go.mod'
       - 'go.sum'
-      - 'clients/node/package.json'
-      - 'clients/node/package-lock.json'
-      - 'clients/go/go.mod'
-      - 'clients/go/go.sum'
   pull_request:
     branches: [ main ]
     paths:
       - 'go.mod'
       - 'go.sum'
-      - 'clients/node/package.json'
-      - 'clients/node/package-lock.json'
-      - 'clients/go/go.mod'
-      - 'clients/go/go.sum'
   workflow_dispatch:  # Allow manual triggering
 
 jobs:
@@ -42,27 +34,3 @@ jobs:
         with:
           go-version-input: '1.27.5'
           go-package: './...'
-
-  node-scan:
-    name: Node.js Dependency Scan
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          submodules: recursive
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: 'clients/node/package-lock.json'
-
-      - name: Install dependencies
-        run: cd clients/node && npm ci
-
-      - name: Run npm audit
-        run: cd clients/node && npm audit
-        continue-on-error: true  # Don't fail the build, just report

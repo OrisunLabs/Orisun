@@ -1,370 +1,93 @@
 ---
 title: Go Embedding
-description: Run Orisun directly inside a Go service.
+description: Start, configure, and stop an Orisun store inside a Go application.
 ---
 
-Go services can embed Orisun directly instead of running the gRPC server as a separate process.
+Orisun runs inside your Go process. [Getting Started](../getting-started) has a
+complete program, and the [Store API](../api/eventstore) lists every call. This
+page covers how the store fits into an application.
 
-This guide describes the selected documentation version. `v0.13.0` already
-supports `SaveEventsV2`; notification simplification and backend removal are
-changes after that release. For **Next**, build against the exact source revision
-you intend to run:
+Go is the only supported host language today. Applications in other languages can
+stay on the `0.18.0` server and its clients.
 
-```bash
-go get 'github.com/OrisunLabs/Orisun@<revision>'
-```
+## Choose a package
 
-For production, pin the exact release version that contains the APIs you use
-instead of leaving a branch selector in `go.mod`. The `v0.13.0` release supports `SaveEventsV2`.
+- `embedded/postgres` links the PostgreSQL backend.
+- `embedded/sqlite` links the SQLite backend.
 
-Startup upgrades storage from `0.13.0`. Older formats are rejected;
-see the [storage upgrade policy](../operations/upgrading-event-envelope).
+Neither pulls in the other backend. Pin an exact version or revision in `go.mod`.
 
-Backend-specific embedding packages keep deployments explicit:
+## Configure
 
-- `embedded/postgres` imports the PostgreSQL backend.
-- `embedded/sqlite` imports the SQLite backend.
-- Neither package needs the unused backend.
-
-Use embedding when Orisun should be part of your service process. Use the standalone server when you want a separate operational boundary and language-agnostic gRPC access.
-
-## PostgreSQL Embedding
+`config.LoadConfig` reads the `ORISUN_` [environment variables](../operations/configuration)
+and fills in defaults. You can also set fields in code:
 
 ```go
-import (
-	"context"
-
-	embeddedpg "github.com/OrisunLabs/Orisun/embedded/postgres"
-	"github.com/OrisunLabs/Orisun/config"
-	"github.com/OrisunLabs/Orisun/logging"
-)
-
-func start(ctx context.Context) (*embeddedpg.Store, error) {
-	cfg := config.InitializeConfig()
-	cfg.Backend.Type = "postgres"
-	logger := logging.InitializeDefaultLogger(cfg.Logging)
-	return embeddedpg.Start(ctx, cfg, logger)
-}
-```
-
-By default, embedded stores start embedded NATS JetStream in the same process.
-Use the store's NATS handles when your host process wants direct access without connecting to a NATS URL:
-
-```go
-nc := store.NATSConnection()
-js := store.JetStream()
-```
-
-To use an existing JetStream-enabled NATS server instead:
-
-```go
-store, err := embeddedpg.Start(
-	ctx,
-	cfg,
-	logger,
-	embeddedpg.WithNATSURL("nats://localhost:4222"),
-)
-```
-
-If your service already owns a NATS connection or JetStream handle, pass it directly:
-
-```go
-store, err := embeddedpg.Start(ctx, cfg, logger, embeddedpg.WithNATSConnection(conn))
-store, err = embeddedpg.Start(ctx, cfg, logger, embeddedpg.WithJetStream(js))
-```
-
-## SQLite Embedding
-
-```go
-import (
-	"context"
-
-	embeddedsqlite "github.com/OrisunLabs/Orisun/embedded/sqlite"
-	"github.com/OrisunLabs/Orisun/config"
-	"github.com/OrisunLabs/Orisun/logging"
-)
-
-func start(ctx context.Context) (*embeddedsqlite.Store, error) {
-	cfg := config.InitializeConfig()
-	cfg.Backend.Type = "sqlite"
-	cfg.Nats.Cluster.Enabled = false
-	logger := logging.InitializeDefaultLogger(cfg.Logging)
-	return embeddedsqlite.Start(ctx, cfg, logger)
-}
-```
-
-SQLite embedding supports the same NATS options:
-
-```go
-store, err := embeddedsqlite.Start(
-	ctx,
-	cfg,
-	logger,
-	embeddedsqlite.WithNATSURL("nats://localhost:4222"),
-)
-```
-
-SQLite remains single-node only. Keep `cfg.Nats.Cluster.Enabled = false`.
-
-## Embedded boundary management
-
-The examples below use:
-
-```go
-import (
-	"context"
-	"fmt"
-	"time"
-
-	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
-)
-```
-
-Use `CreateBoundary` when the embedded runtime should create the physical
-storage:
-
-```go
-created, err := store.CreateBoundary(ctx, boundarymodel.Definition{
-	Name:        "orders",
-	Description: "Order lifecycle events",
-	Placement: boundarymodel.Placement{
-		Backend:   "sqlite",
-		Namespace: "orders",
-	},
-})
+cfg, err := config.LoadConfig()
 if err != nil {
 	return err
 }
-_ = created // the initial status is PROVISIONING
+cfg.Sqlite.Dir = "/var/lib/myapp/events"
+cfg.Nats.StoreDir = "/var/lib/myapp/nats"
+
+store, err := sqlite.Start(ctx, cfg, logging.InitializeDefaultLogger(cfg.Logging))
 ```
 
-For PostgreSQL use backend `postgres` and a schema namespace. SQLite requires the
-namespace to equal the boundary name.
+The store stops when `ctx` is canceled, so pass a context that lives as long as
+the application, not one from a request.
 
-Creation is asynchronous because the method first emits a durable definition
-event. Poll `GetBoundary` before using the boundary:
+Share one store across the whole process. It is safe for concurrent use, and
+concurrent saves are grouped into shared commits.
+
+## NATS
+
+Orisun uses NATS to wake subscriptions and to hold leases. By default each store
+starts an embedded NATS server in your process. It listens on port `4224` on every
+interface and does not ask for credentials, so firewall that port. Two stores on
+one machine need different ports; set `cfg.Nats.Port` to `-1` to pick a free one.
+
+To use a NATS server you already run, with JetStream enabled, pass it to `Start`.
+Orisun then opens no port of its own:
 
 ```go
-for {
-	boundary, err := store.GetBoundary(ctx, "orders")
-	if err != nil {
-		return err
-	}
-	switch boundary.Status {
-	case boundarymodel.StatusActive:
-		// Shared provisioning completed; the local runtime may still be installing.
-		// Retry a brief FAILED_PRECONDITION from event operations.
-		goto ready
-	case boundarymodel.StatusFailed:
-		// Provisioning is retried automatically; expose the current cause.
-		return fmt.Errorf("provision orders: %s", boundary.LastError)
-	}
-	if err := sleepContext(ctx, 100*time.Millisecond); err != nil {
-		return err
-	}
-}
-
-ready:
+store, err := sqlite.Start(ctx, cfg, logger, sqlite.WithNATSURL("nats://localhost:4222"))
+store, err := sqlite.Start(ctx, cfg, logger, sqlite.WithNATSConnection(conn))
+store, err := sqlite.Start(ctx, cfg, logger, sqlite.WithJetStream(js))
 ```
 
-Here `sleepContext` is any context-aware delay used by the host application.
-Avoid an unbounded `time.Sleep` loop during shutdown.
+`embedded/postgres` has the same options. `store.NATSConnection()` and
+`store.JetStream()` return whichever connection the store uses.
 
-```go
-func sleepContext(ctx context.Context, delay time.Duration) error {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-```
+## Several processes
 
-Use `CreateBoundary` to attach restored storage in the current format:
+With PostgreSQL, any number of processes may open the same database. They share
+boundaries, subscription leases, and consistency checks. Connect them through one
+NATS server or cluster so that a commit in one process promptly wakes
+subscriptions in the others. See [Deployment](../operations/deployment#several-processes).
 
-```go
-existing, err := store.CreateBoundary(ctx, boundarymodel.Definition{
-	Name:        "orders",
-	Description:          "Existing order event log",
-	Placement: boundarymodel.Placement{
-		Backend:   "postgres",
-		Namespace: "orders",
-	},
-})
-if err != nil {
-	return err
-}
-_ = existing // wait for ACTIVE
-```
+SQLite supports one process at a time. `Start` refuses a configuration with NATS
+clustering enabled.
 
-The definition is returned as `PROVISIONING`; the provisioner opens the
-existing storage, validates the storage format, and then activates it.
-Duplicate create commands return an already-exists error because every
-successful command must produce exactly one definition event.
+## Startup
 
-Inspect the complete event-rebuilt catalog with:
+`Start` returns once the boundaries already in the catalog are installed. It
+upgrades storage from `0.13.0` and later; see the
+[upgrade policy](../operations/upgrading-event-envelope).
 
-```go
-boundaries, err := store.ListBoundaries(ctx)
-if err != nil {
-	return err
-}
-boundary, err := store.GetBoundary(ctx, "orders")
-if err != nil {
-	return err
-}
-use(boundaries, boundary)
-```
-
-At startup, embedded stores replay catalog definitions into the local runtime.
-PostgreSQL uses `ORISUN_PG_ADMIN_SCHEMA` only to locate the admin boundary;
-application schema placements come from the catalog. SQLite
-also installs application boundaries only from catalog definitions.
-
-Startup upgrades storage from `0.13.0` without rewriting event
-documents. Older formats are rejected; historical boundary mappings are not imported.
-
-## Reading events in-process
-
-Embedded reads skip protobuf materialization. `GetEvents` returns a packed `ReadEventBatch` whose events carry scalar `CommitPosition` and `PreparePosition` fields and a `time.Time` `DateCreated`:
-
-```go
-batch, err := store.GetEvents(ctx, &orisun.GetEventsRequest{
-	Boundary: "orders",
-	Count:    100,
-})
-if err != nil {
-	return err
-}
-for _, e := range batch {
-	process(e.EventType, e.Data, e.CommitPosition, e.PreparePosition)
-}
-```
-
-Embedded backend reads default `Count: 0` to 1,000 and clamp counts to 10,000.
-`FromPosition` is inclusive; for larger reads request at least two rows, discard
-only the first row equal to the previous cursor, and continue from the last
-returned position. See [paging](../concepts/positions#positions-and-paging).
-
-For carried-state command contexts, `GetLatestByCriteria` takes a `LatestByCriteriaQuery` and returns a `LatestByCriteriaBatch`. Matches align positionally with the input criteria and expose a `Found` flag:
-
-```go
-latest, err := store.GetLatestByCriteria(ctx, orisun.LatestByCriteriaQuery{
-	Boundary: "orders",
-	Criteria: []orisun.ReadCriterion{
-		{Tags: []orisun.ReadTag{
-			{Key: "__eventType", Value: "OrderPlaced"},
-			{Key: "orderId", Value: "o-1"},
-		}},
-	},
-})
-if err != nil {
-	return err
-}
-if latest.Matches[0].Found {
-	decideFrom(latest.Matches[0].Event)
-}
-```
-
-For the next `SaveEventsV2`, construct one `ConsistencyObservation` from the same complete query and a `Position` containing `latest.ContextCommitPosition` and `latest.ContextPreparePosition`. The position belongs to the whole OR query:
-
-```go
-_, err = store.SaveEventsV2(
-	ctx,
-	[]orisun.EventWithMapTags{{
-		EventType: "OrderConfirmed",
-		Data: map[string]any{
-			"orderId": "o-1",
-		},
-		Metadata: map[string]any{},
-	}},
-	"orders",
-	[]*orisun.ConsistencyObservation{{
-		Query: &orisun.Query{Criteria: []*orisun.Criterion{{
-			Tags: []*orisun.Tag{
-				{Key: "__eventType", Value: "OrderPlaced"},
-				{Key: "orderId", Value: "o-1"},
-			},
-		}}},
-		Position: &orisun.Position{
-			CommitPosition:  latest.ContextCommitPosition,
-			PreparePosition: latest.ContextPreparePosition,
-		},
-	}},
-)
-```
-
-Supply more observations when the command performed more independent complete
-reads. Pass `nil` as the final argument only for a deliberately unconditional
-append.
-
-The public gRPC API uses generated protobuf request and response types. These
-packed read types apply only to in-process callers.
-
-## Embedded Subscriptions
-
-Embedded subscriptions use the transport-neutral `eventstore` model and an
-ordered callback. They do not expose a protobuf event stream:
-
-```go
-import (
-	"context"
-
-	coreeventstore "github.com/OrisunLabs/Orisun/eventstore"
-)
-
-after := coreeventstore.BeginningPosition()
-err := store.SubscribeToEvents(
-	ctx,
-	coreeventstore.SubscribeRequest{
-		Boundary:       "orders",
-		SubscriberName: "orders-projection",
-		AfterPosition:  &after,
-	},
-	func(ctx context.Context, event coreeventstore.ReadEvent) error {
-		return project(ctx, event)
-	},
-)
-```
-
-The callback runs synchronously and receives events in subscription order.
-Returning `nil` advances delivery to the next event. Returning an error stops
-the subscription and propagates the error to `SubscribeToEvents`; canceling the
-context also stops the subscription. Keep the callback bounded, or deliberately
-use it to apply backpressure while updating a projection and its checkpoint.
-
-## Embedded Index Management
-
-Embedded stores expose boundary index management directly. Applications do not need to expose Admin to create JSON expression indexes.
-
-```go
-err := store.CreateBoundaryIndex(
-	ctx,
-	"orders",
-	"customer_id",
-	[]orisun.BoundaryIndexField{
-		{JsonKey: "customer_id", ValueType: "text"},
-	},
-	nil,
-	orisun.IndexCombinatorAND,
-)
-```
-
-## Capabilities
-
-Embedded stores expose the same high-level behavior as the server:
-
-- save events
-- query events
-- subscribe to events
-- create and import boundaries
-- list and inspect boundary lifecycle state
-- create and drop boundary indexes
-- deliver ordered events from durable backend reads
+:::warning
+With PostgreSQL, a failure while connecting to the database or preparing its
+schema ends the whole process instead of returning an error from `Start`. Check
+that the database is reachable first if your application must survive that.
+:::
 
 ## Shutdown
 
-Call the store's close method during service shutdown so database pools, NATS resources, and background loops can stop cleanly. Orisun closes NATS resources it creates, but it does not close caller-owned connections or JetStream handles passed with `WithNATSConnection` or `WithJetStream`.
+Close the store before the process exits:
+
+```go
+store.Close()                     // embedded/sqlite
+store.Close(context.Background()) // embedded/postgres
+```
+
+`Close` stops subscriptions and background work and closes the NATS resources that
+Orisun created. It does not close a connection you passed in.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	natsgo "github.com/nats-io/nats.go"
-	"net"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -14,15 +13,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/test/bufconn"
 
 	common "github.com/OrisunLabs/Orisun/admin/slices/common"
 	"github.com/OrisunLabs/Orisun/config"
 	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
-	"github.com/OrisunLabs/Orisun/orisun/grpcapi"
 )
 
 const (
@@ -63,14 +58,6 @@ func setupBenchmarkPoolsWithSynchronous(b testing.TB, synchronous string) (*Sqli
 
 type benchFakeJetStream struct {
 	jetstream.JetStream
-}
-
-func (benchFakeJetStream) CreateOrUpdateStream(context.Context, jetstream.StreamConfig) (jetstream.Stream, error) {
-	return nil, nil
-}
-
-func (benchFakeJetStream) Publish(context.Context, string, []byte, ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
-	return &jetstream.PubAck{}, nil
 }
 
 func BenchmarkSqlite_GroupCommitBatchSize(b *testing.B) {
@@ -243,10 +230,8 @@ func benchmarkSqliteGroupCommitCCC(b *testing.B, general bool) {
 	}
 }
 
-// BenchmarkSqlite_EventStoreBurst10000 exercises the server-side SaveEvents
-// handler directly, without gRPC transport. Compare this with
-// BenchmarkSqlite_Burst10000 to isolate handler overhead, and with
-// cmd.BenchmarkSaveEvents_Burst10000 to isolate gRPC/protobuf overhead.
+// BenchmarkSqlite_EventStoreBurst10000 exercises the EventStore save handler.
+// Compare this with BenchmarkSqlite_Burst10000 to isolate handler overhead.
 func BenchmarkSqlite_EventStoreBurst10000(b *testing.B) {
 	const burst = 10000
 
@@ -308,298 +293,6 @@ func BenchmarkSqlite_EventStoreBurst10000(b *testing.B) {
 		b.ReportMetric(float64(ok)/elapsed.Seconds(), "events/sec")
 		b.ReportMetric(float64(elapsed.Milliseconds()), "ms/burst")
 		teardown()
-	}
-}
-
-// BenchmarkSqlite_GRPCEventStoreBurst10000 runs the same EventStore handler
-// through grpc.Server/client on an in-memory listener. It isolates protobuf and
-// gRPC dispatch overhead from the full cmd server's NATS publisher/projectors.
-func BenchmarkSqlite_GRPCEventStoreBurst10000(b *testing.B) {
-	const burst = 10000
-	const bufSize = 100 * 1024 * 1024
-
-	for i := 0; i < b.N; i++ {
-		b.StopTimer()
-
-		saver, getter, _, teardown := setupBenchmarkPools(b)
-		logger, err := logging.ZapLogger("warn")
-		require.NoError(b, err)
-		eventStore := orisun.NewEventStoreServer(
-			benchFakeJetStream{},
-			saver,
-			getter,
-			nil,
-			nil,
-			logger,
-		)
-
-		listener := bufconn.Listen(bufSize)
-		grpcServer := grpc.NewServer(grpc.MaxRecvMsgSize(bufSize), grpc.MaxSendMsgSize(bufSize))
-		grpcapi.RegisterEventStoreServer(grpcServer, grpcapi.AdaptEventStore(eventStore))
-		serveErr := make(chan error, 1)
-		go func() {
-			serveErr <- grpcServer.Serve(listener)
-		}()
-
-		dialer := func(context.Context, string) (net.Conn, error) {
-			return listener.Dial()
-		}
-		conn, err := grpc.DialContext(
-			context.Background(),
-			"bufnet",
-			grpc.WithContextDialer(dialer),
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(bufSize)),
-		)
-		require.NoError(b, err)
-		client := grpcapi.NewEventStoreClient(conn)
-
-		events := make([]*grpcapi.EventToSave, burst)
-		for j := 0; j < burst; j++ {
-			events[j] = &grpcapi.EventToSave{
-				EventType: "BurstEvent",
-				Data:      `{"k":"v"}`,
-				Metadata:  `{}`,
-			}
-		}
-
-		ctx := context.Background()
-		var wg sync.WaitGroup
-		var ok, fail int64
-		startCh := make(chan struct{})
-		wg.Add(burst)
-		for j := 0; j < burst; j++ {
-			ev := events[j]
-			go func() {
-				defer wg.Done()
-				<-startCh
-				if _, err := client.SaveEventsV2(ctx, &grpcapi.SaveEventsV2Request{
-					Boundary: benchBoundary,
-					Events:   []*grpcapi.EventToSave{ev},
-				}); err != nil {
-					atomic.AddInt64(&fail, 1)
-					return
-				}
-				atomic.AddInt64(&ok, 1)
-			}()
-		}
-
-		b.StartTimer()
-		startTime := time.Now()
-		close(startCh)
-		wg.Wait()
-		elapsed := time.Since(startTime)
-		b.StopTimer()
-
-		if fail > 0 {
-			b.Errorf("burst had %d failures", fail)
-		}
-		b.ReportMetric(float64(ok)/elapsed.Seconds(), "events/sec")
-		b.ReportMetric(float64(elapsed.Milliseconds()), "ms/burst")
-
-		require.NoError(b, conn.Close())
-		grpcServer.Stop()
-		require.NoError(b, listener.Close())
-		err = <-serveErr
-		if err != nil {
-			require.ErrorIs(b, err, grpc.ErrServerStopped)
-		}
-		teardown()
-	}
-}
-
-type sqliteGRPCBenchClient struct {
-	conn   *grpc.ClientConn
-	client grpcapi.EventStoreClient
-	ctx    context.Context
-}
-
-const (
-	sqliteBenchGRPCMaxMessageSize  = 100 * 1024 * 1024
-	sqliteBenchGRPCWindowSize      = 1024 * 1024
-	sqliteBenchGRPCWriteBufferSize = 65536
-	sqliteBenchGRPCReadBufferSize  = 65536
-)
-
-func newBenchmarkEventStoreServer(b *testing.B, saver *SqliteSaveEvents, getter *SqliteGetEvents) grpcapi.EventStoreServer {
-	b.Helper()
-	logger, err := logging.ZapLogger("warn")
-	require.NoError(b, err)
-	domain := orisun.NewEventStoreServer(
-		benchFakeJetStream{},
-		saver,
-		getter,
-		nil,
-		nil,
-		logger,
-	)
-	return grpcapi.AdaptEventStore(domain)
-}
-
-func sqliteGRPCServerOptions(b *testing.B, optionSet string) []grpc.ServerOption {
-	b.Helper()
-	opts := []grpc.ServerOption{
-		grpc.MaxRecvMsgSize(sqliteBenchGRPCMaxMessageSize),
-		grpc.MaxSendMsgSize(sqliteBenchGRPCMaxMessageSize),
-	}
-	if optionSet == "cmd_like" {
-		opts = append(opts,
-			grpc.MaxConcurrentStreams(10000),
-			grpc.StaticStreamWindowSize(sqliteBenchGRPCWindowSize),
-			grpc.StaticConnWindowSize(sqliteBenchGRPCWindowSize),
-			grpc.WriteBufferSize(sqliteBenchGRPCWriteBufferSize),
-			grpc.ReadBufferSize(sqliteBenchGRPCReadBufferSize),
-		)
-	}
-	return opts
-}
-
-func startTCPEventStoreServer(
-	b *testing.B,
-	eventStore grpcapi.EventStoreServer,
-	optionSet string,
-) (addr string, stop func()) {
-	b.Helper()
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(b, err)
-	grpcServer := grpc.NewServer(sqliteGRPCServerOptions(b, optionSet)...)
-	grpcapi.RegisterEventStoreServer(grpcServer, eventStore)
-	serveErr := make(chan error, 1)
-	go func() {
-		serveErr <- grpcServer.Serve(lis)
-	}()
-	return lis.Addr().String(), func() {
-		grpcServer.Stop()
-		err := <-serveErr
-		if err != nil {
-			require.ErrorIs(b, err, grpc.ErrServerStopped)
-		}
-	}
-}
-
-func createTCPBenchClients(b *testing.B, addr string, n int) []sqliteGRPCBenchClient {
-	b.Helper()
-	clients := make([]sqliteGRPCBenchClient, 0, n)
-	for range n {
-		conn, err := grpc.Dial(addr,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(sqliteBenchGRPCMaxMessageSize)),
-			grpc.WithStaticStreamWindowSize(sqliteBenchGRPCWindowSize),
-			grpc.WithStaticConnWindowSize(sqliteBenchGRPCWindowSize),
-			grpc.WithWriteBufferSize(sqliteBenchGRPCWriteBufferSize),
-			grpc.WithReadBufferSize(sqliteBenchGRPCReadBufferSize),
-		)
-		require.NoError(b, err)
-		client := grpcapi.NewEventStoreClient(conn)
-		clients = append(clients, sqliteGRPCBenchClient{conn: conn, client: client, ctx: context.Background()})
-	}
-	return clients
-}
-
-func closeTCPBenchClients(clients []sqliteGRPCBenchClient) {
-	for _, client := range clients {
-		_ = client.conn.Close()
-	}
-}
-
-func runGRPCSaveBurst10000(b *testing.B, clients []sqliteGRPCBenchClient) {
-	b.Helper()
-	const burst = 10000
-
-	events := make([]*grpcapi.EventToSave, burst)
-	for j := range burst {
-		events[j] = &grpcapi.EventToSave{
-			EventType: "BurstEvent",
-			Data:      `{"k":"v"}`,
-			Metadata:  `{}`,
-		}
-	}
-
-	var wg sync.WaitGroup
-	var ok, fail int64
-	startCh := make(chan struct{})
-	wg.Add(burst)
-	for j := range burst {
-		ev := events[j]
-		client := clients[j%len(clients)]
-		go func() {
-			defer wg.Done()
-			<-startCh
-			if _, err := client.client.SaveEventsV2(client.ctx, &grpcapi.SaveEventsV2Request{
-				Boundary: benchBoundary,
-				Events:   []*grpcapi.EventToSave{ev},
-			}); err != nil {
-				atomic.AddInt64(&fail, 1)
-				return
-			}
-			atomic.AddInt64(&ok, 1)
-		}()
-	}
-
-	b.ResetTimer()
-	startTime := time.Now()
-	close(startCh)
-	wg.Wait()
-	b.StopTimer()
-
-	elapsed := time.Since(startTime)
-	if fail > 0 {
-		b.Errorf("burst had %d failures", fail)
-	}
-	b.ReportMetric(float64(ok)/elapsed.Seconds(), "events/sec")
-	b.ReportMetric(float64(elapsed.Milliseconds()), "ms/burst")
-}
-
-func BenchmarkSqlite_GRPCTransportBurst10000(b *testing.B) {
-	for _, optionSet := range []string{"minimal", "cmd_like"} {
-		b.Run(fmt.Sprintf("transport=tcp/options=%s/client_conns=1", optionSet), func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				b.StopTimer()
-				saver, getter, _, teardown := setupBenchmarkPools(b)
-				eventStore := newBenchmarkEventStoreServer(b, saver, getter)
-				addr, stopServer := startTCPEventStoreServer(b, eventStore, optionSet)
-				clients := createTCPBenchClients(b, addr, 1)
-
-				runGRPCSaveBurst10000(b, clients)
-
-				closeTCPBenchClients(clients)
-				stopServer()
-				teardown()
-			}
-		})
-	}
-}
-
-func startBenchmarkNotificationRelay(b *testing.B, ctx context.Context, signalProvider func(string) orisun.EventSignal) *orisun.BoundaryNotificationManager {
-	b.Helper()
-	logger, err := logging.ZapLogger("warn")
-	require.NoError(b, err)
-	manager := orisun.StartNotificationRelays(ctx, benchNotificationPublisher{}, signalProvider, logger)
-	require.NoError(b, manager.StartBoundary(benchBoundary))
-	return manager
-}
-
-func BenchmarkSqlite_GRPCTransportWithNotificationRelayBurst10000(b *testing.B) {
-	for _, wakeDelay := range []time.Duration{0, 5 * time.Millisecond} {
-		b.Run(fmt.Sprintf("transport=tcp/options=cmd_like/client_conns=1/relay=fake_js/wake_delay=%s", wakeDelay), func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				b.StopTimer()
-				saver, getter, _, teardown := setupBenchmarkPools(b)
-				notifier := orisun.NewCommitNotifier(wakeDelay)
-				saver.notifier = notifier
-				pubCtx, cancelRelay := context.WithCancel(context.Background())
-				manager := startBenchmarkNotificationRelay(b, pubCtx, notifier.Signal)
-				eventStore := newBenchmarkEventStoreServer(b, saver, getter)
-				addr, stopServer := startTCPEventStoreServer(b, eventStore, "cmd_like")
-				clients := createTCPBenchClients(b, addr, 1)
-				runGRPCSaveBurst10000(b, clients)
-				closeTCPBenchClients(clients)
-				stopServer()
-				cancelRelay()
-				manager.Stop()
-				teardown()
-			}
-		})
 	}
 }
 
@@ -895,7 +588,7 @@ func BenchmarkSqlite_Burst10000(b *testing.B) {
 }
 
 // BenchmarkSqlite_GetEvents measures point-in-time read throughput with
-// criteria filter, including protobuf materialization at the API boundary.
+// criteria filter, including materialization at the API boundary.
 func BenchmarkSqlite_GetEvents(b *testing.B) {
 	saver, getter, _, teardown := setupBenchmarkPools(b)
 	defer teardown()
@@ -923,7 +616,7 @@ func BenchmarkSqlite_GetEvents(b *testing.B) {
 }
 
 // BenchmarkSqlite_GetEventsPacked measures the backend-to-internal-consumer
-// path without protobuf materialization (for example, the publisher).
+// path without API materialization.
 func BenchmarkSqlite_GetEventsPacked(b *testing.B) {
 	saver, getter, _, teardown := setupBenchmarkPools(b)
 	defer teardown()
@@ -948,9 +641,5 @@ func BenchmarkSqlite_GetEventsPacked(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "gets/sec")
 }
-
-type benchNotificationPublisher struct{}
-
-func (benchNotificationPublisher) Publish(string, []byte) error { return nil }
 
 func (benchFakeJetStream) Conn() *natsgo.Conn { return nil }

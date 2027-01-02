@@ -1,6 +1,5 @@
 // Package statuscode defines transport-neutral error codes shared by storage
-// backends and embedded clients. The server-only adapter maps these errors to
-// gRPC statuses without making gRPC a dependency of embedded binaries.
+// backends and the public API. Applications read them through eventstore.CodeOf.
 package statuscode
 
 import (

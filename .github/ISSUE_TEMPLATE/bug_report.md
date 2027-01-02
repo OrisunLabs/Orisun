@@ -22,7 +22,6 @@ A clear and concise description of what you expected to happen.
 - Orisun version: [e.g. v1.2.3]
 - OS: [e.g. Ubuntu 22.04, macOS 14.0]
 - PostgreSQL version: [e.g. 15.2]
-- Client library (if applicable): [e.g. Node.js client v1.0.0]
 
 ## Additional Context
 Add any other context about the problem here, such as logs or screenshots.

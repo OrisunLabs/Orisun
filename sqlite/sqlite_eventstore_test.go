@@ -17,9 +17,6 @@ import (
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
 	"github.com/OrisunLabs/Orisun/logging"
 	eventstore "github.com/OrisunLabs/Orisun/orisun"
-	"github.com/OrisunLabs/Orisun/orisun/grpcapi"
-	"google.golang.org/grpc/codes"
-	grpcstatus "google.golang.org/grpc/status"
 )
 
 func newTestPools(t *testing.T) (map[string]*BoundaryPools, func()) {
@@ -407,40 +404,40 @@ func TestSavePrepared_ValidatesEveryQueryObservation(t *testing.T) {
 		t.Fatalf("invalidated not-exists observation persisted %d events", count)
 	}
 
-	api := grpcapi.AdaptEventStore(eventstore.NewEventStoreServer(
+	api := eventstore.NewEventStoreServer(
 		nil, saver, nil, nil, nil, logger,
-	))
-	rpcConsistency := []*grpcapi.ConsistencyObservation{
+	)
+	requestConsistency := []*eventstore.ConsistencyObservation{
 		{
-			Query: &grpcapi.Query{Criteria: []*grpcapi.Criterion{{Tags: []*grpcapi.Tag{
-				{Key: "rpc_context", Value: "shared"},
+			Query: &eventstore.Query{Criteria: []*eventstore.Criterion{{Tags: []*eventstore.Tag{
+				{Key: "request_context", Value: "shared"},
 			}}}},
-			Position: &grpcapi.Position{CommitPosition: -1, PreparePosition: -1},
+			Position: &eventstore.Position{CommitPosition: -1, PreparePosition: -1},
 		},
 		{
-			Query: &grpcapi.Query{Criteria: []*grpcapi.Criterion{{Tags: []*grpcapi.Tag{
+			Query: &eventstore.Query{Criteria: []*eventstore.Criterion{{Tags: []*eventstore.Tag{
 				{Key: "account_id", Value: "a-1"},
 			}}}},
-			Position: &grpcapi.Position{CommitPosition: accountGID, PreparePosition: accountGID},
+			Position: &eventstore.Position{CommitPosition: accountGID, PreparePosition: accountGID},
 		},
 	}
-	rpcRequest := func() *grpcapi.SaveEventsV2Request {
-		return &grpcapi.SaveEventsV2Request{
-			Boundary: "test", Consistency: rpcConsistency,
-			Events: []*grpcapi.EventToSave{{
-				EventType: "RPCWinner",
-				Data:      `{"rpc_context":"shared"}`, Metadata: `{}`,
+	saveRequest := func() *eventstore.SaveEventsV2Request {
+		return &eventstore.SaveEventsV2Request{
+			Boundary: "test", Consistency: requestConsistency,
+			Events: []*eventstore.EventToSave{{
+				EventType: "RequestWinner",
+				Data:      `{"request_context":"shared"}`, Metadata: `{}`,
 			}},
 		}
 	}
-	if _, err = api.SaveEventsV2(t.Context(), rpcRequest()); err != nil {
-		t.Fatalf("SaveEventsV2 RPC backed by SQLite: %v", err)
+	if _, err = api.SaveEventsV2(t.Context(), saveRequest()); err != nil {
+		t.Fatalf("SaveEventsV2 backed by SQLite: %v", err)
 	}
-	if _, err = api.SaveEventsV2(t.Context(), rpcRequest()); grpcstatus.Code(err) != codes.AlreadyExists {
-		t.Fatalf("stale SaveEventsV2 RPC error = %v", err)
+	if _, err = api.SaveEventsV2(t.Context(), saveRequest()); statuscode.CodeOf(err) != statuscode.AlreadyExists {
+		t.Fatalf("stale SaveEventsV2 error = %v", err)
 	}
-	if count := countEventsMatching(t, pools["test"], map[string]any{"rpc_context": "shared"}); count != 1 {
-		t.Fatalf("stale RPC retry left %d persisted events", count)
+	if count := countEventsMatching(t, pools["test"], map[string]any{"request_context": "shared"}); count != 1 {
+		t.Fatalf("stale retry left %d persisted events", count)
 	}
 }
 

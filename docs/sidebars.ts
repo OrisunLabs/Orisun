@@ -40,9 +40,9 @@ const sidebars: SidebarsConfig = {
         title: 'API reference',
         slug: '/api',
         description:
-          'The gRPC surface: save, query, subscribe, and manage indexes with EventStore; manage boundaries with Admin; and integrate from Go, Node.js, or Java.',
+          'Save, query, and subscribe to events, manage indexes, and create boundaries from Go.',
       },
-      items: ['api/eventstore', 'api/admin', 'api/clients'],
+      items: ['api/eventstore', 'api/admin'],
     },
     {
       type: 'category',
@@ -70,7 +70,7 @@ const sidebars: SidebarsConfig = {
         type: 'generated-index',
         title: 'Embedding',
         slug: '/embedding',
-        description: 'Run Orisun inside your own process instead of as a separate server.',
+        description: 'Run Orisun inside your own process.',
       },
       items: ['embedding/go'],
     },
@@ -85,9 +85,10 @@ const sidebars: SidebarsConfig = {
         title: 'Operations',
         slug: '/operations',
         description:
-          'Everything for running Orisun in production: configuration, security, deployment topologies, observability, and troubleshooting.',
+          'Everything for running Orisun in production: configuration, security, deployment, observability, and troubleshooting.',
       },
       items: [
+        'operations/moving-from-the-server',
         'operations/upgrading-event-envelope',
         'operations/upgrading-0.9-to-0.10',
         'operations/upgrading-0.7-to-0.8',

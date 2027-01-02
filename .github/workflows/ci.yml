@@ -8,13 +8,11 @@ on:
 
 jobs:
   test:
-    name: Test Orisun Server
+    name: Test Orisun
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -52,13 +50,11 @@ jobs:
   #         version: latest
 
   build:
-    name: Build Orisun Server
+    name: Build Orisun
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -68,9 +64,3 @@ jobs:
 
       - name: Build
         run: go build -v ./...
-
-      - name: Build PostgreSQL-only Docker image
-        run: docker build -t orisun-pg:test --build-arg FLAVOR=pg .
-
-      - name: Build SQLite-only Docker image
-        run: docker build -t orisun-sqlite:test --build-arg FLAVOR=sqlite .

@@ -1,6 +1,6 @@
 package orisun
 
-// ReadTag is the protobuf-free criterion tag used by embedded callers and
+// ReadTag is the criterion tag used by embedded callers and
 // storage backends.
 type ReadTag struct {
 	Key      string
@@ -21,8 +21,7 @@ type ConsistencyCheck struct {
 	Position Position
 }
 
-// LatestByCriteriaQuery is the protobuf-free request used below the gRPC
-// boundary.
+// LatestByCriteriaQuery is the request storage backends receive.
 type LatestByCriteriaQuery struct {
 	Boundary string
 	Criteria []ReadCriterion

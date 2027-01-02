@@ -1,25 +1,4 @@
 services:
-  orisun:
-    image: orisunlabs/orisun:pg
-    ports:
-      - "8991:8991"
-      - "5005:5005"
-    environment:
-      - ORISUN_PG_USER=postgres
-      - ORISUN_PG_NAME=orisun
-      - ORISUN_PG_PASSWORD=password@1
-      - ORISUN_PG_HOST=postgres
-      - ORISUN_PG_PORT=5432
-      - ORISUN_PG_ADMIN_SCHEMA=admin
-      - ORISUN_ADMIN_BOUNDARY=orisun_admin
-      - ORISUN_NATS_STORE_DIR=/var/lib/orisun/data
-      - ORISUN_LOGGING_LEVEL=INFO
-    volumes:
-      - orisun-data:/var/lib/orisun/data
-    depends_on:
-      - postgres
-    restart: unless-stopped
-
   postgres:
     image: postgres:17.5-alpine3.22
     environment:
@@ -34,4 +13,3 @@ services:
 
 volumes:
   postgres-data:
-  orisun-data:

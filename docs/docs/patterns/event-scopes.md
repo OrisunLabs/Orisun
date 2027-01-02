@@ -180,76 +180,52 @@ Including `__eventType` on root-event criteria keeps query shapes specific and a
 
 Scopes are a natural fit for [Command Context Consistency](../concepts/command-context-consistency). A command that assigns a grade can read the enrollment scope, decide whether grading is allowed, then save `GradeAssigned` only if that same scoped context is unchanged.
 
-```json
-{
-  "boundary": "courses",
-  "consistency": [
-    {
-      "position": {
-        "commit_position": 100,
-        "prepare_position": 7
-      },
-      "query": {
-        "criteria": [
-          {
-            "tags": [
-              {"key": "__eventType", "value": "StudentEnrolledInCourse"},
-              {"key": "studentEnrolledInCourseId", "value": "018f2d5e-1003-7000-8000-000000000003"}
-            ]
-          },
-          {
-            "tags": [
-              {"key": "scopes.studentEnrolledInCourseId", "value": "018f2d5e-1003-7000-8000-000000000003"}
-            ]
-          }
-        ]
-      }
-    }
-  ],
-  "events": [
-    {
-      "event_type": "GradeAssigned",
-      "data": "{\"gradeAssignedId\":\"018f2d5e-1004-7000-8000-000000000004\",\"grade\":\"B+\",\"assignedAt\":\"2026-06-22T10:00:00Z\",\"scopes.studentEnrolledInCourseId\":\"018f2d5e-1003-7000-8000-000000000003\",\"scopes.studentRegisteredId\":\"018f2d5e-1001-7000-8000-000000000001\",\"scopes.coursePublishedId\":\"018f2d5e-1002-7000-8000-000000000002\"}",
-      "metadata": "{}"
-    }
-  ]
-}
+```go
+enrollment := "018f2d5e-1003-7000-8000-000000000003"
+
+_, err := store.SaveEventsV2(ctx, []orisun.EventWithMapTags{{
+	EventType: "GradeAssigned",
+	Data: map[string]any{
+		"gradeAssignedId":                  "018f2d5e-1004-7000-8000-000000000004",
+		"grade":                            "B+",
+		"assignedAt":                       "2026-06-22T10:00:00Z",
+		"scopes.studentEnrolledInCourseId": enrollment,
+		"scopes.studentRegisteredId":       "018f2d5e-1001-7000-8000-000000000001",
+		"scopes.coursePublishedId":         "018f2d5e-1002-7000-8000-000000000002",
+	},
+}}, "courses", []*orisun.ConsistencyObservation{{
+	Query: &orisun.Query{Criteria: []*orisun.Criterion{
+		{Tags: []*orisun.Tag{
+			{Key: "__eventType", Value: "StudentEnrolledInCourse"},
+			{Key: "studentEnrolledInCourseId", Value: enrollment},
+		}},
+		{Tags: []*orisun.Tag{{Key: "scopes.studentEnrolledInCourseId", Value: enrollment}}},
+	}},
+	Position: observed, // the latest position from reading this same query
+}})
 ```
 
-Use all queries that the command model actually read. If grading rules depend on the course, student status, prior grades, or grade-discussion state, preserve each complete read as a query-level observation and include them all in `SaveEventsV2.consistency`.
+Use all queries that the command model actually read. If grading rules depend on the course, student status, prior grades, or grade-discussion state, preserve each complete read as a query-level observation and pass them all to `SaveEventsV2`.
 
 ## Index scope keys
 
 Create indexes for scope keys used by command contexts or high-volume projections:
 
-```bash
-grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
-{
-  "boundary": "courses",
-  "name": "course_scope",
-  "fields": [
-    {"json_key": "scopes.coursePublishedId", "value_type": "TEXT"}
-  ]
-}
-EOF
+```go
+err := store.CreateBoundaryIndex(ctx, "courses", "course_scope",
+	[]orisun.BoundaryIndexField{{JsonKey: "scopes.coursePublishedId", ValueType: "text"}},
+	nil, orisun.IndexCombinatorAND,
+)
 ```
 
 For high-volume event categories, prefer partial indexes with `__eventType` conditions:
 
-```bash
-grpcurl -plaintext -d @ localhost:5005 orisun.EventStore/CreateIndex <<EOF
-{
-  "boundary": "courses",
-  "name": "grade_assigned_enrollment_scope",
-  "fields": [
-    {"json_key": "scopes.studentEnrolledInCourseId", "value_type": "TEXT"}
-  ],
-  "conditions": [
-    {"key": "__eventType", "operator": "=", "value": "GradeAssigned"}
-  ],
-  "condition_combinator": "AND"
-}
-EOF
+```go
+err := store.CreateBoundaryIndex(ctx, "courses", "grade_assigned_enrollment_scope",
+	[]orisun.BoundaryIndexField{{JsonKey: "scopes.studentEnrolledInCourseId", ValueType: "text"}},
+	[]orisun.BoundaryIndexCondition{{Key: "__eventType", Operator: "=", Value: "GradeAssigned"}},
+	orisun.IndexCombinatorAND,
+)
 ```
 
 ## Guidelines
