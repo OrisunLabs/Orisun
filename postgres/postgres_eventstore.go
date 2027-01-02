@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/OrisunLabs/Orisun/internal/groupcommit"
@@ -740,6 +741,20 @@ type DatabaseRuntime struct {
 	InstallBoundary   func(context.Context, boundarymodel.Definition) error
 }
 
+// connectionString quotes every value. Unquoted, a password with a space or a quote
+// would add settings or fail to parse, and the parse error would repeat part of it.
+func connectionString(cfg config.PostgresDBConfig) string {
+	escape := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+	settings := make([]string, 0, 6)
+	for _, setting := range [][2]string{
+		{"host", cfg.Host}, {"port", cfg.Port}, {"user", cfg.User},
+		{"password", cfg.Password}, {"dbname", cfg.Name}, {"sslmode", cfg.SSLMode},
+	} {
+		settings = append(settings, setting[0]+"='"+escape.Replace(setting[1])+"'")
+	}
+	return strings.Join(settings, " ")
+}
+
 // InitializePostgresDatabaseRuntime connects to PostgreSQL and prepares the admin
 // boundary's storage. The runtime releases its connections when ctx ends; if it
 // returns an error, it has already released them.
@@ -750,16 +765,7 @@ func InitializePostgresDatabaseRuntime(
 	js jetstream.JetStream,
 	logger logging.Logger,
 ) (_ *DatabaseRuntime, err error) {
-	// Create database connection string
-	connStr := fmt.Sprintf(
-		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
-		postgresDBConfig.Host,
-		postgresDBConfig.Port,
-		postgresDBConfig.User,
-		postgresDBConfig.Password,
-		postgresDBConfig.Name,
-		postgresDBConfig.SSLMode,
-	)
+	connStr := connectionString(postgresDBConfig)
 
 	// The write pool has fewer connections and shorter lifetimes for consistency,
 	// the read pool more connections and longer lifetimes, and the admin pool
