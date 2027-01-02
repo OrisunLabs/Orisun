@@ -72,9 +72,12 @@ from zero: `half_up` rounds `-2.5` to `-3`, and `down` cuts digits off.
   that fits 64 bits.
 - A result is text if an input was text or if it has decimal places. Otherwise it
   is a JSON number.
-- `"1.0"` and `"1"` are different values as sent, as in every query. Once a number
-  is calculated, `$equal` compares its amount. So `"0.00"` is not equal to `0`, but
-  `{"$add": [{"$": "event.amount"}, 0]}` is if the amount is `"0.00"`.
+- `$equal` compares amounts if one side is calculated or is a number in the definition.
+  So `{"$equal": [{"$": "event.amount"}, 0]}` is true for `"0.00"`. Write numbers
+  without quotes there: `"0"` is text and equals only `0` and `"0"`.
+- Otherwise, `$equal` compares what was sent, as every query does. Two fields with `"1.0"`
+  and `"1"` are not equal. Add `0` to one of them to compare their amounts.
+- Lookups in `find` are queries, so `"amount": 0` does not find `"0.00"`.
 - A number has at most 1,000 digits.
 
 ## Dates

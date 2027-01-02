@@ -141,7 +141,7 @@ func resultOf(t *testing.T, expression, data string, functions ...string) (strin
 
 func TestOperators(t *testing.T) {
 	const data = `{"a":7,"b":-2,"t":"7","m":"10.50","n":"2.5","day":"2024-01-31","leap":"2024-02-29","at":"2026-12-31T23:30:00Z","later":"2026-12-31T23:30:00.5Z",
-		"flag":true,"o":{"x":1,"y":null,"b.c":[1,2]},"l":[3,1,2],"text":"word","null":null,"key":"x","feb":"2023-02-29","zone":"Nowhere/City"}`
+		"flag":true,"o":{"x":1,"y":null,"b.c":[1,2]},"l":[3,1,2],"text":"word","null":null,"key":"x","feb":"2023-02-29","zone":"Nowhere/City","zero":"0.00","none":0}`
 	for _, tc := range []struct{ expression, want string }{ // "!" starts an expected error
 		{`{"$multiply":[{"$":"event.a"},{"$":"event.b"}]}`, `-14`},
 		{`{"$multiply":[{"$":"event.m"},{"$":"event.n"}]}`, `"26.250"`},
@@ -179,6 +179,16 @@ func TestOperators(t *testing.T) {
 		{`{"$at_most":[{"$":"event.text"},1]}`, `!"event.text" must be a number`},
 		{`{"$equal":[{"$add":["10.5",0]},{"$":"event.m"}]}`, `true`}, // calculated
 		{`{"$equal":["10.5",{"$":"event.m"}]}`, `false`},             // as written
+		{`{"$equal":[{"$":"event.zero"},0]}`, `true`},                // a number is an amount
+		{`{"$equal":[-2,{"$":"event.b"}]}`, `true`},
+		{`{"$equal":[{"$":"event.m"},10]}`, `false`},
+		{`{"$equal":[{"$":"event.zero"},"0"]}`, `false`},
+		{`{"$equal":[{"$":"event.zero"},{"$":"event.none"}]}`, `false`},
+		{`{"$equal":[{"$":"event.text"},0]}`, `false`},
+		{`{"$equal":[{"$":"event.flag"},1]}`, `false`},
+		{`{"$equal":[{"$":"event.gone"},0]}`, `false`},
+		{`{"$let":{"none":0},"in":{"$equal":[{"$":"none"},{"$":"event.zero"}]}}`, `true`},
+		{`{"$equal":[{"$if":[{"$":"event.flag"},0,1]},{"$":"event.zero"}]}`, `true`},
 		{`{"$date":[2024,2,29]}`, `"2024-02-29"`},
 		{`{"$date":[2023,2,29]}`, `!2023-2-29 is not a date`},
 		{`{"$date":[0,1,1]}`, `!outside the years`},

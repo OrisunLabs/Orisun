@@ -17,7 +17,8 @@ import (
 // value; JSON null is missing too, as it is in queries. The others are:
 //
 //	scalar             raw JSON: text, a number, true, or false
-//	*number, day       calculated
+//	*number            calculated, or written as a number in a definition
+//	day                calculated
 //	[]value, object    built by a rule
 //	*record, *array    read from an event, and kept as written
 type value any
@@ -375,15 +376,15 @@ func (a ordered) compare(b ordered) (int, error) {
 	return a.at.Compare(b.at), nil
 }
 
-// equal compares as queries do, by text, unless a number was calculated: 12.50
-// is then equal to 12.5. A missing value equals nothing.
+// equal compares as queries do, by text, unless a side is a *number: 12.50 is
+// then equal to 12.5. A missing value equals nothing.
 func equal(a, b value) (bool, error) {
 	if a == nil || b == nil {
 		return false, nil
 	}
-	_, calculatedA := a.(*number)
-	_, calculatedB := b.(*number)
-	if calculatedA || calculatedB {
+	_, amountA := a.(*number)
+	_, amountB := b.(*number)
+	if amountA || amountB {
 		first, errA := numberOf(a)
 		second, errB := numberOf(b)
 		if errA == nil && errB == nil {

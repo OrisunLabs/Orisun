@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
+	"github.com/goccy/go-json"
 )
 
 // This file holds rules against types before they judge anything. It finds
@@ -309,6 +310,20 @@ func (s shape) excludes(text string) bool {
 	return s.all(func(f *form) bool { return f.is == formOneOf && !slices.Contains(f.options, text) })
 }
 
+// neverEquals is excludes for $equal, which compares a number by its amount.
+func (s shape) neverEquals(constant value) bool {
+	return s.all(func(f *form) bool {
+		return f.is == formOneOf && !slices.ContainsFunc(f.options, func(option string) bool {
+			encoded, err := json.Marshal(option)
+			if err != nil {
+				return false
+			}
+			same, err := equal(scalar(encoded), constant)
+			return err == nil && same
+		})
+	})
+}
+
 func (c *shapes) checkFact(fact *recording) error {
 	defined := c.types[fact.eventType]
 	given := make(map[string]bool)
@@ -350,7 +365,7 @@ func (f *form) checkGiven(given map[string]bool) error {
 func (c *shapes) fits(e *expression, f *form, locals []shape) error {
 	switch {
 	case e.operator == "":
-		return f.check(e.constant)
+		return f.check(f.written(e.constant))
 	case e.operator == opIf:
 		if err := c.checkOperand(e, 0, kindCondition, locals); err != nil {
 			return err
@@ -550,7 +565,7 @@ func (c *shapes) infer(e *expression, locals []shape) (shape, error) {
 		}
 		for i, other := range []shape{b, a} {
 			if constant := &e.operands[i]; constant.operator == "" {
-				if text, err := textOf(constant.constant); err == nil && other.excludes(text) {
+				if text, err := textOf(constant.constant); err == nil && other.neverEquals(constant.constant) {
 					return known, fmt.Errorf("%q is never %q", e.operands[1-i].name(), text)
 				}
 			}

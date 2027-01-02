@@ -150,7 +150,12 @@ func (p parser) parse(raw string) (expression, error) {
 	case '{':
 	default:
 		text, err := scalarText(raw)
-		return expression{constant: scalar(raw), gives: kindOfConstant(raw, text)}, err
+		parsed := expression{constant: scalar(raw), gives: kindOfConstant(raw, text)}
+		if err == nil && parsed.gives == kindNumber {
+			// Who writes 0 means the amount, however an event spells it.
+			parsed.constant, err = parseNumber(raw)
+		}
+		return parsed, err
 	}
 
 	members := make(map[string]string)

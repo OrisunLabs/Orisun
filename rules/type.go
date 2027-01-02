@@ -470,8 +470,9 @@ func (s *Set) checkType(event *record, work *work) error {
 		fmt.Sprintf("%s does not have the form of its type: %v", event.eventType, err))
 }
 
-// written gives calculated numbers the spelling that a type asks for: text for a
-// decimal, and a JSON number for a whole one. Everything else is unchanged.
+// written gives numbers that are calculated, or part of a definition, the spelling
+// that a type asks for: text for a decimal, and a JSON number for a whole one.
+// Everything else is unchanged.
 func (f *form) written(v value) value {
 	if f == nil {
 		return v

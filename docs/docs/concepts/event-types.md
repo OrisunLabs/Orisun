@@ -85,8 +85,8 @@ the form of its type, the rule refuses the save like any other broken rule. A ty
 also shapes facts:
 
 - An optional field whose value is missing is left out.
-- A calculated number is written as the type asks: in text for a `decimal`, and as a
-  JSON number for a `whole`.
+- A number that a rule calculates or contains is written as the type asks: in text for a
+  `decimal`, and as a JSON number for a `whole`.
 
 **Rules, before they are stored.** A rule that uses a type is refused with
 `FAILED_PRECONDITION` if it cannot work, for example if it:

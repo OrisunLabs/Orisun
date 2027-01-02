@@ -185,6 +185,7 @@ func TestRulesAreCheckedAgainstTypes(t *testing.T) {
 		// Nothing is known about an event without a type.
 		find(opened+`,{"__eventType":"Else","x":"1"}`, known("f.whatever")), find(`{"debt":{"$":"event.debt"}}`, known("f.whatever")),
 		find(`{"__eventType":"Opened","since":{"$at_most":{"$":"event.on"}}}`, known("f.owed")),
+		record(`"owed":1,"day":{"$":"event.on"},"kind":"a"`), // written as "1"
 		record(good), record(good + `,"note":{"$":"event.on"},"in":{"x":{"$":"event.n"}},"all":[{"x":1}]`),
 		record(`"owed":{"$sum":"event.lines.amount"},"day":{"$if":[{"$equal":[{"$":"event.n"},1]},{"$":"event.on"},"2026-01-01"]},"kind":{"$":"event.debt"}`),
 	} {
@@ -223,7 +224,7 @@ func TestRulesAreCheckedAgainstTypes(t *testing.T) {
 		find(`{"__eventType":"Pay","kind":"cahs"}`, known("f.n")):                                                            `field "kind" of Pay is never "cahs"`,
 		record(good + `,"nte":"x"`):                                                                            `record: Recorded: field "nte": is not part of the type`,
 		record(`"owed":"1","kind":"a"`):                                                                        `field "day": is missing`,
-		record(`"owed":1,"day":{"$":"event.on"},"kind":"a"`):                                                   `field "owed": must be a decimal in text`,
+		record(`"owed":"1","day":{"$":"event.on"},"kind":"a","in":{"x":"1"}`):                                  `field "in": field "x": must be a whole JSON number`,
 		record(`"owed":{"$":"event.n"},"day":{"$":"event.on"},"kind":"a"`):                                     `"event.n" must be a decimal in text, such as "12.50", not a whole JSON number`,
 		record(`"owed":"1","day":{"$":"event.n"},"kind":"a"`):                                                  `"event.n" must be a date, not a number`,
 		record(`"owed":"1","day":{"$if":[{"$equal":[{"$":"event.n"},1]},{"$":"event.on"},"soon"]},"kind":"a"`): `field "day": must be a date`,
@@ -450,4 +451,30 @@ func TestDryRunChecksFactsAgainstTypes(t *testing.T) {
 	require.Equal(t, 3, run.Result().Evaluated)
 	require.Equal(t, 1, run.Result().Rejected)
 	require.Contains(t, run.Result().Violations[0].Reason, `cannot record Paid: field "amount": must be at least 1`)
+}
+
+// An amount equals a number however it is written, so an option with other
+// decimal places can match.
+func TestOptionsComparedWithANumber(t *testing.T) {
+	amounts, err := ParseChange(orisun.TypeDefinedEventType, `{"type":"Pay","fields":{"amount":{"one_of":["0.00","1.50"]}}}`)
+	require.NoError(t, err)
+	check := func(constant string) error {
+		rule, err := ParseChange(DefinedEventType, `{"rule":"r","on":"Pay","require":{"c":{"$equal":[{"$":"event.amount"},`+constant+`]}}}`)
+		require.NoError(t, err)
+		return (*Set)(nil).With(amounts, rule).check()
+	}
+	require.NoError(t, check(`0`))
+	require.NoError(t, check(`"1.50"`))
+	require.ErrorContains(t, check(`1`), `"event.amount" is never "1"`)
+	require.ErrorContains(t, check(`"0"`), `"event.amount" is never "0"`)
+}
+
+// A number in a rule is written like a calculated one.
+func TestNumbersInRulesAreWrittenAsTypesAsk(t *testing.T) {
+	set, err := typed(t, []string{`{"type":"Paid","fields":{"fee":{"is":"decimal"},"count":{"is":"whole"}}}`},
+		`{"rule":"r","on":"Pay","record":[{"__eventType":"Paid","fee":0,"count":1}]}`)
+	require.NoError(t, err)
+	facts, err := set.Answer([]Request{{EventType: "Pay", Data: `{}`}}, now, history{}.find)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"fee":"0","count":1}`, facts[0][0].Data)
 }
