@@ -1,0 +1,64 @@
+name: Node.js package
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: node-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.system }}, Node ${{ matrix.node }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Linux x64, runner: ubuntu-latest, node: 22 }
+          - { system: Linux x64, runner: ubuntu-latest, node: 24 }
+          - { system: Linux ARM, runner: ubuntu-24.04-arm, node: 22 }
+          - { system: macOS ARM, runner: macos-latest, node: 22 }
+          - { system: macOS x64, runner: macos-15-intel, node: 22 }
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          check-latest: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # Hosted macOS runners have no Docker, so they test SQLite only.
+      - name: Start PostgreSQL
+        if: runner.os == 'Linux'
+        run: |
+          docker run -d --name postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=orisun \
+            -p 127.0.0.1:5432:5432 postgres:15-alpine
+          # The image's temporary first server does not listen on TCP.
+          timeout 60 sh -c 'until docker exec postgres pg_isready -h 127.0.0.1; do sleep 1; done'
+          echo 'ORISUN_TEST_POSTGRES={"host":"127.0.0.1","port":5432,"database":"orisun","user":"postgres","password":"postgres"}' >> "$GITHUB_ENV"
+
+      - name: Test the library behind the C interface
+        if: runner.os == 'Linux'
+        run: go test -race -timeout 10m ./internal/library
+
+      - name: Build
+        run: npm run build
+        working-directory: bindings/node
+
+      - name: Test
+        run: npm test -- --test-timeout=120000
+        working-directory: bindings/node
