@@ -24,6 +24,9 @@
 - **Breaking:** embedded saves reject an empty batch, an event without a type, and
   metadata that is not a JSON object. These and malformed data return
   `CodeInvalidArgument`.
+- **Breaking:** only one store can use a SQLite directory at a time. `Start` returns
+  `CodeFailedPrecondition` for a second one.
+- `Close` on a SQLite store returns once its files are released.
 - The embedded NATS server writes to the store's logger instead of standard error.
 
 ### Fixed

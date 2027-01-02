@@ -29,6 +29,7 @@ type Store struct {
 	cancel          context.CancelFunc
 	boundaryWorkers *errgroup.Group
 	natsRuntime     *natsruntime.Runtime
+	storageClosed   <-chan struct{}
 }
 
 type StartOption func(*startOptions)
@@ -55,7 +56,7 @@ func WithJetStream(js jetstream.JetStream) StartOption {
 	}
 }
 
-func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...StartOption) (*Store, error) {
+func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...StartOption) (_ *Store, err error) {
 	config.Backend.Type = "sqlite"
 	if config.Nats.Cluster.Enabled {
 		return nil, fmt.Errorf("embedded sqlite does not support NATS clustering")
@@ -89,36 +90,38 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		return nil, err
 	}
 
+	var notificationManager *orisun.BoundaryNotificationManager
+	// A failed start must release everything, so that the host can try again.
+	defer func() {
+		if err != nil {
+			cancel()
+			if notificationManager != nil {
+				notificationManager.Stop()
+			}
+			<-runtime.Closed
+			natsRuntime.Close()
+		}
+	}()
+
 	store, err := orisun.NewOrisunServer(runCtx, runtime.SaveEvents, runtime.GetEvents, runtime.LockProvider, js, logger)
 	if err != nil {
-		cancel()
-		natsRuntime.Close()
 		return nil, err
 	}
 	if err := store.ConfigureSubscriptions(config.SubscriptionIdleThreshold); err != nil {
-		cancel()
-		natsRuntime.Close()
 		return nil, err
 	}
 	if err := store.EnsureBoundary(runCtx, config.Admin.Boundary); err != nil {
-		cancel()
-		natsRuntime.Close()
 		return nil, err
 	}
 	if err := store.EnableBoundaryActivationGate(config.Admin.Boundary); err != nil {
-		cancel()
-		natsRuntime.Close()
 		return nil, err
 	}
 	boundaryEvents := eventstoreadapter.New(runtime.SaveEvents, runtime.GetEvents, store.SubscribeToEvents)
 
-	notificationManager := orisun.StartNotificationRelays(
+	notificationManager = orisun.StartNotificationRelays(
 		runCtx, js.Conn(), runtime.SignalProvider, logger,
 	)
 	if err := notificationManager.StartBoundary(config.Admin.Boundary); err != nil {
-		cancel()
-		notificationManager.Stop()
-		natsRuntime.Close()
 		return nil, err
 	}
 	provisionBoundary := func(provisionCtx context.Context, definition boundarymodel.Definition) error {
@@ -151,9 +154,6 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		boundaryEvents,
 	)
 	if err != nil {
-		cancel()
-		notificationManager.Stop()
-		natsRuntime.Close()
 		return nil, fmt.Errorf("bootstrap admin boundary catalog: %w", err)
 	}
 	logger.Infof("Admin boundary catalog bootstrap completed: created=%t", createdAdmin)
@@ -172,9 +172,6 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		logger,
 	)
 	if err := runtimeSubscriber.Replay(runCtx); err != nil {
-		cancel()
-		notificationManager.Stop()
-		natsRuntime.Close()
 		return nil, fmt.Errorf("replay boundary catalog into embedded SQLite runtime: %w", err)
 	}
 	boundaryWorkers, boundaryCtx := errgroup.WithContext(runCtx)
@@ -196,6 +193,7 @@ func Start(ctx context.Context, config c.AppConfig, logger l.Logger, opts ...Sta
 		notifications:   notificationManager,
 		boundaryWorkers: boundaryWorkers,
 		natsRuntime:     natsRuntime,
+		storageClosed:   runtime.Closed,
 	}, nil
 }
 
@@ -268,6 +266,7 @@ func (s *Store) JetStream() jetstream.JetStream {
 	return s.natsRuntime.JetStream
 }
 
+// Close returns once the files are released, so that they can be opened again.
 func (s *Store) Close() {
 	if s == nil {
 		return
@@ -280,6 +279,9 @@ func (s *Store) Close() {
 	}
 	if s.boundaryWorkers != nil {
 		_ = s.boundaryWorkers.Wait()
+	}
+	if s.storageClosed != nil {
+		<-s.storageClosed
 	}
 	if s.natsRuntime != nil {
 		s.natsRuntime.Close()
