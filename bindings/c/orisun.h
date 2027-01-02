@@ -1,0 +1,50 @@
+#ifndef ORISUN_H
+#define ORISUN_H
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Receives the JSON response to one call. It runs once per call, on a thread that
+ * belongs to the library, and must not block. The response is not
+ * NUL-terminated and is freed when the callback returns.
+ */
+typedef void (*orisun_callback)(void *context, const char *response, size_t length);
+
+/*
+ * Starts one call and returns at once. The request is copied before the function
+ * returns. Calls may overlap and may complete in any order.
+ *
+ * Request:  {"store": 1, "method": "read", "params": {...}}
+ * Response: {"result": {...}} or {"error": {"code": "ALREADY_EXISTS", "message": "..."}}
+ *
+ *   open             {dir, log_level}                       -> {store}
+ *   close            {}                                     finishes running saves and reads first
+ *   ensure_boundary  {name, description}                    returns once the boundary is usable
+ *   append           {boundary, events, consistency}        -> {position}
+ *   read             {boundary, query, from_position, count, direction} -> {events}
+ *   latest           {boundary, criteria}                   -> {matches, context_position}
+ *   subscribe        {boundary, subscriber_name, after_position, query} -> {subscription}
+ *   next             {subscription}                         -> {event}, null once it has ended
+ *   unsubscribe      {subscription}
+ *
+ * "open" needs no store. Package eventstore defines the events, queries, and
+ * positions. Event data and metadata are JSON text inside a JSON string, so that a
+ * binding keeps control over how numbers are parsed. Only one process may open a
+ * directory at a time.
+ *
+ * The library stays loaded until the process ends, and a process must not fork
+ * after its first call.
+ */
+#ifndef ORISUN_BUILDING_LIBRARY /* cgo declares the function itself. */
+void orisun_call(const char *request, size_t length, orisun_callback callback, void *context);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

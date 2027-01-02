@@ -1,0 +1,13 @@
+{
+  "name": "@orisun/embedded-proof",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Proof that Orisun can be embedded in Node.js",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "./build.sh",
+    "test": "node --test"
+  }
+}
