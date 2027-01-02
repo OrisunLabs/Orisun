@@ -2,38 +2,30 @@ package library
 
 import (
 	"context"
-	"path/filepath"
 	"sync"
 	"time"
 
 	boundarymodel "github.com/OrisunLabs/Orisun/boundary"
-	"github.com/OrisunLabs/Orisun/config"
-	"github.com/OrisunLabs/Orisun/embedded/sqlite"
 	"github.com/OrisunLabs/Orisun/eventstore"
 	"github.com/OrisunLabs/Orisun/internal/eventstoreadapter"
 	"github.com/OrisunLabs/Orisun/internal/statuscode"
-	"github.com/OrisunLabs/Orisun/logging"
 	"github.com/OrisunLabs/Orisun/orisun"
 	"github.com/goccy/go-json"
 )
 
 const boundaryPollInterval = 10 * time.Millisecond
 
-type openOptions struct {
-	// Dir holds the SQLite files and the embedded NATS state.
-	Dir      string `json:"dir"`
-	LogLevel string `json:"log_level"`
-	// Owner is the part of the host whose end closes the store. Zero means none.
-	Owner uint64 `json:"owner"`
-}
-
 type store struct {
-	sqlite *sqlite.Store
+	embedded embeddedStore
+	backend  string
+	stop     func()
 
-	// waiting ends calls that wait for something that may never happen. Saves and
-	// reads are left to finish.
+	// waiting ends calls that may take forever when the store closes. Saves and
+	// reads use calling, and end early only if nobody is left to hear the answer.
 	waiting     context.Context
 	stopWaiting context.CancelFunc
+	calling     context.Context
+	stopCalling context.CancelFunc
 
 	mu            sync.Mutex
 	closing       bool
@@ -43,36 +35,17 @@ type store struct {
 	subscriptions map[uint64]*subscription
 }
 
-func openStore(options openOptions) (*store, error) {
-	if options.Dir == "" {
-		return nil, statuscode.New(statuscode.InvalidArgument, "dir is required")
-	}
-	cfg, err := config.LoadConfig()
-	if err != nil {
-		return nil, err
-	}
-	cfg.Sqlite.Dir = filepath.Join(options.Dir, "events")
-	cfg.Nats.StoreDir = filepath.Join(options.Dir, "nats")
-	level := options.LogLevel
-	if level == "" {
-		level = "warn"
-	}
-	logger, err := logging.ZapLogger(level)
-	if err != nil {
-		return nil, statuscode.Errorf(statuscode.InvalidArgument, "log_level: %v", err)
-	}
-	embedded, err := sqlite.Start(context.Background(), cfg, logger)
-	if err != nil {
-		return nil, err
-	}
-	waiting, stopWaiting := context.WithCancel(context.Background())
-	return &store{
-		sqlite:        embedded,
-		waiting:       waiting,
-		stopWaiting:   stopWaiting,
+func newStore(embedded embeddedStore, backend string, closeEmbedded func()) *store {
+	s := &store{
+		embedded:      embedded,
+		backend:       backend,
+		stop:          closeEmbedded,
 		closed:        make(chan struct{}),
 		subscriptions: make(map[uint64]*subscription),
-	}, nil
+	}
+	s.waiting, s.stopWaiting = context.WithCancel(context.Background())
+	s.calling, s.stopCalling = context.WithCancel(context.Background())
+	return s
 }
 
 // close lets running calls finish, and returns only once the files are released,
@@ -92,8 +65,16 @@ func (s *store) close() {
 	for _, sub := range s.subscriptions {
 		<-sub.done
 	}
-	s.sqlite.Close()
+	s.stop()
+	s.stopCalling()
 	close(s.closed)
+}
+
+// abandon closes the store of an owner that has ended. An unreachable database must
+// not hold up the end of a thread, or of the process.
+func (s *store) abandon() {
+	s.stopCalling()
+	s.close()
 }
 
 func (s *store) begin() error {
@@ -120,6 +101,12 @@ func (s *store) dispatch(method string, params json.RawMessage) (any, error) {
 		return call(params, s.read)
 	case "latest":
 		return call(params, s.latest)
+	case "create_index":
+		return call(params, s.createIndex)
+	case "drop_index":
+		return call(params, s.dropIndex)
+	case "list_indexes":
+		return call(params, s.listIndexes)
 	case "subscribe":
 		return call(params, s.subscribe)
 	case "next":
@@ -134,22 +121,37 @@ func (s *store) dispatch(method string, params json.RawMessage) (any, error) {
 type boundaryRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// Schema is where PostgreSQL keeps the boundary's tables. It defaults to a
+	// schema named after the boundary, and cannot change later.
+	Schema string `json:"schema"`
 }
 
 // ensureBoundary creates the boundary if it is missing and waits until this
 // process can use it.
 func (s *store) ensureBoundary(request boundaryRequest) (any, error) {
-	_, err := s.sqlite.CreateBoundary(s.waiting, boundarymodel.Definition{
+	namespace := request.Schema
+	if namespace == "" {
+		namespace = request.Name
+	} else if s.backend != backendPostgres {
+		return nil, statuscode.New(statuscode.InvalidArgument, "schema applies to PostgreSQL only")
+	}
+	_, err := s.embedded.CreateBoundary(s.waiting, boundarymodel.Definition{
 		Name: request.Name, Description: request.Description,
-		Placement: boundarymodel.Placement{Backend: "sqlite", Namespace: request.Name},
+		Placement: boundarymodel.Placement{Backend: s.backend, Namespace: namespace},
 	})
 	if err != nil && statuscode.CodeOf(err) != statuscode.AlreadyExists {
 		return nil, err
 	}
-	for s.sqlite.RequireBoundaryActive(request.Name) != nil {
-		boundary, err := s.sqlite.GetBoundary(s.waiting, request.Name)
+	for {
+		boundary, err := s.embedded.GetBoundary(s.waiting, request.Name)
 		if err != nil {
 			return nil, err
+		}
+		if request.Schema != "" && boundary.Placement.Namespace != request.Schema {
+			return nil, statuscode.Errorf(statuscode.AlreadyExists, "boundary %s already exists in schema %s", request.Name, boundary.Placement.Namespace)
+		}
+		if s.embedded.RequireBoundaryActive(request.Name) == nil {
+			return nil, nil
 		}
 		if boundary.Status == boundarymodel.StatusFailed {
 			return nil, statuscode.Errorf(statuscode.FailedPrecondition, "boundary %s: %s", request.Name, boundary.LastError)
@@ -160,7 +162,6 @@ func (s *store) ensureBoundary(request boundaryRequest) (any, error) {
 		case <-time.After(boundaryPollInterval):
 		}
 	}
-	return nil, nil
 }
 
 func (s *store) append(request eventstore.AppendRequest) (any, error) {
@@ -175,7 +176,7 @@ func (s *store) append(request eventstore.AppendRequest) (any, error) {
 			Position: eventstoreadapter.StoragePosition(&observation.Position),
 		}
 	}
-	position, err := s.sqlite.SaveEventsV2(context.Background(), events, request.Boundary, observations)
+	position, err := s.embedded.SaveEventsV2(s.calling, events, request.Boundary, observations)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +186,7 @@ func (s *store) append(request eventstore.AppendRequest) (any, error) {
 }
 
 func (s *store) read(request eventstore.ReadRequest) (any, error) {
-	batch, err := s.sqlite.GetEvents(context.Background(), &orisun.GetEventsRequest{
+	batch, err := s.embedded.GetEvents(s.calling, &orisun.GetEventsRequest{
 		Boundary:     request.Boundary,
 		FromPosition: eventstoreadapter.StoragePosition(request.FromPosition),
 		Count:        request.Count,
@@ -203,7 +204,7 @@ func (s *store) read(request eventstore.ReadRequest) (any, error) {
 }
 
 func (s *store) latest(request eventstore.LatestByCriteriaRequest) (any, error) {
-	batch, err := s.sqlite.GetLatestByCriteria(context.Background(), orisun.LatestByCriteriaQuery{
+	batch, err := s.embedded.GetLatestByCriteria(s.calling, orisun.LatestByCriteriaQuery{
 		Boundary: request.Boundary,
 		Criteria: eventstoreadapter.ReadCriteria(request.Criteria),
 	})

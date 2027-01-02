@@ -36,7 +36,7 @@ func (s *store) subscribe(request eventstore.SubscribeRequest) (any, error) {
 	go func() {
 		defer close(sub.done)
 		defer cancel()
-		err := s.sqlite.SubscribeToEvents(ctx, request, func(ctx context.Context, event eventstore.ReadEvent) error {
+		err := s.embedded.SubscribeToEvents(ctx, request, func(ctx context.Context, event eventstore.ReadEvent) error {
 			select {
 			case sub.events <- event:
 				return nil

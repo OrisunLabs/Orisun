@@ -26,7 +26,8 @@ type Library struct {
 // worker thread. Ended owners are remembered, because a request to open a store may
 // still be on its way.
 type owner struct {
-	ended   bool
+	running context.Context // Ends with the owner, and with it any attempt to open a store.
+	end     context.CancelFunc
 	opening sync.WaitGroup
 	stores  []uint64
 }
@@ -110,7 +111,7 @@ func (l *Library) open(options openOptions) (any, error) {
 		return nil, err
 	}
 	defer o.opening.Done()
-	s, err := openStore(options)
+	s, err := openStore(o.running, options)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +127,7 @@ func (l *Library) beginOpen(id uint64) (*owner, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	o := l.owner(id)
-	if o.ended {
+	if o.running.Err() != nil {
 		return nil, statuscode.Errorf(statuscode.Canceled, "owner %d has ended", id)
 	}
 	o.opening.Add(1)
@@ -136,7 +137,8 @@ func (l *Library) beginOpen(id uint64) (*owner, error) {
 // owner must be called with the lock held.
 func (l *Library) owner(id uint64) *owner {
 	if l.owners[id] == nil {
-		l.owners[id] = &owner{}
+		running, end := context.WithCancel(context.Background())
+		l.owners[id] = &owner{running: running, end: end}
 	}
 	return l.owners[id]
 }
@@ -153,18 +155,22 @@ func (l *Library) closeOwner(request ownerRequest) (any, error) {
 	}
 	l.mu.Lock()
 	o := l.owner(request.Owner)
-	o.ended = true
+	o.end()
 	l.mu.Unlock()
 	o.opening.Wait()
 
 	l.mu.Lock()
-	stores := o.stores
+	var open []*store
+	for _, id := range o.stores {
+		if s, ok := l.stores[id]; ok {
+			open = append(open, s)
+			delete(l.stores, id)
+		}
+	}
 	o.stores = nil
 	l.mu.Unlock()
-	for _, id := range stores {
-		if err := l.close(id); err != nil && err != errClosed {
-			return nil, err
-		}
+	for _, s := range open {
+		s.abandon()
 	}
 	return nil, nil
 }

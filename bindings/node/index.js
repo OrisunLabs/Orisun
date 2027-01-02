@@ -27,6 +27,23 @@ function toCriteria(criteria = []) {
   }));
 }
 
+const INDEX_OPERATORS = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' };
+
+function toIndexConditions(where = {}) {
+  return toCriteria([where])[0].tags.map(({ key, operator = 'eq', value }) => {
+    if (!Object.hasOwn(INDEX_OPERATORS, operator)) throw new TypeError(`an index cannot use the operator ${operator}`);
+    return { key, operator: INDEX_OPERATORS[operator], value };
+  });
+}
+
+const fromIndex = ({ name, fields, conditions, combinator, state }) => ({
+  name,
+  fields: fields.map(({ json_key: key, value_type: type }) => ({ key, type })),
+  conditions,
+  any: combinator === 'OR',
+  state,
+});
+
 const toPosition = (position) =>
   position && { commit_position: position.commit, prepare_position: position.prepare };
 
@@ -49,8 +66,8 @@ class Store {
     this.#id = id;
   }
 
-  async ensureBoundary(name, { description = '' } = {}) {
-    await request(this.#id, 'ensure_boundary', { name, description });
+  async ensureBoundary(name, { description, schema } = {}) {
+    await request(this.#id, 'ensure_boundary', { name, description, schema });
   }
 
   async append({ boundary, events, consistency = [] }) {
@@ -88,6 +105,25 @@ class Store {
     };
   }
 
+  async createIndex({ boundary, name, fields, where, any = false }) {
+    await request(this.#id, 'create_index', {
+      boundary,
+      name,
+      fields: fields.map(({ key, type = 'text' }) => ({ json_key: key, value_type: type })),
+      conditions: toIndexConditions(where),
+      combinator: any ? 'OR' : 'AND',
+    });
+  }
+
+  async dropIndex({ boundary, name }) {
+    await request(this.#id, 'drop_index', { boundary, name });
+  }
+
+  async listIndexes({ boundary }) {
+    const { indexes } = await request(this.#id, 'list_indexes', { boundary });
+    return indexes.map(fromIndex);
+  }
+
   // Yields events after the given position, then new ones as they are saved. The
   // loop ends when the store closes. Leaving it releases the subscriber name.
   async *subscribe({ boundary, name, after, criteria }) {
@@ -114,8 +150,22 @@ class Store {
   }
 }
 
-async function open({ dir, logLevel = 'warn' }) {
-  const { store } = await request(0, 'open', { dir, log_level: logLevel, owner });
+async function open({ dir, postgres, natsUrl, logLevel }) {
+  const { store } = await request(0, 'open', {
+    dir,
+    postgres: postgres && {
+      host: postgres.host,
+      port: postgres.port,
+      database: postgres.database,
+      user: postgres.user,
+      password: postgres.password,
+      admin_schema: postgres.adminSchema,
+      ssl_mode: postgres.sslMode,
+    },
+    nats_url: natsUrl,
+    log_level: logLevel,
+    owner,
+  });
   return new Store(store);
 }
 
